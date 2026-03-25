@@ -1,0 +1,61 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Account {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  provider  String   // e.g., "gmail", "outlook", "custom"
+  host      String   // IMAP host
+  port      Int      // IMAP port
+  tls       Boolean  @default(true)
+  username  String
+  password  String   // Encrypted password or OAuth token
+
+  // SMTP settings
+  smtpHost  String?
+  smtpPort  Int?
+  smtpTls   Boolean? @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  emails    EmailIndex[]
+}
+
+model EmailIndex {
+  id            String   @id @default(uuid())
+  accountId     String
+  messageId     String   // Message-ID header from email
+  uid           Int      // IMAP UID
+
+  subject       String?
+  fromName      String?
+  fromAddress   String?
+  to            String?
+  cc            String?
+
+  date          DateTime // Internal Date or Header Date
+  isRead        Boolean  @default(false)
+  isFlagged     Boolean  @default(false)
+  isDeleted     Boolean  @default(false)
+
+  labels        String[] // E.g., ['Inbox', 'Important']
+  hasAttachment Boolean  @default(false)
+
+  snippet       String?  // Brief preview of email body
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  account       Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, uid])
+  @@index([accountId, date(sort: Desc)])
+  @@index([messageId])
+}
