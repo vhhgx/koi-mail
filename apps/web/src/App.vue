@@ -85,6 +85,45 @@ type MailAttachment = {
   scanDetail: string | null
 }
 
+type SentMessage = {
+  id: string
+  accountId: string
+  to: string
+  cc: string | null
+  bcc: string | null
+  subject: string
+  bodyText: string | null
+  bodyHtml: string | null
+  messageId: string | null
+  status: string
+  error: string | null
+  sentAt: string
+  attachments?: MailAttachment[]
+  account: {
+    id: string
+    email: string
+    displayName: string | null
+  }
+}
+
+type DraftMessage = {
+  id: string
+  accountId: string
+  to: string | null
+  cc: string | null
+  bcc: string | null
+  subject: string | null
+  bodyText: string | null
+  bodyHtml: string | null
+  updatedAt: string
+  attachments?: MailAttachment[]
+  account: {
+    id: string
+    email: string
+    displayName: string | null
+  }
+}
+
 type EmailDetail = EmailListItem & {
   to: string
   cc: string | null
@@ -99,6 +138,7 @@ const isSubmitting = ref(false)
 const isMailboxLoading = ref(false)
 const isSyncing = ref(false)
 const isSending = ref(false)
+const isSavingDraft = ref(false)
 const isSavingAccount = ref(false)
 const showCompose = ref(false)
 const showAccountSettings = ref(false)
@@ -106,11 +146,13 @@ const errorMessage = ref('')
 const composeNotice = ref('')
 const accountNotice = ref('')
 const route = ref(window.location.pathname)
-const mailboxView = ref<'new' | 'all' | 'starred' | 'history'>('new')
+const mailboxView = ref<'new' | 'all' | 'starred' | 'history' | 'sent' | 'drafts'>('new')
 const selectedAccountId = ref<string | null>(null)
 const selectedEmailId = ref<string | null>(null)
 const accounts = ref<Account[]>([])
 const emails = ref<EmailListItem[]>([])
+const sentMessages = ref<SentMessage[]>([])
+const draftMessages = ref<DraftMessage[]>([])
 const selectedEmail = ref<EmailDetail | null>(null)
 
 const loginForm = ref({
@@ -125,6 +167,7 @@ const setupForm = ref({
 })
 
 const composeForm = ref({
+  draftId: '',
   accountId: '',
   to: '',
   cc: '',
@@ -226,6 +269,8 @@ async function logout() {
     auth.value = { user: null, setupRequired: false }
     accounts.value = []
     emails.value = []
+    sentMessages.value = []
+    draftMessages.value = []
     selectedEmail.value = null
     selectedAccountId.value = null
     selectedEmailId.value = null
@@ -245,7 +290,13 @@ async function loadMailbox() {
     if (!composeForm.value.accountId && accounts.value.length) {
       composeForm.value.accountId = selectedAccountId.value || accounts.value[0].id
     }
-    await loadEmails()
+    if (mailboxView.value === 'sent') {
+      await loadSentMessages()
+    } else if (mailboxView.value === 'drafts') {
+      await loadDrafts()
+    } else {
+      await loadEmails()
+    }
   } catch (error) {
     errorMessage.value = getErrorMessage(error)
   } finally {
@@ -286,15 +337,24 @@ async function sendMessage() {
         bodyText: composeForm.value.bodyText,
       },
     })
+    if (composeForm.value.draftId) {
+      await api(`/api/drafts/${encodeURIComponent(composeForm.value.draftId)}`, { method: 'DELETE' }).catch(() => undefined)
+    }
     composeNotice.value = '邮件已发送'
     showCompose.value = false
     composeForm.value = {
+      draftId: '',
       accountId: selectedAccountId.value || accounts.value[0]?.id || '',
       to: '',
       cc: '',
       bcc: '',
       subject: '',
       bodyText: '',
+    }
+    if (mailboxView.value === 'sent') {
+      await loadSentMessages()
+    } else if (mailboxView.value === 'drafts') {
+      await loadDrafts()
     }
   } catch (error) {
     errorMessage.value = getErrorMessage(error)
@@ -428,7 +488,42 @@ async function deleteAccount(account: Account) {
   }
 }
 
+async function saveDraft() {
+  isSavingDraft.value = true
+  errorMessage.value = ''
+  composeNotice.value = ''
+  try {
+    const body = {
+      accountId: composeForm.value.accountId,
+      to: composeForm.value.to || undefined,
+      cc: composeForm.value.cc || undefined,
+      bcc: composeForm.value.bcc || undefined,
+      subject: composeForm.value.subject || undefined,
+      bodyText: composeForm.value.bodyText || undefined,
+    }
+    const response = composeForm.value.draftId
+      ? await api<{ draft: DraftMessage }>(`/api/drafts/${encodeURIComponent(composeForm.value.draftId)}`, {
+          method: 'PATCH',
+          body,
+        })
+      : await api<{ draft: DraftMessage }>('/api/drafts', {
+          method: 'POST',
+          body,
+        })
+
+    composeForm.value.draftId = response.draft.id
+    composeNotice.value = '草稿已保存'
+    await loadDrafts()
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingDraft.value = false
+  }
+}
+
 async function loadEmails() {
+  sentMessages.value = []
+  draftMessages.value = []
   const params = new URLSearchParams({ view: mailboxView.value })
   if (mailboxView.value === 'history' && selectedAccountId.value) {
     params.set('accountId', selectedAccountId.value)
@@ -442,15 +537,69 @@ async function loadEmails() {
   }
 }
 
-async function changeView(view: 'new' | 'all' | 'starred') {
+async function loadSentMessages() {
+  emails.value = []
+  draftMessages.value = []
+  selectedEmail.value = null
+  selectedEmailId.value = null
+  const response = await api<{ messages: SentMessage[] }>('/api/sent?limit=100')
+  sentMessages.value = response.messages
+}
+
+async function loadDrafts() {
+  emails.value = []
+  sentMessages.value = []
+  selectedEmail.value = null
+  selectedEmailId.value = null
+  const response = await api<{ drafts: DraftMessage[] }>('/api/drafts?limit=100')
+  draftMessages.value = response.drafts
+}
+
+async function changeView(view: 'new' | 'all' | 'starred' | 'sent' | 'drafts') {
   mailboxView.value = view
-  await submit(loadEmails)
+  if (view === 'sent') {
+    await submit(loadSentMessages)
+  } else if (view === 'drafts') {
+    await submit(loadDrafts)
+  } else {
+    await submit(loadEmails)
+  }
 }
 
 async function openAccount(accountId: string) {
   selectedAccountId.value = accountId
   mailboxView.value = 'history'
   await submit(loadEmails)
+}
+
+function openDraft(draft: DraftMessage) {
+  composeForm.value = {
+    draftId: draft.id,
+    accountId: draft.accountId,
+    to: draft.to || '',
+    cc: draft.cc || '',
+    bcc: draft.bcc || '',
+    subject: draft.subject || '',
+    bodyText: draft.bodyText || '',
+  }
+  showCompose.value = true
+}
+
+async function deleteDraft(draft: DraftMessage) {
+  await submit(async () => {
+    await api(`/api/drafts/${encodeURIComponent(draft.id)}`, { method: 'DELETE' })
+    if (composeForm.value.draftId === draft.id) {
+      composeForm.value.draftId = ''
+    }
+    await loadDrafts()
+  })
+}
+
+async function retrySent(message: SentMessage) {
+  await submit(async () => {
+    await api(`/api/sent/${encodeURIComponent(message.id)}/retry`, { method: 'POST' })
+    await loadSentMessages()
+  })
 }
 
 async function selectEmail(id: string) {
@@ -726,6 +875,14 @@ function attachmentScanClass(status: string) {
           <button class="flex h-9 w-full items-center justify-between rounded-md px-2 text-sm hover:bg-slate-100 dark:hover:bg-white/10" :class="mailboxView === 'starred' ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300' : ''" @click="changeView('starred')">
             <span>星标邮件</span>
           </button>
+          <button class="flex h-9 w-full items-center justify-between rounded-md px-2 text-sm hover:bg-slate-100 dark:hover:bg-white/10" :class="mailboxView === 'sent' ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300' : ''" @click="changeView('sent')">
+            <span>已发送</span>
+            <span class="text-xs text-muted-foreground">{{ sentMessages.length }}</span>
+          </button>
+          <button class="flex h-9 w-full items-center justify-between rounded-md px-2 text-sm hover:bg-slate-100 dark:hover:bg-white/10" :class="mailboxView === 'drafts' ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300' : ''" @click="changeView('drafts')">
+            <span>草稿</span>
+            <span class="text-xs text-muted-foreground">{{ draftMessages.length }}</span>
+          </button>
         </div>
 
         <div class="mt-5 border-t border-border pt-3">
@@ -743,7 +900,7 @@ function attachmentScanClass(status: string) {
         <section class="min-h-0 overflow-hidden rounded-lg border border-border bg-white shadow-sm dark:bg-zinc-950">
           <div class="flex h-12 items-center justify-between border-b border-border px-3">
             <div class="text-sm font-semibold">
-              {{ mailboxView === 'new' ? '新邮件' : mailboxView === 'all' ? '全部邮件' : mailboxView === 'starred' ? '星标邮件' : accounts.find(account => account.id === selectedAccountId)?.email || '邮箱' }}
+              {{ mailboxView === 'new' ? '新邮件' : mailboxView === 'all' ? '全部邮件' : mailboxView === 'starred' ? '星标邮件' : mailboxView === 'sent' ? '已发送' : mailboxView === 'drafts' ? '草稿' : accounts.find(account => account.id === selectedAccountId)?.email || '邮箱' }}
             </div>
             <div class="flex items-center gap-2">
               <button class="h-8 rounded-md border border-border px-2 text-xs hover:bg-slate-100 dark:hover:bg-white/10" :disabled="isSyncing || isMailboxLoading" @click="syncMailbox">
@@ -764,7 +921,44 @@ function attachmentScanClass(status: string) {
 
           <div class="h-[calc(100%-3rem)] overflow-y-auto p-2">
             <div v-if="isMailboxLoading" class="p-4 text-sm text-muted-foreground">加载中...</div>
-            <button v-for="email in emails" :key="email.id" class="group mb-1 w-full rounded-lg border p-3 text-left hover:bg-slate-100 dark:hover:bg-white/5" :class="selectedEmailId === email.id ? 'border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/10' : 'border-transparent'" @click="selectEmail(email.id)">
+            <div v-if="mailboxView === 'sent'" class="space-y-1">
+              <div v-for="message in sentMessages" :key="message.id" class="rounded-lg border border-transparent p-3 hover:bg-slate-100 dark:hover:bg-white/5">
+                <div class="flex items-center justify-between gap-3">
+                  <div class="min-w-0 truncate text-sm font-medium">收件人：{{ message.to }}</div>
+                  <div class="shrink-0 text-xs text-muted-foreground">{{ formatDate(message.sentAt) }}</div>
+                </div>
+                <div class="mt-1 truncate text-sm text-muted-foreground">{{ message.subject || '(无主题)' }}</div>
+                <div class="mt-2 flex items-center justify-between gap-3 text-xs text-muted-foreground">
+                  <span class="truncate">{{ message.account.email }} / {{ message.status }}</span>
+                  <button v-if="message.status !== 'sent'" class="h-7 rounded-md border border-border px-2 hover:bg-white dark:hover:bg-white/10" type="button" @click="retrySent(message)">
+                    重试
+                  </button>
+                </div>
+                <div v-if="message.error" class="mt-1 line-clamp-2 text-xs text-red-600 dark:text-red-300">{{ message.error }}</div>
+              </div>
+              <div v-if="!isMailboxLoading && !sentMessages.length" class="p-4 text-sm text-muted-foreground">暂无已发送邮件</div>
+            </div>
+
+            <div v-else-if="mailboxView === 'drafts'" class="space-y-1">
+              <div v-for="draft in draftMessages" :key="draft.id" class="rounded-lg border border-transparent p-3 hover:bg-slate-100 dark:hover:bg-white/5">
+                <button class="block w-full text-left" type="button" @click="openDraft(draft)">
+                  <div class="flex items-center justify-between gap-3">
+                    <div class="min-w-0 truncate text-sm font-medium">{{ draft.to ? `收件人：${draft.to}` : '未填写收件人' }}</div>
+                    <div class="shrink-0 text-xs text-muted-foreground">{{ formatDate(draft.updatedAt) }}</div>
+                  </div>
+                  <div class="mt-1 truncate text-sm text-muted-foreground">{{ draft.subject || '(无主题)' }}</div>
+                  <div class="mt-2 truncate text-xs text-muted-foreground">{{ draft.account.email }}</div>
+                </button>
+                <div class="mt-2 flex justify-end">
+                  <button class="h-7 rounded-md border border-red-500/30 px-2 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10" type="button" @click="deleteDraft(draft)">
+                    删除
+                  </button>
+                </div>
+              </div>
+              <div v-if="!isMailboxLoading && !draftMessages.length" class="p-4 text-sm text-muted-foreground">暂无草稿</div>
+            </div>
+
+            <button v-else v-for="email in emails" :key="email.id" class="group mb-1 w-full rounded-lg border p-3 text-left hover:bg-slate-100 dark:hover:bg-white/5" :class="selectedEmailId === email.id ? 'border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/10' : 'border-transparent'" @click="selectEmail(email.id)">
               <div class="flex items-center justify-between gap-3">
                 <div class="min-w-0 truncate text-sm" :class="email.isRead ? 'text-muted-foreground' : 'font-semibold'">
                   {{ email.fromName || email.fromAddress }}
@@ -786,7 +980,7 @@ function attachmentScanClass(status: string) {
                 {{ email.account.email }}
               </div>
             </button>
-            <div v-if="!isMailboxLoading && !emails.length" class="p-4 text-sm text-muted-foreground">暂无邮件</div>
+            <div v-if="!isMailboxLoading && mailboxView !== 'sent' && mailboxView !== 'drafts' && !emails.length" class="p-4 text-sm text-muted-foreground">暂无邮件</div>
           </div>
         </section>
 
@@ -887,9 +1081,14 @@ function attachmentScanClass(status: string) {
 
           <div class="flex h-14 items-center justify-between px-4">
             <div class="text-xs text-muted-foreground">当前支持纯文本发送，附件和富文本后续迁移。</div>
-            <button class="h-9 rounded-md bg-indigo-600 px-4 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60" :disabled="isSending">
-              {{ isSending ? '发送中' : '发送' }}
-            </button>
+            <div class="flex items-center gap-2">
+              <button class="h-9 rounded-md border border-border px-3 text-sm hover:bg-slate-100 disabled:opacity-60 dark:hover:bg-white/10" type="button" :disabled="isSavingDraft || isSending || !composeForm.accountId" @click="saveDraft">
+                {{ isSavingDraft ? '保存中' : '保存草稿' }}
+              </button>
+              <button class="h-9 rounded-md bg-indigo-600 px-4 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60" :disabled="isSending">
+                {{ isSending ? '发送中' : '发送' }}
+              </button>
+            </div>
           </div>
         </form>
       </div>

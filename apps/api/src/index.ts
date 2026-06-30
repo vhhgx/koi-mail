@@ -341,6 +341,226 @@ router.post('/api/send', async (ctx) => {
   }
 })
 
+router.get('/api/sent', async (ctx) => {
+  const user = await requireUser(ctx)
+  const query = normalizeMessageListQuery(ctx.query)
+  const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canSend')
+
+  if (query.accountId) {
+    await requireAccountPermission(ctx, query.accountId, 'canSend')
+  } else if (authorizedAccountIds && !authorizedAccountIds.length) {
+    ctx.body = { messages: [] }
+    return
+  }
+
+  const messages = await prisma.sentMessage.findMany({
+    where: query.accountId ? { accountId: query.accountId } : authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {},
+    orderBy: { sentAt: 'desc' },
+    take: query.take,
+    include: {
+      attachments: true,
+      account: {
+        select: {
+          id: true,
+          email: true,
+          provider: true,
+          displayName: true,
+        },
+      },
+    },
+  })
+
+  ctx.body = {
+    messages: messages.map((message) => ({
+      ...message,
+      attachments: message.attachments.map((attachment) => mapAttachmentRecord(attachment)),
+    })),
+  }
+})
+
+router.post('/api/sent/:id/retry', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  if (!id) {
+    throw createHttpError(400, '已发送邮件 ID 不能为空', 'SENT_MESSAGE_ID_REQUIRED')
+  }
+
+  const message = await prisma.sentMessage.findUnique({
+    where: { id },
+    select: { accountId: true },
+  })
+  if (!message) {
+    throw createHttpError(404, '已发送邮件不存在', 'SENT_MESSAGE_NOT_FOUND')
+  }
+  const user = await requireAccountPermission(ctx, message.accountId, 'canSend')
+
+  try {
+    const result = await runRetrySentBridge(id)
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'mail.retry.success',
+      targetType: 'sentMessage',
+      targetId: id,
+      accountId: message.accountId,
+    })
+    ctx.body = result
+  } catch (error) {
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'mail.retry.failure',
+      targetType: 'sentMessage',
+      targetId: id,
+      accountId: message.accountId,
+      status: 'failure',
+      errorSummary: error instanceof Error ? error.message : '重试发送失败',
+    })
+    throw error
+  }
+})
+
+router.get('/api/drafts', async (ctx) => {
+  const user = await requireUser(ctx)
+  const query = normalizeMessageListQuery(ctx.query)
+  const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canSend')
+
+  if (query.accountId) {
+    await requireAccountPermission(ctx, query.accountId, 'canSend')
+  } else if (authorizedAccountIds && !authorizedAccountIds.length) {
+    ctx.body = { drafts: [] }
+    return
+  }
+
+  const drafts = await prisma.draftMessage.findMany({
+    where: query.accountId ? { accountId: query.accountId } : authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {},
+    orderBy: { updatedAt: 'desc' },
+    take: query.take,
+    include: {
+      attachments: true,
+      account: {
+        select: {
+          id: true,
+          email: true,
+          provider: true,
+          displayName: true,
+        },
+      },
+    },
+  })
+
+  ctx.body = {
+    drafts: drafts.map((draft) => ({
+      ...draft,
+      attachments: draft.attachments.map((attachment) => mapAttachmentRecord(attachment)),
+    })),
+  }
+})
+
+router.post('/api/drafts', async (ctx) => {
+  const payload = normalizeDraftCreatePayload(ctx.request.body)
+  await requireAccountPermission(ctx, payload.accountId, 'canSend')
+  await assertWritableAccount(payload.accountId)
+
+  const draft = await prisma.draftMessage.create({
+    data: payload,
+    include: {
+      attachments: true,
+      account: {
+        select: {
+          id: true,
+          email: true,
+          provider: true,
+          displayName: true,
+        },
+      },
+    },
+  })
+
+  ctx.body = {
+    draft: {
+      ...draft,
+      attachments: draft.attachments.map((attachment) => mapAttachmentRecord(attachment)),
+    },
+  }
+})
+
+router.patch('/api/drafts/:id', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  if (!id) {
+    throw createHttpError(400, '草稿 ID 不能为空', 'DRAFT_ID_REQUIRED')
+  }
+
+  const existing = await prisma.draftMessage.findUnique({
+    where: { id },
+    select: { accountId: true },
+  })
+  if (!existing) {
+    throw createHttpError(404, '草稿不存在', 'DRAFT_NOT_FOUND')
+  }
+
+  await requireAccountPermission(ctx, existing.accountId, 'canSend')
+  const payload = normalizeDraftPatchPayload(ctx.request.body)
+  if (payload.accountId) {
+    await requireAccountPermission(ctx, payload.accountId, 'canSend')
+    await assertWritableAccount(payload.accountId)
+  }
+
+  const draft = await prisma.draftMessage.update({
+    where: { id },
+    data: payload,
+    include: {
+      attachments: true,
+      account: {
+        select: {
+          id: true,
+          email: true,
+          provider: true,
+          displayName: true,
+        },
+      },
+    },
+  }).catch((error) => {
+    if (isPrismaNotFound(error)) {
+      throw createHttpError(404, '草稿不存在', 'DRAFT_NOT_FOUND')
+    }
+    throw error
+  })
+
+  ctx.body = {
+    draft: {
+      ...draft,
+      attachments: draft.attachments.map((attachment) => mapAttachmentRecord(attachment)),
+    },
+  }
+})
+
+router.delete('/api/drafts/:id', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  if (!id) {
+    throw createHttpError(400, '草稿 ID 不能为空', 'DRAFT_ID_REQUIRED')
+  }
+
+  const draft = await prisma.draftMessage.findUnique({
+    where: { id },
+    select: { accountId: true },
+  })
+  if (!draft) {
+    throw createHttpError(404, '草稿不存在', 'DRAFT_NOT_FOUND')
+  }
+  await requireAccountPermission(ctx, draft.accountId, 'canSend')
+
+  await prisma.draftMessage.delete({ where: { id } }).catch((error) => {
+    if (isPrismaNotFound(error)) {
+      throw createHttpError(404, '草稿不存在', 'DRAFT_NOT_FOUND')
+    }
+    throw error
+  })
+
+  ctx.body = { ok: true }
+})
+
 router.get('/api/attachments/:id', async (ctx) => {
   const id = String(ctx.params.id || '')
   if (!id) {
@@ -1340,6 +1560,10 @@ async function runSendBridge(payload: unknown) {
   return await runBridgeWithJsonInput('scripts/koa-send-mail-bridge.ts', payload)
 }
 
+async function runRetrySentBridge(id: string) {
+  return await runBridgeWithJsonInput('scripts/koa-retry-sent-bridge.ts', { id })
+}
+
 async function runBridgeWithJsonInput(scriptPath: string, payload: unknown) {
   const child = spawn(process.execPath, ['node_modules/.bin/tsx', scriptPath], {
     cwd: process.cwd(),
@@ -1414,6 +1638,105 @@ function normalizeLabels(value: unknown) {
 
     return normalized
   })
+}
+
+function normalizeMessageListQuery(query: Record<string, unknown>) {
+  return {
+    accountId: normalizeOptionalId(query.accountId, 'accountId'),
+    take: normalizeListLimit(query.limit),
+  }
+}
+
+function normalizeOptionalId(value: unknown, field: string) {
+  if (typeof value === 'undefined' || value === null || value === '') return undefined
+  if (Array.isArray(value)) {
+    throw createHttpError(400, `${field} 只能提供一次`, 'FIELD_INVALID', { field })
+  }
+  if (typeof value !== 'string') {
+    throw createHttpError(400, `${field} 必须是字符串`, 'FIELD_INVALID', { field })
+  }
+
+  const id = value.trim()
+  if (!id) return undefined
+  if (id.length > 80 || /[\u0000-\u001f]/.test(id)) {
+    throw createHttpError(400, `${field} 格式不正确`, 'FIELD_INVALID', { field })
+  }
+  return id
+}
+
+function normalizeListLimit(value: unknown) {
+  if (typeof value === 'undefined' || value === null || value === '') return 100
+  if (Array.isArray(value)) {
+    throw createHttpError(400, '列表数量只能提供一次', 'LIMIT_INVALID')
+  }
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) {
+    throw createHttpError(400, '列表数量必须是正整数', 'LIMIT_INVALID')
+  }
+
+  const limit = Number(value)
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+    throw createHttpError(400, '列表数量必须在 1 到 200 之间', 'LIMIT_INVALID', { min: 1, max: 200 })
+  }
+  return limit
+}
+
+async function assertWritableAccount(accountId: string) {
+  const account = await prisma.account.findUnique({
+    where: { id: accountId },
+    select: {
+      id: true,
+      status: true,
+    },
+  })
+
+  if (!account) {
+    throw createHttpError(404, '邮箱账号不存在', 'ACCOUNT_NOT_FOUND')
+  }
+  if (account.status === 'disabled') {
+    throw createHttpError(400, '邮箱账号已停用', 'ACCOUNT_DISABLED')
+  }
+}
+
+function normalizeDraftCreatePayload(input: unknown) {
+  const body = asRecord(input)
+  return {
+    ...normalizeDraftFields(body),
+    accountId: normalizeRequiredString(body.accountId, 'accountId', 80),
+  }
+}
+
+function normalizeDraftPatchPayload(input: unknown) {
+  const body = asRecord(input)
+  const data: {
+    accountId?: string
+    to?: string | null
+    cc?: string | null
+    bcc?: string | null
+    subject?: string | null
+    bodyText?: string | null
+    bodyHtml?: string | null
+  } = {}
+
+  if (typeof body.accountId !== 'undefined') data.accountId = normalizeRequiredString(body.accountId, 'accountId', 80)
+  if (typeof body.to !== 'undefined') data.to = normalizeAddressList(body.to, 'to', false)
+  if (typeof body.cc !== 'undefined') data.cc = normalizeAddressList(body.cc, 'cc', false)
+  if (typeof body.bcc !== 'undefined') data.bcc = normalizeAddressList(body.bcc, 'bcc', false)
+  if (typeof body.subject !== 'undefined') data.subject = normalizeHeaderString(body.subject, 'subject', 255)
+  if (typeof body.bodyText !== 'undefined') data.bodyText = normalizeOptionalMessageString(body.bodyText, 'bodyText', 100_000)
+  if (typeof body.bodyHtml !== 'undefined') data.bodyHtml = normalizeOptionalMessageString(body.bodyHtml, 'bodyHtml', 250_000)
+
+  return data
+}
+
+function normalizeDraftFields(body: Record<string, unknown>) {
+  return {
+    to: normalizeAddressList(body.to, 'to', false),
+    cc: normalizeAddressList(body.cc, 'cc', false),
+    bcc: normalizeAddressList(body.bcc, 'bcc', false),
+    subject: normalizeHeaderString(body.subject, 'subject', 255),
+    bodyText: normalizeOptionalMessageString(body.bodyText, 'bodyText', 100_000),
+    bodyHtml: normalizeOptionalMessageString(body.bodyHtml, 'bodyHtml', 250_000),
+  }
 }
 
 function normalizeSendPayload(input: unknown) {
