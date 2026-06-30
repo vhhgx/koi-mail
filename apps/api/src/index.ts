@@ -827,6 +827,252 @@ router.get('/api/admin/authorizations', async (ctx) => {
   ctx.body = buildAuthorizationOverview(users, accounts, groups)
 })
 
+router.get('/api/admin/agents', async (ctx) => {
+  await requireAdmin(ctx)
+  const agents = await prisma.agentApp.findMany({
+    orderBy: { createdAt: 'desc' },
+    include: adminAgentInclude(),
+  })
+
+  ctx.body = { agents }
+})
+
+router.post('/api/admin/agents', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const payload = normalizeAgentCreatePayload(ctx.request.body)
+  const apiKey = generateAgentApiKeyLocal()
+  const agent = await prisma.agentApp.create({
+    data: {
+      name: payload.name,
+      description: payload.description,
+      status: payload.status,
+      callbackUrl: payload.callbackUrl,
+      requireWriteConfirmation: payload.requireWriteConfirmation,
+      allowWriteWithoutConfirmation: payload.allowWriteWithoutConfirmation,
+      createdByUserId: admin.id,
+      credentials: {
+        create: {
+          name: payload.credentialName || '默认密钥',
+          tokenHash: apiKey.hash,
+          expiresAt: payload.expiresAt,
+        },
+      },
+      permissions: {
+        create: payload.permissions,
+      },
+    },
+    include: adminAgentInclude(),
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.agent.create',
+    targetType: 'agentApp',
+    targetId: agent.id,
+    metadata: {
+      permissionsCount: agent.permissions.length,
+      credentialId: agent.credentials[0]?.id,
+    },
+  })
+
+  ctx.body = { agent, apiKey: apiKey.raw }
+})
+
+router.patch('/api/admin/agents/:id', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, 'Agent ID 不能为空', 'AGENT_ID_REQUIRED')
+
+  const body = asRecord(ctx.request.body)
+  const data = normalizeAgentPatchPayload(body)
+  const permissions = Array.isArray(body.permissions)
+    ? normalizeAgentDefaultSenderLocal(normalizeAgentPermissions(body.permissions))
+    : null
+
+  await prisma.$transaction(async (tx) => {
+    await tx.agentApp.update({ where: { id }, data })
+    if (permissions) {
+      await tx.agentMailboxPermission.deleteMany({ where: { agentAppId: id } })
+      if (permissions.length) {
+        await tx.agentMailboxPermission.createMany({
+          data: permissions.map((permission) => ({ agentAppId: id, ...permission })),
+        })
+      }
+    }
+  }).catch((error) => {
+    if (isPrismaNotFound(error)) {
+      throw createHttpError(404, 'Agent 不存在', 'AGENT_NOT_FOUND')
+    }
+    throw error
+  })
+
+  const agent = await findAdminAgentOrThrow(id)
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.agent.update',
+    targetType: 'agentApp',
+    targetId: id,
+    metadata: {
+      fields: Object.keys(data),
+      permissionsUpdated: Boolean(permissions),
+      permissionsCount: agent.permissions.length,
+    },
+  })
+
+  ctx.body = { agent }
+})
+
+router.get('/api/admin/agents/:id/audit', async (ctx) => {
+  await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, 'Agent ID 不能为空', 'AGENT_ID_REQUIRED')
+
+  const agent = await prisma.agentApp.findUnique({ where: { id }, select: { id: true } })
+  if (!agent) throw createHttpError(404, 'Agent 不存在', 'AGENT_NOT_FOUND')
+
+  const limit = normalizeQueryLimit(ctx.query.limit, 50, 100)
+  const logs = await prisma.auditLog.findMany({
+    where: {
+      OR: [
+        { actorType: 'agent', actorId: id },
+        { targetType: 'agentApp', targetId: id },
+        { metadataJson: { contains: id } },
+      ],
+    },
+    orderBy: { createdAt: 'desc' },
+    take: limit,
+  })
+
+  ctx.body = {
+    logs: logs.map((log) => ({
+      ...log,
+      metadata: parseJsonObject(log.metadataJson),
+    })),
+  }
+})
+
+router.post('/api/admin/agents/:id/credentials', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, 'Agent ID 不能为空', 'AGENT_ID_REQUIRED')
+
+  const body = asOptionalRecord(ctx.request.body)
+  const apiKey = generateAgentApiKeyLocal()
+  const credential = await prisma.agentCredential.create({
+    data: {
+      agentAppId: id,
+      name: normalizeOptionalPlainText(body.name, '密钥名称', 120) || '新密钥',
+      tokenHash: apiKey.hash,
+      expiresAt: normalizeAgentExpiresAt(body.expiresAt),
+    },
+    select: {
+      id: true,
+      name: true,
+      status: true,
+      expiresAt: true,
+      createdAt: true,
+    },
+  }).catch((error) => {
+    if (isPrismaForeignKeyError(error)) {
+      throw createHttpError(404, 'Agent 不存在', 'AGENT_NOT_FOUND')
+    }
+    throw error
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.agent.credential.create',
+    targetType: 'agentCredential',
+    targetId: credential.id,
+    metadata: { agentAppId: id },
+  })
+
+  ctx.body = { credential, apiKey: apiKey.raw }
+})
+
+router.delete('/api/admin/agents/:id/credentials/:credentialId', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  const credentialId = String(ctx.params.credentialId || '')
+  if (!id || !credentialId) {
+    throw createHttpError(400, 'Agent 密钥 ID 不能为空', 'AGENT_CREDENTIAL_ID_REQUIRED')
+  }
+
+  const credential = await prisma.agentCredential.findFirst({
+    where: { id: credentialId, agentAppId: id },
+    include: {
+      agentApp: { select: { id: true, name: true } },
+    },
+  })
+  if (!credential) {
+    throw createHttpError(404, 'Agent 密钥不存在', 'AGENT_CREDENTIAL_NOT_FOUND')
+  }
+
+  await prisma.agentCredential.update({
+    where: { id: credential.id },
+    data: {
+      status: 'revoked',
+      revokedAt: new Date(),
+    },
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.agent.credential.revoke',
+    targetType: 'agentCredential',
+    targetId: credential.id,
+    metadata: {
+      agentAppId: credential.agentApp.id,
+      agentName: credential.agentApp.name,
+      credentialName: credential.name,
+      credentialType: credential.type,
+      deviceName: credential.deviceName,
+      previousStatus: credential.status,
+    },
+  })
+
+  ctx.body = { ok: true }
+})
+
+router.get('/api/admin/agent-operations', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const status = normalizeQueryString(ctx.query.status) ?? 'pending'
+  const operations = await listAgentOperationsLocal(status)
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.agentOperation.list',
+    targetType: 'agentOperation',
+    metadata: { status, count: operations.length },
+  })
+
+  ctx.body = { operations }
+})
+
+router.post('/api/admin/agent-operations/:id/confirm', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, 'Agent 操作 ID 不能为空', 'AGENT_OPERATION_ID_REQUIRED')
+  ctx.body = await confirmAgentOperationLocal(ctx, id, admin)
+})
+
+router.post('/api/admin/agent-operations/:id/cancel', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, 'Agent 操作 ID 不能为空', 'AGENT_OPERATION_ID_REQUIRED')
+  ctx.body = await cancelAgentOperationLocal(ctx, id, admin)
+})
+
 router.get('/api/admin/audit', async (ctx) => {
   const admin = await requireAdmin(ctx)
   const limit = normalizeQueryLimit(ctx.query.limit, 50, 200)
@@ -1052,6 +1298,36 @@ router.get('/api/admin/account-health', async (ctx) => {
     metadata: { count: health.accounts.length },
   })
   ctx.body = health
+})
+
+router.get('/api/agent-operations', async (ctx) => {
+  const user = await requireUser(ctx)
+  const operations = await listConfirmableAgentOperationsForUserLocal(user)
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: user.role === 'admin' ? 'admin.agentOperation.list' : 'user.agentOperation.list',
+    targetType: 'agentOperation',
+    metadata: { count: operations.length },
+  })
+
+  ctx.body = { operations }
+})
+
+router.post('/api/agent-operations/:id/confirm', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, 'Agent 操作 ID 不能为空', 'AGENT_OPERATION_ID_REQUIRED')
+  ctx.body = await confirmAgentOperationLocal(ctx, id, user)
+})
+
+router.post('/api/agent-operations/:id/cancel', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, 'Agent 操作 ID 不能为空', 'AGENT_OPERATION_ID_REQUIRED')
+  ctx.body = await cancelAgentOperationLocal(ctx, id, user)
 })
 
 router.get('/api/scheduler', async (ctx) => {
@@ -3869,6 +4145,349 @@ function managedGroupInclude() {
   }
 }
 
+function adminAgentInclude() {
+  return {
+    credentials: {
+      orderBy: { createdAt: 'desc' as const },
+      select: {
+        id: true,
+        name: true,
+        type: true,
+        deviceName: true,
+        status: true,
+        expiresAt: true,
+        lastUsedAt: true,
+        lastUsedIp: true,
+        createdAt: true,
+        revokedAt: true,
+      },
+    },
+    permissions: {
+      include: {
+        account: {
+          select: { id: true, email: true, provider: true, displayName: true },
+        },
+      },
+    },
+    _count: {
+      select: { operations: true },
+    },
+  }
+}
+
+async function findAdminAgentOrThrow(id: string) {
+  const agent = await prisma.agentApp.findUnique({
+    where: { id },
+    include: adminAgentInclude(),
+  })
+  if (!agent) throw createHttpError(404, 'Agent 不存在', 'AGENT_NOT_FOUND')
+  return agent
+}
+
+function normalizeAgentCreatePayload(input: unknown) {
+  const body = asRecord(input)
+  return {
+    name: normalizeRequiredPlainText(body.name, 'Agent 名称', 120),
+    description: normalizeOptionalPlainText(body.description, 'Agent 描述', 1000),
+    status: normalizeAgentStatus(body.status),
+    callbackUrl: normalizeAgentCallbackUrl(body.callbackUrl),
+    credentialName: normalizeOptionalPlainText(body.credentialName, '密钥名称', 120),
+    expiresAt: normalizeAgentExpiresAt(body.expiresAt),
+    requireWriteConfirmation: body.requireWriteConfirmation !== false,
+    allowWriteWithoutConfirmation: body.allowWriteWithoutConfirmation === true,
+    permissions: normalizeAgentDefaultSenderLocal(normalizeAgentPermissions(body.permissions)),
+  }
+}
+
+function normalizeAgentPatchPayload(body: Record<string, unknown>) {
+  return {
+    ...(typeof body.name !== 'undefined' ? { name: normalizeRequiredPlainText(body.name, 'Agent 名称', 120) } : {}),
+    ...(typeof body.description !== 'undefined' ? { description: normalizeOptionalPlainText(body.description, 'Agent 描述', 1000) } : {}),
+    ...(typeof body.status !== 'undefined' ? { status: normalizeAgentStatus(body.status) } : {}),
+    ...(typeof body.callbackUrl !== 'undefined' ? { callbackUrl: normalizeAgentCallbackUrl(body.callbackUrl) } : {}),
+    ...(typeof body.requireWriteConfirmation === 'boolean' ? { requireWriteConfirmation: body.requireWriteConfirmation } : {}),
+    ...(typeof body.allowWriteWithoutConfirmation === 'boolean' ? { allowWriteWithoutConfirmation: body.allowWriteWithoutConfirmation } : {}),
+  }
+}
+
+function normalizeAgentPermissions(value: unknown) {
+  if (!Array.isArray(value)) return []
+  return value.map((item) => {
+    if (!item || typeof item !== 'object') {
+      throw createHttpError(400, 'Agent 权限格式不正确', 'AGENT_PERMISSION_INVALID')
+    }
+    const permission = item as Record<string, unknown>
+    return {
+      accountId: normalizeRequiredPlainText(permission.accountId, '邮箱账号', 80),
+      canRead: permission.canRead !== false,
+      canWrite: permission.canWrite === true,
+      canSend: permission.canSend === true,
+      canDelete: permission.canDelete === true,
+      canDownloadAttachments: permission.canDownloadAttachments === true,
+      isDefaultSender: permission.isDefaultSender === true,
+    }
+  })
+}
+
+function normalizeAgentDefaultSenderLocal<T extends { accountId: string, canSend: boolean, isDefaultSender?: boolean }>(permissions: T[]) {
+  const sendable = permissions.filter((permission) => permission.canSend)
+  const requestedDefault = permissions.filter((permission) => permission.isDefaultSender && permission.canSend)
+
+  return permissions.map((permission) => ({
+    ...permission,
+    isDefaultSender: requestedDefault.length === 1
+      ? requestedDefault[0].accountId === permission.accountId
+      : sendable.length === 1 && sendable[0].accountId === permission.accountId,
+  }))
+}
+
+function normalizeAgentStatus(value: unknown) {
+  return value === 'disabled' ? 'disabled' : 'active'
+}
+
+function normalizeAgentCallbackUrl(value: unknown) {
+  const url = normalizeOptionalPlainText(value, '回调地址', 500)
+  if (!url) return null
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('invalid protocol')
+    }
+    return parsed.toString()
+  } catch {
+    throw createHttpError(400, '回调地址格式不正确', 'AGENT_CALLBACK_URL_INVALID')
+  }
+}
+
+function normalizeAgentExpiresAt(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) return null
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) {
+    throw createHttpError(400, '过期时间格式不正确', 'AGENT_CREDENTIAL_EXPIRES_AT_INVALID')
+  }
+  return date
+}
+
+function generateAgentApiKeyLocal() {
+  const raw = `lm_${randomBytes(32).toString('base64url')}`
+  return {
+    raw,
+    hash: hashAgentTokenLocal(raw),
+  }
+}
+
+function hashAgentTokenLocal(token: string) {
+  return createHash('sha256').update(token).digest('hex')
+}
+
+async function listAgentOperationsLocal(status: string) {
+  const operations = await prisma.agentOperation.findMany({
+    where: status === 'all' ? {} : { status },
+    orderBy: { requestedAt: 'desc' },
+    take: 100,
+    include: {
+      agentApp: {
+        select: { id: true, name: true, status: true },
+      },
+    },
+  })
+
+  return operations.map(serializeAgentOperation)
+}
+
+async function listConfirmableAgentOperationsForUserLocal(user: AuthUser) {
+  const sendAccountIds = user.role === 'admin' ? [] : await getAuthorizedAccountIds(user, 'canSend') ?? []
+  const readAccountIds = user.role === 'admin' ? [] : await getAuthorizedAccountIds(user, 'canRead') ?? []
+  const writeAccountIds = user.role === 'admin' ? [] : await getAuthorizedAccountIds(user, 'canWrite') ?? []
+  const where = user.role === 'admin'
+    ? { status: 'pending' }
+    : {
+        status: 'pending',
+        OR: [
+          {
+            type: { in: ['send_message', 'reply_message'] },
+            accountId: { in: sendAccountIds },
+          },
+          {
+            type: 'download_attachment',
+            accountId: { in: readAccountIds },
+          },
+          {
+            type: { in: ['delete_message', 'batch_messages'] },
+            accountId: { in: writeAccountIds },
+          },
+        ],
+      }
+
+  const operations = await prisma.agentOperation.findMany({
+    where,
+    orderBy: { requestedAt: 'desc' },
+    take: 100,
+    include: {
+      agentApp: {
+        select: { id: true, name: true, status: true },
+      },
+    },
+  })
+
+  return operations.map(serializeAgentOperation)
+}
+
+async function confirmAgentOperationLocal(ctx: Koa.Context, id: string, actor: AuthUser) {
+  const operation = await getPendingAgentOperationLocal(ctx, id, actor)
+  await assertCanHandleAgentOperationLocal(actor, operation)
+
+  const updated = await prisma.agentOperation.update({
+    where: { id },
+    data: {
+      status: 'confirmed',
+      confirmedByUserId: actor.id,
+      confirmedAt: new Date(),
+    },
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: actor.id,
+    actorEmail: actor.email,
+    action: confirmAgentOperationAuditAction(actor, operation.type),
+    targetType: 'agentOperation',
+    targetId: id,
+    accountId: operation.accountId,
+    metadata: {
+      agentAppId: operation.agentAppId,
+      type: operation.type,
+      payload: parseJsonObject(operation.payloadJson),
+    },
+  })
+
+  return { ok: true, operation: updated, requiresAgentRetry: true }
+}
+
+async function cancelAgentOperationLocal(ctx: Koa.Context, id: string, actor: AuthUser) {
+  const operation = await getPendingAgentOperationLocal(ctx, id, actor)
+  await assertCanHandleAgentOperationLocal(actor, operation)
+
+  const updated = await prisma.agentOperation.update({
+    where: { id },
+    data: {
+      status: 'cancelled',
+      confirmedByUserId: actor.id,
+      confirmedAt: new Date(),
+    },
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: actor.id,
+    actorEmail: actor.email,
+    action: agentOperationAuditPrefix(actor, 'cancel'),
+    targetType: 'agentOperation',
+    targetId: id,
+    accountId: operation.accountId,
+    metadata: { agentAppId: operation.agentAppId, type: operation.type },
+  })
+
+  return { ok: true, operation: updated }
+}
+
+async function getPendingAgentOperationLocal(ctx: Koa.Context, id: string, actor: AuthUser) {
+  const operation = await prisma.agentOperation.findUnique({
+    where: { id },
+    include: { agentApp: true },
+  })
+  if (!operation) {
+    throw createHttpError(404, 'Agent 操作不存在', 'AGENT_OPERATION_NOT_FOUND')
+  }
+  if (operation.status !== 'pending') {
+    throw createAgentOperationStatusError(operation.status)
+  }
+  if (operation.expiresAt && operation.expiresAt <= new Date()) {
+    await prisma.agentOperation.update({
+      where: { id },
+      data: { status: 'expired' },
+    })
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: actor.id,
+      actorEmail: actor.email,
+      action: agentOperationAuditPrefix(actor, 'expired'),
+      targetType: 'agentOperation',
+      targetId: id,
+      accountId: operation.accountId,
+      status: 'failure',
+      errorSummary: 'Agent 操作已过期',
+      metadata: { agentAppId: operation.agentAppId, type: operation.type },
+    })
+    throw createHttpError(400, 'Agent 操作已过期', 'AGENT_OPERATION_EXPIRED')
+  }
+  if (!['send_message', 'reply_message', 'download_attachment', 'delete_message', 'batch_messages'].includes(operation.type)) {
+    throw createHttpError(400, 'Agent 操作类型不支持', 'AGENT_OPERATION_TYPE_UNSUPPORTED')
+  }
+  return operation
+}
+
+function createAgentOperationStatusError(status: string) {
+  if (status === 'cancelled') {
+    return createHttpError(409, '用户已拒绝该 Agent 操作，请重新发起请求或调整操作范围', 'AGENT_OPERATION_CANCELLED', {
+      operationStatus: status,
+      reason: 'user_cancelled',
+      retryable: false,
+    })
+  }
+  if (status === 'expired') {
+    return createHttpError(410, 'Agent 操作已过期，请重新发起请求', 'AGENT_OPERATION_EXPIRED', {
+      operationStatus: status,
+      reason: 'expired',
+      retryable: true,
+    })
+  }
+  return createHttpError(400, 'Agent 操作不是待确认状态', 'AGENT_OPERATION_NOT_PENDING', {
+    operationStatus: status,
+    reason: 'not_pending',
+    retryable: false,
+  })
+}
+
+async function assertCanHandleAgentOperationLocal(actor: AuthUser, operation: Awaited<ReturnType<typeof getPendingAgentOperationLocal>>) {
+  if (actor.role === 'admin') return
+  if (!operation.accountId) {
+    throw createHttpError(403, 'Agent 操作缺少邮箱账号，无法确认', 'AGENT_OPERATION_ACCOUNT_REQUIRED')
+  }
+
+  const permission = operation.type === 'download_attachment'
+    ? 'canRead'
+    : operation.type === 'delete_message' || operation.type === 'batch_messages'
+      ? 'canWrite'
+      : 'canSend'
+  const authorizedAccountIds = await getAuthorizedAccountIds(actor, permission)
+  const authorized = authorizedAccountIds === null || authorizedAccountIds.includes(operation.accountId)
+
+  if (!authorized) {
+    throw createHttpError(403, '没有确认该 Agent 操作的权限', 'AGENT_OPERATION_CONFIRM_PERMISSION_REQUIRED')
+  }
+}
+
+function serializeAgentOperation(operation: any) {
+  return {
+    ...operation,
+    payload: parseJsonObject(operation.payloadJson),
+    summary: parseJsonObject(operation.summaryJson),
+  }
+}
+
+function agentOperationAuditPrefix(actor: AuthUser, action: string) {
+  return `${actor.role === 'admin' ? 'admin' : 'user'}.agentOperation.${action}`
+}
+
+function confirmAgentOperationAuditAction(actor: AuthUser, type: string) {
+  if (type === 'send_message') return agentOperationAuditPrefix(actor, 'confirmSend')
+  if (type === 'reply_message') return agentOperationAuditPrefix(actor, 'confirmReply')
+  if (type === 'delete_message') return agentOperationAuditPrefix(actor, 'confirmDelete')
+  if (type === 'batch_messages') return agentOperationAuditPrefix(actor, 'confirmBatch')
+  return agentOperationAuditPrefix(actor, 'confirmAttachmentDownload')
+}
+
 function serializeManagedUser(user: any) {
   return {
     id: user.id,
@@ -5068,6 +5687,10 @@ function assertAccountHostShape(value: string, field: string) {
 
 function isPrismaNotFound(error: unknown) {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2025'
+}
+
+function isPrismaForeignKeyError(error: unknown) {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2003'
 }
 
 async function runSyncBridge(args: string[]) {
