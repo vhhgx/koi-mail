@@ -18,9 +18,40 @@ type Account = {
   id: string
   email: string
   displayName: string | null
+  provider: string
+  authType: string
+  status: string
+  lastError: string | null
+  host: string | null
+  port: number | null
+  tls: boolean
+  username: string | null
+  smtpHost: string | null
+  smtpPort: number | null
+  smtpTls: boolean | null
+  smtpUsername: string | null
+  syncEnabled: boolean
+  idleEnabled: boolean
   unreadCount: number
   totalCount: number
-  status: string
+}
+
+type AccountForm = {
+  id: string | null
+  email: string
+  displayName: string
+  provider: string
+  host: string
+  port: number | ''
+  tls: boolean
+  username: string
+  password: string
+  smtpHost: string
+  smtpPort: number | ''
+  smtpTls: boolean
+  smtpUsername: string
+  syncEnabled: boolean
+  idleEnabled: boolean
 }
 
 type EmailListItem = {
@@ -55,9 +86,12 @@ const isSubmitting = ref(false)
 const isMailboxLoading = ref(false)
 const isSyncing = ref(false)
 const isSending = ref(false)
+const isSavingAccount = ref(false)
 const showCompose = ref(false)
+const showAccountSettings = ref(false)
 const errorMessage = ref('')
 const composeNotice = ref('')
+const accountNotice = ref('')
 const route = ref(window.location.pathname)
 const mailboxView = ref<'new' | 'all' | 'starred' | 'history'>('new')
 const selectedAccountId = ref<string | null>(null)
@@ -86,12 +120,36 @@ const composeForm = ref({
   bodyText: '',
 })
 
+const accountForm = ref<AccountForm>(createEmptyAccountForm())
+
+const providerPresets = {
+  gmail: {
+    host: 'imap.gmail.com',
+    port: 993,
+    tls: true,
+    smtpHost: 'smtp.gmail.com',
+    smtpPort: 465,
+    smtpTls: true,
+  },
+  outlook: {
+    host: 'outlook.office365.com',
+    port: 993,
+    tls: true,
+    smtpHost: 'smtp.office365.com',
+    smtpPort: 587,
+    smtpTls: false,
+  },
+} as const
+
 const currentView = computed(() => {
   if (isBooting.value) return 'boot'
   if (auth.value?.setupRequired) return 'setup'
   if (!auth.value?.user) return 'login'
   return route.value === '/setup' || route.value === '/login' ? 'home' : 'home'
 })
+
+const canManageAccounts = computed(() => auth.value?.user?.role === 'admin')
+const currentEditingAccount = computed(() => accounts.value.find((account) => account.id === accountForm.value.id) ?? null)
 
 onMounted(async () => {
   window.addEventListener('popstate', () => {
@@ -113,7 +171,7 @@ async function refreshAuth() {
       replaceRoute('/')
     }
     if (auth.value.user) {
-      await loadMailbox()
+      void loadMailbox()
     }
   } catch (error) {
     errorMessage.value = getErrorMessage(error)
@@ -229,6 +287,131 @@ async function sendMessage() {
   }
 }
 
+function createEmptyAccountForm(): AccountForm {
+  return {
+    id: null,
+    email: '',
+    displayName: '',
+    provider: 'custom',
+    host: '',
+    port: 993,
+    tls: true,
+    username: '',
+    password: '',
+    smtpHost: '',
+    smtpPort: 465,
+    smtpTls: true,
+    smtpUsername: '',
+    syncEnabled: true,
+    idleEnabled: true,
+  }
+}
+
+function openNewAccountForm() {
+  accountNotice.value = ''
+  accountForm.value = createEmptyAccountForm()
+  showAccountSettings.value = true
+}
+
+function openEditAccountForm(account: Account) {
+  accountNotice.value = ''
+  accountForm.value = {
+    id: account.id,
+    email: account.email,
+    displayName: account.displayName || '',
+    provider: account.provider || 'custom',
+    host: account.host || '',
+    port: account.port ?? '',
+    tls: account.tls,
+    username: account.username || '',
+    password: '',
+    smtpHost: account.smtpHost || '',
+    smtpPort: account.smtpPort ?? '',
+    smtpTls: account.smtpTls ?? true,
+    smtpUsername: account.smtpUsername || '',
+    syncEnabled: account.syncEnabled,
+    idleEnabled: account.idleEnabled,
+  }
+  showAccountSettings.value = true
+}
+
+function applyAccountProviderPreset() {
+  const preset = providerPresets[accountForm.value.provider as keyof typeof providerPresets]
+  if (!preset) return
+  accountForm.value = {
+    ...accountForm.value,
+    ...preset,
+  }
+}
+
+async function saveAccount() {
+  isSavingAccount.value = true
+  errorMessage.value = ''
+  accountNotice.value = ''
+  const form = accountForm.value
+  const body = {
+    email: form.email,
+    displayName: form.displayName || undefined,
+    provider: form.provider,
+    authType: 'password',
+    host: form.host,
+    port: form.port,
+    tls: form.tls,
+    username: form.username || form.email,
+    ...(form.password ? { password: form.password } : {}),
+    smtpHost: form.smtpHost,
+    smtpPort: form.smtpPort,
+    smtpTls: form.smtpTls,
+    smtpUsername: form.smtpUsername || form.username || form.email,
+    syncEnabled: form.syncEnabled,
+    idleEnabled: form.idleEnabled,
+  }
+
+  try {
+    if (form.id) {
+      await api(`/api/accounts/${encodeURIComponent(form.id)}`, {
+        method: 'PATCH',
+        body,
+      })
+      accountNotice.value = '邮箱账号已更新'
+    } else {
+      await api('/api/accounts', {
+        method: 'POST',
+        body,
+      })
+      accountNotice.value = '邮箱账号已添加'
+    }
+    await loadMailbox()
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAccount.value = false
+  }
+}
+
+async function deleteAccount(account: Account) {
+  if (!window.confirm(`删除邮箱账号 ${account.email}？本地邮件记录也会随账号关联被删除。`)) {
+    return
+  }
+
+  isSavingAccount.value = true
+  errorMessage.value = ''
+  accountNotice.value = ''
+  try {
+    await api(`/api/accounts/${encodeURIComponent(account.id)}`, { method: 'DELETE' })
+    accountNotice.value = '邮箱账号已删除'
+    if (selectedAccountId.value === account.id) {
+      selectedAccountId.value = null
+      mailboxView.value = 'new'
+    }
+    await loadMailbox()
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAccount.value = false
+  }
+}
+
 async function loadEmails() {
   const params = new URLSearchParams({ view: mailboxView.value })
   if (mailboxView.value === 'history' && selectedAccountId.value) {
@@ -239,7 +422,7 @@ async function loadEmails() {
   selectedEmailId.value = emails.value[0]?.id ?? null
   selectedEmail.value = null
   if (selectedEmailId.value) {
-    await selectEmail(selectedEmailId.value)
+    void selectEmail(selectedEmailId.value)
   }
 }
 
@@ -456,6 +639,10 @@ function formatDate(value: string) {
           写邮件
         </button>
 
+        <button v-if="canManageAccounts" class="mb-3 h-9 w-full rounded-md border border-border px-3 text-sm hover:bg-slate-100 dark:hover:bg-white/10" @click="openNewAccountForm">
+          添加邮箱账号
+        </button>
+
         <div class="space-y-1">
           <button class="flex h-9 w-full items-center justify-between rounded-md px-2 text-sm hover:bg-slate-100 dark:hover:bg-white/10" :class="mailboxView === 'new' ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300' : ''" @click="changeView('new')">
             <span>新邮件</span>
@@ -597,6 +784,141 @@ function formatDate(value: string) {
             </button>
           </div>
         </form>
+      </div>
+
+      <div v-if="showAccountSettings" class="fixed inset-0 z-50 flex items-center justify-center bg-black/20 p-4">
+        <div class="grid h-[min(760px,calc(100dvh-2rem))] w-[min(1040px,calc(100vw-2rem))] grid-cols-[300px_minmax(0,1fr)] overflow-hidden rounded-lg border border-border bg-white shadow-xl dark:bg-zinc-950">
+          <aside class="min-h-0 border-r border-border">
+            <div class="flex h-12 items-center justify-between border-b border-border px-4">
+              <div class="text-sm font-semibold">邮箱账号</div>
+              <button class="h-8 rounded-md px-2 text-sm text-muted-foreground hover:bg-slate-100 dark:hover:bg-white/10" type="button" @click="showAccountSettings = false">
+                关闭
+              </button>
+            </div>
+
+            <div class="min-h-0 space-y-1 overflow-y-auto p-3">
+              <button class="mb-2 h-9 w-full rounded-md bg-indigo-600 px-3 text-sm font-medium text-white hover:bg-indigo-700" type="button" @click="openNewAccountForm">
+                新增邮箱
+              </button>
+              <button v-for="account in accounts" :key="account.id" class="w-full rounded-md px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/10" :class="accountForm.id === account.id ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300' : ''" type="button" @click="openEditAccountForm(account)">
+                <span class="block truncate text-sm font-medium">{{ account.displayName || account.email }}</span>
+                <span class="mt-0.5 block truncate text-xs text-muted-foreground">{{ account.provider }} / {{ account.status }}</span>
+              </button>
+              <div v-if="!accounts.length" class="p-3 text-sm text-muted-foreground">暂无邮箱账号</div>
+            </div>
+          </aside>
+
+          <form class="min-h-0 overflow-y-auto" @submit.prevent="saveAccount">
+            <div class="flex h-12 items-center justify-between border-b border-border px-4">
+              <div class="text-sm font-semibold">{{ accountForm.id ? '编辑邮箱' : '新增邮箱' }}</div>
+              <button v-if="currentEditingAccount" class="h-8 rounded-md border border-red-500/30 px-2 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10" type="button" :disabled="isSavingAccount" @click="deleteAccount(currentEditingAccount)">
+                删除
+              </button>
+            </div>
+
+            <div class="space-y-5 p-4">
+              <div v-if="accountNotice" class="rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-300">
+                {{ accountNotice }}
+              </div>
+
+              <section class="space-y-3">
+                <div class="grid grid-cols-2 gap-3">
+                  <label class="block text-xs font-medium text-muted-foreground">
+                    邮箱地址
+                    <input v-model="accountForm.email" class="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" type="email" autocomplete="email" required>
+                  </label>
+                  <label class="block text-xs font-medium text-muted-foreground">
+                    显示名称
+                    <input v-model="accountForm.displayName" class="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+                  </label>
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                  <label class="block text-xs font-medium text-muted-foreground">
+                    服务商
+                    <select v-model="accountForm.provider" class="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" @change="applyAccountProviderPreset">
+                      <option value="custom">自定义</option>
+                      <option value="gmail">Gmail</option>
+                      <option value="outlook">Outlook</option>
+                    </select>
+                  </label>
+                  <label class="block text-xs font-medium text-muted-foreground">
+                    邮箱密码/应用专用密码
+                    <input v-model="accountForm.password" class="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" type="password" autocomplete="new-password" :required="!accountForm.id" :placeholder="accountForm.id ? '不修改则留空' : ''">
+                  </label>
+                </div>
+              </section>
+
+              <section class="space-y-3">
+                <div class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">IMAP 收信</div>
+                <div class="grid grid-cols-[minmax(0,1fr)_120px] gap-3">
+                  <label class="block text-xs font-medium text-muted-foreground">
+                    主机
+                    <input v-model="accountForm.host" class="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" required>
+                  </label>
+                  <label class="block text-xs font-medium text-muted-foreground">
+                    端口
+                    <input v-model.number="accountForm.port" class="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" type="number" min="1" max="65535" required>
+                  </label>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <label class="block text-xs font-medium text-muted-foreground">
+                    用户名
+                    <input v-model="accountForm.username" class="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" :placeholder="accountForm.email || '默认使用邮箱地址'">
+                  </label>
+                  <label class="mt-6 flex h-10 items-center gap-2 rounded-md border border-border px-3 text-sm">
+                    <input v-model="accountForm.tls" type="checkbox">
+                    使用 TLS
+                  </label>
+                </div>
+              </section>
+
+              <section class="space-y-3">
+                <div class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">SMTP 发信</div>
+                <div class="grid grid-cols-[minmax(0,1fr)_120px] gap-3">
+                  <label class="block text-xs font-medium text-muted-foreground">
+                    主机
+                    <input v-model="accountForm.smtpHost" class="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" required>
+                  </label>
+                  <label class="block text-xs font-medium text-muted-foreground">
+                    端口
+                    <input v-model.number="accountForm.smtpPort" class="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" type="number" min="1" max="65535" required>
+                  </label>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <label class="block text-xs font-medium text-muted-foreground">
+                    用户名
+                    <input v-model="accountForm.smtpUsername" class="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" :placeholder="accountForm.username || accountForm.email || '默认使用 IMAP 用户名'">
+                  </label>
+                  <label class="mt-6 flex h-10 items-center gap-2 rounded-md border border-border px-3 text-sm">
+                    <input v-model="accountForm.smtpTls" type="checkbox">
+                    使用 SMTP TLS
+                  </label>
+                </div>
+              </section>
+
+              <section class="grid grid-cols-2 gap-3">
+                <label class="flex h-10 items-center gap-2 rounded-md border border-border px-3 text-sm">
+                  <input v-model="accountForm.syncEnabled" type="checkbox">
+                  允许同步
+                </label>
+                <label class="flex h-10 items-center gap-2 rounded-md border border-border px-3 text-sm">
+                  <input v-model="accountForm.idleEnabled" type="checkbox">
+                  允许实时监听
+                </label>
+              </section>
+
+              <div class="flex items-center justify-end gap-2 border-t border-border pt-4">
+                <button class="h-9 rounded-md border border-border px-3 text-sm hover:bg-slate-100 dark:hover:bg-white/10" type="button" @click="showAccountSettings = false">
+                  取消
+                </button>
+                <button class="h-9 rounded-md bg-indigo-600 px-4 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60" :disabled="isSavingAccount">
+                  {{ isSavingAccount ? '保存中' : '保存' }}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
       </div>
     </section>
   </main>

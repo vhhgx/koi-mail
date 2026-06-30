@@ -93,7 +93,7 @@ function accountDotClass(accountId: string) {
 
 async function logout() {
   await $fetch('/api/auth/logout', { method: 'POST' })
-  await refreshNuxtData('auth-me')
+  useState('auth-me').value = { user: null, setupRequired: false }
   await refreshNuxtData('mail-sidebar-auth')
   await navigateTo('/login')
 }

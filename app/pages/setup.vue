@@ -9,7 +9,7 @@ async function setup() {
   errorMessage.value = ''
   isSubmitting.value = true
   try {
-    await $fetch('/api/setup', {
+    const response = await $fetch<{ user: unknown }>('/api/setup', {
       method: 'POST',
       body: {
         email: email.value,
@@ -17,7 +17,7 @@ async function setup() {
         password: password.value,
       },
     })
-    await refreshNuxtData('auth-me')
+    useState('auth-me').value = { user: response.user, setupRequired: false }
     await navigateTo('/')
   } catch (error) {
     errorMessage.value = getErrorMessage(error)

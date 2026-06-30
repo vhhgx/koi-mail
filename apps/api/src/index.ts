@@ -10,11 +10,15 @@ import cors from '@koa/cors'
 import serve from 'koa-static'
 import send from 'koa-send'
 import { prisma } from '../../../server/utils/prisma.js'
+import { encryptSecret } from '../../../server/utils/crypto.js'
+import { providerDefaults } from '../../../server/utils/providers.js'
 
 const SESSION_COOKIE = 'lumina_session'
 const SESSION_TTL_DAYS = 7
 const MIN_PASSWORD_LENGTH = 12
 const ALLOWED_EMAIL_VIEWS = new Set(['new', 'all', 'history', 'starred'])
+const ALLOWED_ACCOUNT_PROVIDERS = new Set(['custom', 'gmail', 'outlook'])
+const ALLOWED_ACCOUNT_STATUSES = new Set(['demo', 'connected', 'error', 'disabled'])
 const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3000)
 const host = process.env.HOST ?? '0.0.0.0'
 const webRoot = resolve(process.cwd(), process.env.WEB_DIST_DIR ?? 'apps/web/dist')
@@ -179,6 +183,95 @@ router.get('/api/accounts', async (ctx) => {
   ctx.body = {
     accounts: accountStats,
   }
+})
+
+router.post('/api/accounts', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const payload = normalizeAccountCreatePayload(ctx.request.body)
+  const account = await createPasswordAccount(payload)
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'account.create',
+    targetType: 'account',
+    targetId: account.id,
+    accountId: account.id,
+    metadata: {
+      provider: account.provider,
+      authType: account.authType,
+      email: account.email,
+    },
+  })
+
+  ctx.body = { account }
+})
+
+router.patch('/api/accounts/:id', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) {
+    throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  }
+
+  const payload = normalizeAccountPatchPayload(ctx.request.body)
+  const account = await prisma.account.update({
+    where: { id },
+    data: {
+      ...payload,
+      ...(payload.password ? { password: encryptSecret(payload.password) } : {}),
+      lastError: null,
+    },
+  }).catch((error) => {
+    if (isPrismaNotFound(error)) {
+      throw createHttpError(404, '邮箱账号不存在', 'ACCOUNT_NOT_FOUND')
+    }
+    throw error
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'account.update',
+    targetType: 'account',
+    targetId: account.id,
+    accountId: account.id,
+    metadata: {
+      fields: Object.keys(payload).filter((field) => field !== 'password'),
+      passwordChanged: Boolean(payload.password),
+    },
+  })
+
+  ctx.body = { account: serializeAccount(account) }
+})
+
+router.delete('/api/accounts/:id', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) {
+    throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  }
+
+  await prisma.account.delete({ where: { id } }).catch((error) => {
+    if (isPrismaNotFound(error)) {
+      throw createHttpError(404, '邮箱账号不存在', 'ACCOUNT_NOT_FOUND')
+    }
+    throw error
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'account.delete',
+    targetType: 'account',
+    targetId: id,
+    accountId: id,
+  })
+
+  ctx.body = { ok: true }
 })
 
 router.post('/api/sync', async (ctx) => {
@@ -739,6 +832,55 @@ function buildSharedAccess() {
   }
 }
 
+async function createPasswordAccount(input: ReturnType<typeof normalizeAccountCreatePayload>) {
+  const provider = input.provider || 'custom'
+  const defaults = provider === 'gmail' || provider === 'outlook'
+    ? providerDefaults[provider]
+    : null
+  const existing = await prisma.account.findUnique({
+    where: { email: input.email },
+    select: { id: true },
+  })
+  const accountData = {
+    displayName: input.displayName,
+    provider,
+    authType: input.authType || 'password',
+    status: 'connected',
+    lastError: null,
+    host: input.host || defaults?.imapHost,
+    port: input.port || defaults?.imapPort,
+    tls: input.tls ?? defaults?.tls ?? true,
+    username: input.username || input.email,
+    password: encryptSecret(input.password),
+    smtpHost: input.smtpHost || defaults?.smtpHost,
+    smtpPort: input.smtpPort || defaults?.smtpPort,
+    smtpTls: input.smtpTls ?? defaults?.smtpTls ?? true,
+    smtpUsername: input.smtpUsername || input.username || input.email,
+    oauthProvider: null,
+    oauthAccessToken: null,
+    oauthRefreshToken: null,
+    oauthExpiresAt: null,
+    oauthScopes: null,
+    oauthRedirectUri: null,
+    syncEnabled: input.syncEnabled,
+    idleEnabled: input.idleEnabled,
+  }
+
+  const account = await prisma.account.upsert({
+    where: { email: input.email },
+    create: {
+      ...accountData,
+      email: input.email,
+    },
+    update: accountData,
+  })
+
+  return {
+    ...serializeAccount(account),
+    created: !existing,
+  }
+}
+
 function mapEmailRecord<T extends {
   labelsJson: string | null
   attachmentsJson?: string | null
@@ -815,6 +957,195 @@ function normalizeEmailUpdatePayload(input: unknown) {
   if (typeof body.labels !== 'undefined') payload.labels = normalizeLabels(body.labels)
 
   return payload
+}
+
+function normalizeAccountCreatePayload(input: unknown) {
+  const body = asRecord(input)
+  const email = normalizeAccountEmail(body.email)
+  const provider = normalizeAccountProvider(body.provider)
+  const authType = normalizeAccountAuthType(body.authType)
+  const defaults = provider === 'gmail' || provider === 'outlook' ? providerDefaults[provider] : null
+  const host = normalizeAccountHost(body.host, 'IMAP 主机') || defaults?.imapHost
+  const port = normalizeAccountPort(body.port, 'IMAP 端口') || defaults?.imapPort
+  const smtpHost = normalizeAccountHost(body.smtpHost, 'SMTP 主机') || defaults?.smtpHost
+  const smtpPort = normalizeAccountPort(body.smtpPort, 'SMTP 端口') || defaults?.smtpPort
+  const username = normalizeAccountOptionalString(body.username, 'IMAP 用户名') || email
+  const smtpUsername = normalizeAccountOptionalString(body.smtpUsername, 'SMTP 用户名') || username
+  const password = normalizeAccountOptionalString(body.password, '邮箱密码')
+
+  if (authType === 'oauth') {
+    throw createHttpError(400, 'OAuth 邮箱必须通过 OAuth 授权流程连接', 'ACCOUNT_OAUTH_FLOW_REQUIRED')
+  }
+  if (!password) {
+    throw createHttpError(400, '邮箱密码或应用专用密码不能为空', 'ACCOUNT_PASSWORD_REQUIRED')
+  }
+  validateAccountServerSettings({ host, port, smtpHost, smtpPort })
+
+  return {
+    email,
+    displayName: normalizeAccountOptionalString(body.displayName, '显示名称') || undefined,
+    provider,
+    authType,
+    host,
+    port,
+    tls: normalizeAccountBoolean(body.tls, defaults?.tls ?? true),
+    username,
+    password,
+    smtpHost,
+    smtpPort,
+    smtpTls: normalizeAccountBoolean(body.smtpTls, defaults?.smtpTls ?? true),
+    smtpUsername,
+    syncEnabled: normalizeAccountBoolean(body.syncEnabled, true),
+    idleEnabled: normalizeAccountBoolean(body.idleEnabled, true),
+  }
+}
+
+function normalizeAccountPatchPayload(input: unknown) {
+  const body = asRecord(input)
+  const data: {
+    displayName?: string | null
+    provider?: string
+    status?: string
+    host?: string | null
+    port?: number | null
+    tls?: boolean
+    username?: string | null
+    password?: string
+    smtpHost?: string | null
+    smtpPort?: number | null
+    smtpTls?: boolean
+    smtpUsername?: string | null
+    syncEnabled?: boolean
+    idleEnabled?: boolean
+  } = {}
+
+  if (typeof body.displayName !== 'undefined') data.displayName = normalizeAccountOptionalString(body.displayName, '显示名称')
+  if (typeof body.provider !== 'undefined') data.provider = normalizeAccountProvider(body.provider)
+  if (typeof body.status !== 'undefined') data.status = normalizeAccountStatus(body.status)
+  if (typeof body.host !== 'undefined') data.host = normalizeNullableAccountHost(body.host, 'IMAP 主机')
+  if (typeof body.port !== 'undefined') data.port = normalizeNullableAccountPort(body.port, 'IMAP 端口')
+  if (typeof body.tls !== 'undefined') data.tls = normalizeAccountBoolean(body.tls, true)
+  if (typeof body.username !== 'undefined') data.username = normalizeAccountOptionalString(body.username, 'IMAP 用户名')
+  if (typeof body.password === 'string' && body.password.trim()) data.password = body.password.trim()
+  if (typeof body.smtpHost !== 'undefined') data.smtpHost = normalizeNullableAccountHost(body.smtpHost, 'SMTP 主机')
+  if (typeof body.smtpPort !== 'undefined') data.smtpPort = normalizeNullableAccountPort(body.smtpPort, 'SMTP 端口')
+  if (typeof body.smtpTls !== 'undefined') data.smtpTls = normalizeAccountBoolean(body.smtpTls, true)
+  if (typeof body.smtpUsername !== 'undefined') data.smtpUsername = normalizeAccountOptionalString(body.smtpUsername, 'SMTP 用户名')
+  if (typeof body.syncEnabled !== 'undefined') data.syncEnabled = normalizeAccountBoolean(body.syncEnabled, true)
+  if (typeof body.idleEnabled !== 'undefined') data.idleEnabled = normalizeAccountBoolean(body.idleEnabled, true)
+
+  validatePartialAccountServerSettings(data)
+  return data
+}
+
+function validateAccountServerSettings(input: {
+  host?: string
+  port?: number
+  smtpHost?: string
+  smtpPort?: number
+}) {
+  if (!input.host) throw createHttpError(400, 'IMAP 主机不能为空', 'ACCOUNT_IMAP_HOST_REQUIRED')
+  if (!input.port) throw createHttpError(400, 'IMAP 端口不能为空', 'ACCOUNT_IMAP_PORT_REQUIRED')
+  if (!input.smtpHost) throw createHttpError(400, 'SMTP 主机不能为空', 'ACCOUNT_SMTP_HOST_REQUIRED')
+  if (!input.smtpPort) throw createHttpError(400, 'SMTP 端口不能为空', 'ACCOUNT_SMTP_PORT_REQUIRED')
+}
+
+function validatePartialAccountServerSettings(input: {
+  host?: string | null
+  port?: number | null
+  smtpHost?: string | null
+  smtpPort?: number | null
+}) {
+  if (input.host === null) throw createHttpError(400, 'IMAP 主机不能为空', 'ACCOUNT_IMAP_HOST_REQUIRED')
+  if (input.port === null) throw createHttpError(400, 'IMAP 端口不能为空', 'ACCOUNT_IMAP_PORT_REQUIRED')
+  if (input.smtpHost === null) throw createHttpError(400, 'SMTP 主机不能为空', 'ACCOUNT_SMTP_HOST_REQUIRED')
+  if (input.smtpPort === null) throw createHttpError(400, 'SMTP 端口不能为空', 'ACCOUNT_SMTP_PORT_REQUIRED')
+}
+
+function normalizeAccountEmail(value: unknown) {
+  const email = normalizeRequiredString(value, '邮箱地址', 254).toLowerCase()
+  if (!/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(email)) {
+    throw createHttpError(400, '邮箱地址格式不正确', 'ACCOUNT_EMAIL_INVALID')
+  }
+  return email
+}
+
+function normalizeAccountProvider(value: unknown) {
+  const provider = normalizeAccountOptionalString(value, '服务商') || 'custom'
+  if (!ALLOWED_ACCOUNT_PROVIDERS.has(provider)) {
+    throw createHttpError(400, '邮箱服务商必须是 custom、gmail 或 outlook', 'ACCOUNT_PROVIDER_INVALID')
+  }
+  return provider
+}
+
+function normalizeAccountAuthType(value: unknown) {
+  const authType = normalizeAccountOptionalString(value, '认证方式') || 'password'
+  if (authType !== 'password' && authType !== 'oauth') {
+    throw createHttpError(400, '认证方式必须是 password 或 oauth', 'ACCOUNT_AUTH_TYPE_INVALID')
+  }
+  return authType
+}
+
+function normalizeAccountStatus(value: unknown) {
+  const status = normalizeRequiredString(value, '账号状态', 40)
+  if (!ALLOWED_ACCOUNT_STATUSES.has(status)) {
+    throw createHttpError(400, '账号状态必须是 demo、connected、error 或 disabled', 'ACCOUNT_STATUS_INVALID')
+  }
+  return status
+}
+
+function normalizeAccountHost(value: unknown, field: string) {
+  const host = normalizeAccountOptionalString(value, field)
+  if (!host) return undefined
+  assertAccountHostShape(host, field)
+  return host
+}
+
+function normalizeNullableAccountHost(value: unknown, field: string) {
+  const host = normalizeAccountOptionalString(value, field)
+  if (!host) return null
+  assertAccountHostShape(host, field)
+  return host
+}
+
+function normalizeAccountPort(value: unknown, field: string) {
+  if (value == null || value === '') return undefined
+  const port = Number(value)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw createHttpError(400, `${field}必须在 1 到 65535 之间`, 'ACCOUNT_PORT_INVALID', { field, min: 1, max: 65535 })
+  }
+  return port
+}
+
+function normalizeNullableAccountPort(value: unknown, field: string) {
+  if (value == null || value === '') return null
+  return normalizeAccountPort(value, field) ?? null
+}
+
+function normalizeAccountBoolean(value: unknown, fallback: boolean) {
+  if (typeof value === 'undefined' || value === null || value === '') return fallback
+  if (typeof value === 'boolean') return value
+  if (value === 'true') return true
+  if (value === 'false') return false
+  throw createHttpError(400, '布尔值格式不正确', 'BOOLEAN_INVALID')
+}
+
+function normalizeAccountOptionalString(value: unknown, field: string) {
+  if (value == null) return null
+  if (typeof value !== 'string') {
+    throw createHttpError(400, `${field}必须是文本`, 'FIELD_INVALID', { field })
+  }
+  return value.trim() || null
+}
+
+function assertAccountHostShape(value: string, field: string) {
+  if (value.includes('://') || /\s/.test(value)) {
+    throw createHttpError(400, `${field}必须是主机名，不能填写 URL`, 'ACCOUNT_HOST_INVALID', { field })
+  }
+}
+
+function isPrismaNotFound(error: unknown) {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2025'
 }
 
 async function runSyncBridge(args: string[]) {

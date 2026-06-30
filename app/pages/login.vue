@@ -9,14 +9,14 @@ async function login() {
   errorMessage.value = ''
   isSubmitting.value = true
   try {
-    await $fetch('/api/auth/login', {
+    const response = await $fetch<{ user: unknown }>('/api/auth/login', {
       method: 'POST',
       body: {
         email: email.value,
         password: password.value,
       },
     })
-    await refreshNuxtData('auth-me')
+    useState('auth-me').value = { user: response.user, setupRequired: false }
     const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
       ? route.query.redirect
       : '/'

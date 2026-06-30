@@ -1,14 +1,18 @@
+type AuthMe = {
+  user?: { role?: string } | null
+  setupRequired?: boolean
+}
+
 export default defineNuxtRouteMiddleware(async (to) => {
   const publicRoutes = new Set(['/login', '/setup'])
-  const cachedAuth = useNuxtData<{ user?: { role?: string } | null, setupRequired?: boolean }>('auth-me')
-  let auth = cachedAuth.data.value
+  const authState = useState<AuthMe | null>('auth-me', () => null)
+  let auth = authState.value
 
   if (!auth) {
-    const { data } = await useFetch('/api/auth/me', {
-      key: 'auth-me',
+    auth = await $fetch<AuthMe>('/api/auth/me', {
       credentials: 'include',
-    })
-    auth = data.value
+    }).catch(() => ({ user: null, setupRequired: false }))
+    authState.value = auth
   }
 
   const user = auth?.user ?? null
