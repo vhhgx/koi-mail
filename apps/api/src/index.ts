@@ -294,6 +294,71 @@ router.get('/api/emails/:id', async (ctx) => {
   }
 })
 
+router.patch('/api/emails/:id', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  if (!id) {
+    throw createHttpError(400, '邮件 ID 不能为空', 'EMAIL_ID_REQUIRED')
+  }
+
+  const { user } = await requireEmailPermission(ctx, id, 'canWrite')
+  const payload = normalizeEmailUpdatePayload(ctx.request.body)
+  const existing = await prisma.email.findUnique({
+    where: { id },
+    select: { id: true },
+  })
+
+  if (!existing) {
+    throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+  }
+
+  const updated = await prisma.email.update({
+    where: { id },
+    data: {
+      ...(typeof payload.isRead === 'boolean' ? { isRead: payload.isRead } : {}),
+      ...(typeof payload.isRead === 'boolean' && payload.isRead ? { isNew: false } : {}),
+      ...(typeof payload.isNew === 'boolean' ? { isNew: payload.isNew } : {}),
+      ...(typeof payload.isFlagged === 'boolean' ? { isFlagged: payload.isFlagged } : {}),
+      ...(typeof payload.isDeleted === 'boolean' ? { isDeleted: payload.isDeleted } : {}),
+      ...(payload.folder ? { folder: payload.folder } : {}),
+      ...(Array.isArray(payload.labels) ? { labelsJson: JSON.stringify(payload.labels) } : {}),
+    },
+    include: {
+      attachments: true,
+      account: {
+        select: {
+          id: true,
+          email: true,
+          provider: true,
+          displayName: true,
+          isAgentDedicated: true,
+        },
+      },
+    },
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'email.update',
+    targetType: 'email',
+    targetId: id,
+    metadata: { fields: Object.keys(payload) },
+  })
+
+  ctx.body = {
+    email: {
+      ...mapEmailRecord(updated),
+      account: updated.account,
+    },
+    remoteSync: {
+      ok: true,
+      skipped: true,
+      reason: 'koa-local-update',
+    },
+  }
+})
+
 app.use(router.routes())
 app.use(router.allowedMethods())
 
@@ -652,6 +717,70 @@ function normalizeEmailListQuery(query: Record<string, unknown>) {
     search,
     take,
   }
+}
+
+function normalizeEmailUpdatePayload(input: unknown) {
+  const body = asRecord(input)
+  const payload: {
+    isRead?: boolean
+    isNew?: boolean
+    isFlagged?: boolean
+    isDeleted?: boolean
+    folder?: string
+    labels?: string[]
+  } = {}
+
+  if (typeof body.isRead !== 'undefined') payload.isRead = normalizeBoolean(body.isRead, 'isRead')
+  if (typeof body.isNew !== 'undefined') payload.isNew = normalizeBoolean(body.isNew, 'isNew')
+  if (typeof body.isFlagged !== 'undefined') payload.isFlagged = normalizeBoolean(body.isFlagged, 'isFlagged')
+  if (typeof body.isDeleted !== 'undefined') payload.isDeleted = normalizeBoolean(body.isDeleted, 'isDeleted')
+  if (typeof body.folder !== 'undefined') payload.folder = normalizeMailboxFolder(body.folder)
+  if (typeof body.labels !== 'undefined') payload.labels = normalizeLabels(body.labels)
+
+  return payload
+}
+
+function normalizeBoolean(value: unknown, field: string) {
+  if (typeof value !== 'boolean') {
+    throw createHttpError(400, `${field} 必须是布尔值`, 'BOOLEAN_INVALID', { field })
+  }
+
+  return value
+}
+
+function normalizeMailboxFolder(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw createHttpError(400, '邮件文件夹不能为空', 'EMAIL_FOLDER_REQUIRED')
+  }
+
+  const folder = value.trim()
+  if (folder.length > 255 || /[\u0000-\u001f]/.test(folder)) {
+    throw createHttpError(400, '邮件文件夹格式不正确', 'EMAIL_FOLDER_INVALID')
+  }
+
+  return folder
+}
+
+function normalizeLabels(value: unknown) {
+  if (!Array.isArray(value)) {
+    throw createHttpError(400, '标签必须是数组', 'LABELS_INVALID')
+  }
+  if (value.length > 20) {
+    throw createHttpError(400, '标签数量不能超过 20 个', 'LABELS_INVALID')
+  }
+
+  return value.map((label) => {
+    if (typeof label !== 'string' || !label.trim()) {
+      throw createHttpError(400, '标签不能为空', 'LABEL_INVALID')
+    }
+
+    const normalized = label.trim()
+    if (normalized.length > 80 || /[\u0000-\u001f]/.test(normalized)) {
+      throw createHttpError(400, '标签格式不正确', 'LABEL_INVALID')
+    }
+
+    return normalized
+  })
 }
 
 function normalizeOptionalQueryString(value: unknown, maxLength: number) {

@@ -32,6 +32,7 @@ type EmailListItem = {
   date: string
   isRead: boolean
   isFlagged: boolean
+  isDeleted?: boolean
   hasAttachment: boolean
   snippet: string | null
   account: {
@@ -191,6 +192,79 @@ async function selectEmail(id: string) {
   selectedEmailId.value = id
   const response = await api<{ email: EmailDetail }>(`/api/emails/${encodeURIComponent(id)}`)
   selectedEmail.value = response.email
+}
+
+async function toggleRead(email: EmailListItem) {
+  await patchEmail(email, { isRead: !email.isRead, isNew: false })
+}
+
+async function toggleFlag(email: EmailListItem) {
+  await patchEmail(email, { isFlagged: !email.isFlagged })
+}
+
+async function deleteEmail(email: EmailListItem) {
+  await patchEmail(email, { isDeleted: true })
+}
+
+async function patchEmail(email: EmailListItem, payload: Partial<Pick<EmailListItem, 'isRead' | 'isFlagged' | 'isDeleted'>> & { isNew?: boolean }) {
+  const snapshot = {
+    emails: emails.value.map((item) => ({ ...item })),
+    accounts: accounts.value.map((item) => ({ ...item })),
+    selectedEmail: selectedEmail.value ? { ...selectedEmail.value } : null,
+  }
+
+  applyLocalEmailPatch(email.id, payload)
+
+  try {
+    const response = await api<{ email: EmailDetail }>(`/api/emails/${encodeURIComponent(email.id)}`, {
+      method: 'PATCH',
+      body: payload,
+    })
+    applyLocalEmailPatch(email.id, response.email)
+  } catch (error) {
+    emails.value = snapshot.emails
+    accounts.value = snapshot.accounts
+    selectedEmail.value = snapshot.selectedEmail
+    errorMessage.value = getErrorMessage(error)
+  }
+}
+
+function applyLocalEmailPatch(id: string, patch: Partial<EmailDetail>) {
+  const previous = emails.value.find((email) => email.id === id) ?? (selectedEmail.value?.id === id ? selectedEmail.value : null)
+  const nextIsRead = typeof patch.isRead === 'boolean' ? patch.isRead : previous?.isRead
+
+  if (previous && typeof nextIsRead === 'boolean' && previous.isRead !== nextIsRead) {
+    updateUnreadCount(previous.accountId, nextIsRead ? -1 : 1)
+  }
+
+  emails.value = emails.value
+    .map((email) => email.id === id ? { ...email, ...patch } : email)
+    .filter((email) => !email.isDeleted && shouldKeepEmailInCurrentView(email))
+
+  if (selectedEmail.value?.id === id) {
+    selectedEmail.value = patch.isDeleted ? null : { ...selectedEmail.value, ...patch }
+  }
+
+  if (selectedEmailId.value === id && (patch.isDeleted || !emails.value.some((email) => email.id === id))) {
+    selectedEmailId.value = emails.value[0]?.id ?? null
+    selectedEmail.value = null
+    if (selectedEmailId.value) {
+      void selectEmail(selectedEmailId.value)
+    }
+  }
+}
+
+function shouldKeepEmailInCurrentView(email: EmailListItem) {
+  if (mailboxView.value === 'new') return !email.isRead
+  if (mailboxView.value === 'starred') return email.isFlagged
+  if (mailboxView.value === 'history' && selectedAccountId.value) return email.accountId === selectedAccountId.value
+  return true
+}
+
+function updateUnreadCount(accountId: string, delta: number) {
+  accounts.value = accounts.value.map((account) => account.id === accountId
+    ? { ...account, unreadCount: Math.max(0, account.unreadCount + delta) }
+    : account)
 }
 
 async function submit(action: () => Promise<void>) {
@@ -354,15 +428,23 @@ function formatDate(value: string) {
 
           <div class="h-[calc(100%-3rem)] overflow-y-auto p-2">
             <div v-if="isMailboxLoading" class="p-4 text-sm text-muted-foreground">加载中...</div>
-            <button v-for="email in emails" :key="email.id" class="mb-1 w-full rounded-lg border p-3 text-left hover:bg-slate-100 dark:hover:bg-white/5" :class="selectedEmailId === email.id ? 'border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/10' : 'border-transparent'" @click="selectEmail(email.id)">
+            <button v-for="email in emails" :key="email.id" class="group mb-1 w-full rounded-lg border p-3 text-left hover:bg-slate-100 dark:hover:bg-white/5" :class="selectedEmailId === email.id ? 'border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/10' : 'border-transparent'" @click="selectEmail(email.id)">
               <div class="flex items-center justify-between gap-3">
                 <div class="min-w-0 truncate text-sm" :class="email.isRead ? 'text-muted-foreground' : 'font-semibold'">
                   {{ email.fromName || email.fromAddress }}
                 </div>
-                <div class="shrink-0 text-xs text-muted-foreground">{{ formatDate(email.date) }}</div>
+                <div class="flex shrink-0 items-center gap-1">
+                  <button class="hidden h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-white hover:text-foreground group-hover:inline-flex dark:hover:bg-white/10" type="button" @click.stop="toggleFlag(email)">
+                    {{ email.isFlagged ? '取消星标' : '星标' }}
+                  </button>
+                  <button class="hidden h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-white hover:text-foreground group-hover:inline-flex dark:hover:bg-white/10" type="button" @click.stop="toggleRead(email)">
+                    {{ email.isRead ? '未读' : '已读' }}
+                  </button>
+                  <div class="text-xs text-muted-foreground">{{ formatDate(email.date) }}</div>
+                </div>
               </div>
               <div class="mt-1 truncate text-sm" :class="email.isRead ? 'text-muted-foreground' : 'font-medium'">
-                {{ email.subject || '(无主题)' }}
+                <span v-if="email.isFlagged" class="mr-1 text-amber-500">★</span>{{ email.subject || '(无主题)' }}
               </div>
               <div v-if="mailboxView !== 'history'" class="mt-2 truncate text-xs text-muted-foreground">
                 {{ email.account.email }}
@@ -375,7 +457,20 @@ function formatDate(value: string) {
         <section class="min-h-0 overflow-hidden rounded-lg border border-border bg-white shadow-sm dark:bg-zinc-950">
           <div v-if="selectedEmail" class="flex h-full min-h-0 flex-col">
             <div class="border-b border-border p-4">
-              <h2 class="text-lg font-semibold">{{ selectedEmail.subject || '(无主题)' }}</h2>
+              <div class="flex items-start justify-between gap-4">
+                <h2 class="min-w-0 text-lg font-semibold">{{ selectedEmail.subject || '(无主题)' }}</h2>
+                <div class="flex shrink-0 items-center gap-2">
+                  <button class="h-8 rounded-md border border-border px-2 text-xs hover:bg-slate-100 dark:hover:bg-white/10" @click="toggleFlag(selectedEmail)">
+                    {{ selectedEmail.isFlagged ? '取消星标' : '星标' }}
+                  </button>
+                  <button class="h-8 rounded-md border border-border px-2 text-xs hover:bg-slate-100 dark:hover:bg-white/10" @click="toggleRead(selectedEmail)">
+                    {{ selectedEmail.isRead ? '标为未读' : '标为已读' }}
+                  </button>
+                  <button class="h-8 rounded-md border border-red-500/30 px-2 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10" @click="deleteEmail(selectedEmail)">
+                    删除
+                  </button>
+                </div>
+              </div>
               <div class="mt-2 text-sm text-muted-foreground">
                 {{ selectedEmail.fromName || selectedEmail.fromAddress }} / {{ selectedEmail.account.email }} / {{ formatDate(selectedEmail.date) }}
               </div>
