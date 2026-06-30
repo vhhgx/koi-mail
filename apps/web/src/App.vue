@@ -73,11 +73,24 @@ type EmailListItem = {
   }
 }
 
+type MailAttachment = {
+  id: string | null
+  filename: string
+  contentType: string
+  size: number
+  downloadable: boolean
+  downloadUnavailableReason: string | null
+  scanStatus: string
+  scanVerdict: string | null
+  scanDetail: string | null
+}
+
 type EmailDetail = EmailListItem & {
   to: string
   cc: string | null
   bodyText: string | null
   bodyHtml: string | null
+  attachments?: MailAttachment[]
 }
 
 const auth = ref<AuthResponse | null>(null)
@@ -150,6 +163,9 @@ const currentView = computed(() => {
 
 const canManageAccounts = computed(() => auth.value?.user?.role === 'admin')
 const currentEditingAccount = computed(() => accounts.value.find((account) => account.id === accountForm.value.id) ?? null)
+const selectedEmailHtmlDocument = computed(() => selectedEmail.value?.bodyHtml
+  ? buildEmailHtmlDocument(selectedEmail.value.bodyHtml)
+  : '')
 
 onMounted(async () => {
   window.addEventListener('popstate', () => {
@@ -565,6 +581,61 @@ function formatDate(value: string) {
     minute: '2-digit',
   })
 }
+
+function buildEmailHtmlDocument(bodyHtml: string) {
+  return `<!doctype html>
+<html>
+  <head>
+    <base target="_blank">
+    <meta charset="utf-8">
+    <style>
+      html { color-scheme: light; }
+      body {
+        margin: 0;
+        overflow-wrap: anywhere;
+        color: #18181b;
+        font: 14px/1.6 ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      img { max-width: 100%; height: auto; }
+      table { max-width: 100%; }
+      pre { white-space: pre-wrap; }
+      blockquote { margin-left: 0; padding-left: 12px; border-left: 3px solid #d4d4d8; color: #52525b; }
+    </style>
+  </head>
+  <body>${bodyHtml}</body>
+</html>`
+}
+
+function formatAttachmentSize(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return '0 KB'
+  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(value >= 10 * 1024 * 1024 ? 0 : 1)} MB`
+  return `${Math.ceil(value / 1024)} KB`
+}
+
+function canPreviewAttachment(contentType: string) {
+  return [
+    'application/pdf',
+    'image/gif',
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'text/csv',
+    'text/plain',
+  ].includes(contentType.toLowerCase())
+}
+
+function attachmentScanLabel(status: string) {
+  if (status === 'clean') return '已扫描'
+  if (status === 'infected') return '已阻止'
+  if (status === 'skipped') return '未扫描'
+  return '扫描中'
+}
+
+function attachmentScanClass(status: string) {
+  if (status === 'clean') return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'
+  if (status === 'infected') return 'bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-300'
+  return 'bg-slate-100 text-muted-foreground dark:bg-white/10'
+}
 </script>
 
 <template>
@@ -740,8 +811,45 @@ function formatDate(value: string) {
                 {{ selectedEmail.fromName || selectedEmail.fromAddress }} / {{ selectedEmail.account.email }} / {{ formatDate(selectedEmail.date) }}
               </div>
             </div>
-            <div class="min-h-0 flex-1 overflow-y-auto p-5">
-              <article class="whitespace-pre-wrap text-sm leading-6">
+            <div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+              <div v-if="selectedEmail.attachments?.length" class="space-y-2">
+                <div class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">附件</div>
+                <div v-for="attachment in selectedEmail.attachments" :key="attachment.id || `${attachment.filename}-${attachment.size}`" class="flex min-w-0 items-center justify-between gap-3 rounded-md border border-border bg-slate-50 px-3 py-2 dark:bg-white/5">
+                  <div class="min-w-0">
+                    <div class="flex min-w-0 items-center gap-2">
+                      <div class="truncate text-sm font-medium">{{ attachment.filename || '附件' }}</div>
+                      <span class="shrink-0 rounded px-1.5 py-0.5 text-[10px]" :class="attachmentScanClass(attachment.scanStatus)">
+                        {{ attachmentScanLabel(attachment.scanStatus) }}
+                      </span>
+                    </div>
+                    <div class="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <span>{{ attachment.contentType || 'application/octet-stream' }}</span>
+                      <span>/</span>
+                      <span>{{ formatAttachmentSize(attachment.size) }}</span>
+                      <span v-if="attachment.scanDetail" class="text-red-600 dark:text-red-300">{{ attachment.scanDetail }}</span>
+                    </div>
+                  </div>
+                  <div v-if="attachment.id && attachment.downloadable" class="flex shrink-0 items-center gap-1">
+                    <a v-if="canPreviewAttachment(attachment.contentType)" class="inline-flex h-8 items-center rounded-md border border-border px-2 text-xs hover:bg-white dark:hover:bg-white/10" :href="`/api/attachments/${attachment.id}?preview=1`" target="_blank" rel="noopener noreferrer">
+                      预览
+                    </a>
+                    <a class="inline-flex h-8 items-center rounded-md border border-border px-2 text-xs hover:bg-white dark:hover:bg-white/10" :href="`/api/attachments/${attachment.id}`" target="_blank" rel="noopener noreferrer">
+                      下载
+                    </a>
+                  </div>
+                  <div v-else class="max-w-40 shrink-0 text-right text-xs text-muted-foreground">
+                    {{ attachment.downloadUnavailableReason || '不可下载' }}
+                  </div>
+                </div>
+              </div>
+
+              <iframe
+                v-if="selectedEmailHtmlDocument"
+                class="h-[calc(100%-1rem)] min-h-[420px] w-full rounded-md border border-border bg-white"
+                sandbox="allow-popups allow-popups-to-escape-sandbox"
+                :srcdoc="selectedEmailHtmlDocument"
+              />
+              <article v-else class="whitespace-pre-wrap text-sm leading-6">
                 {{ selectedEmail.bodyText || selectedEmail.snippet || '暂无内容。' }}
               </article>
             </div>

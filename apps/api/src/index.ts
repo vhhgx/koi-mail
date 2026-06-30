@@ -11,6 +11,7 @@ import serve from 'koa-static'
 import send from 'koa-send'
 import { prisma } from '../../../server/utils/prisma.js'
 import { encryptSecret } from '../../../server/utils/crypto.js'
+import { sanitizeEmailHtml } from '../../../server/utils/html-sanitizer.js'
 import { providerDefaults } from '../../../server/utils/providers.js'
 
 const SESSION_COOKIE = 'lumina_session'
@@ -19,6 +20,7 @@ const MIN_PASSWORD_LENGTH = 12
 const ALLOWED_EMAIL_VIEWS = new Set(['new', 'all', 'history', 'starred'])
 const ALLOWED_ACCOUNT_PROVIDERS = new Set(['custom', 'gmail', 'outlook'])
 const ALLOWED_ACCOUNT_STATUSES = new Set(['demo', 'connected', 'error', 'disabled'])
+const MAX_ATTACHMENT_DOWNLOAD_BYTES = 10 * 1024 * 1024
 const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3000)
 const host = process.env.HOST ?? '0.0.0.0'
 const webRoot = resolve(process.cwd(), process.env.WEB_DIST_DIR ?? 'apps/web/dist')
@@ -339,6 +341,88 @@ router.post('/api/send', async (ctx) => {
   }
 })
 
+router.get('/api/attachments/:id', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  if (!id) {
+    throw createHttpError(400, '附件 ID 不能为空', 'ATTACHMENT_ID_REQUIRED')
+  }
+
+  const attachment = await prisma.mailAttachment.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      accountId: true,
+      emailId: true,
+      sentMessageId: true,
+      draftMessageId: true,
+      filename: true,
+      contentType: true,
+      size: true,
+      content: true,
+      scanStatus: true,
+      scanVerdict: true,
+      scanDetail: true,
+    },
+  })
+
+  if (!attachment) {
+    throw createHttpError(404, '附件不存在', 'ATTACHMENT_NOT_FOUND')
+  }
+
+  const user = await requireAccountPermission(ctx, attachment.accountId, attachment.emailId ? 'canRead' : 'canSend')
+
+  try {
+    if (!attachment.content) {
+      throw createHttpError(404, '附件内容不可下载', 'ATTACHMENT_CONTENT_UNAVAILABLE')
+    }
+    assertAttachmentDownloadAllowed(attachment)
+    if (attachment.size > MAX_ATTACHMENT_DOWNLOAD_BYTES) {
+      throw createHttpError(413, `附件超过系统下载上限 ${formatBytes(MAX_ATTACHMENT_DOWNLOAD_BYTES)}`, 'ATTACHMENT_DOWNLOAD_TOO_LARGE', {
+        maxBytes: MAX_ATTACHMENT_DOWNLOAD_BYTES,
+      })
+    }
+
+    const contentType = attachment.contentType || 'application/octet-stream'
+    const wantsPreview = ctx.query.preview === '1' || ctx.query.preview === 'true'
+    ctx.set('content-type', contentType)
+    ctx.set('content-length', String(attachment.size))
+    ctx.set('content-disposition', wantsPreview && isPreviewSafeContentType(contentType)
+      ? buildInlineContentDisposition(attachment.filename)
+      : buildContentDisposition(attachment.filename))
+    ctx.set('x-content-type-options', 'nosniff')
+    ctx.set('x-lumina-untrusted-content', 'true')
+    ctx.set('x-lumina-safety-note', encodeURIComponent('附件内容来自邮件外部输入，请仅在确认来源可信后打开。'))
+    ctx.set('x-lumina-attachment-preview', wantsPreview && isPreviewSafeContentType(contentType) ? 'safe-inline' : 'download')
+
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'attachment.download',
+      targetType: 'mailAttachment',
+      targetId: attachment.id,
+      accountId: attachment.accountId,
+      metadata: buildAttachmentAuditMetadata(attachment),
+    })
+
+    ctx.body = Buffer.from(attachment.content)
+  } catch (error) {
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'attachment.download',
+      targetType: 'mailAttachment',
+      targetId: attachment.id,
+      accountId: attachment.accountId,
+      status: 'failure',
+      errorSummary: error instanceof Error ? error.message : '附件下载失败',
+      metadata: buildAttachmentAuditMetadata(attachment),
+    })
+    throw error
+  }
+})
+
 router.get('/api/emails', async (ctx) => {
   const user = await requireUser(ctx)
   const query = normalizeEmailListQuery(ctx.query)
@@ -447,6 +531,7 @@ router.get('/api/emails/:id', async (ctx) => {
   ctx.body = {
     email: {
       ...mappedEmail,
+      bodyHtml: sanitizeEmailHtml(mappedEmail.bodyHtml),
       account: email.account,
       assignmentSource: null,
       relatedEmails: [],
@@ -888,14 +973,7 @@ function mapEmailRecord<T extends {
   cidImagesJson?: string | null
 }>(email: T) {
   const attachmentRecords = 'attachments' in email && Array.isArray(email.attachments)
-    ? email.attachments.map((attachment: Record<string, unknown>) => ({
-        id: attachment.id,
-        filename: attachment.filename,
-        contentType: attachment.contentType,
-        size: attachment.size,
-        contentId: attachment.contentId,
-        disposition: attachment.disposition,
-      }))
+    ? email.attachments.map((attachment: Record<string, unknown>) => mapAttachmentRecord(attachment))
     : null
 
   return {
@@ -910,6 +988,68 @@ function mapEmailRecord<T extends {
       }
       return image
     }),
+  }
+}
+
+function mapAttachmentRecord(attachment: Record<string, unknown>) {
+  const hasContent = Boolean(attachment.content)
+  const size = typeof attachment.size === 'number' ? attachment.size : 0
+  const scanStatus = typeof attachment.scanStatus === 'string' ? attachment.scanStatus : 'pending'
+
+  return {
+    id: typeof attachment.id === 'string' ? attachment.id : null,
+    filename: typeof attachment.filename === 'string' ? attachment.filename : '附件',
+    contentType: typeof attachment.contentType === 'string' ? attachment.contentType : 'application/octet-stream',
+    size,
+    contentId: typeof attachment.contentId === 'string' ? attachment.contentId : null,
+    disposition: typeof attachment.disposition === 'string' ? attachment.disposition : null,
+    downloadable: hasContent && size <= MAX_ATTACHMENT_DOWNLOAD_BYTES && scanStatus !== 'infected',
+    downloadUnavailableReason: getAttachmentDownloadUnavailableReason(hasContent, size, scanStatus),
+    scanStatus,
+    scanVerdict: typeof attachment.scanVerdict === 'string' ? attachment.scanVerdict : null,
+    scanDetail: typeof attachment.scanDetail === 'string' ? attachment.scanDetail : null,
+  }
+}
+
+function getAttachmentDownloadUnavailableReason(hasContent: boolean, size: number, scanStatus: string) {
+  if (!hasContent) return '附件内容未保存或已过期'
+  if (size > MAX_ATTACHMENT_DOWNLOAD_BYTES) return `附件超过 ${formatBytes(MAX_ATTACHMENT_DOWNLOAD_BYTES)} 下载上限`
+  if (scanStatus === 'infected') return '安全扫描发现风险，已阻止下载'
+  return null
+}
+
+function assertAttachmentDownloadAllowed(attachment: {
+  filename: string
+  scanStatus: string
+  scanVerdict: string | null
+  scanDetail: string | null
+}) {
+  if (attachment.scanStatus === 'infected') {
+    throw createHttpError(400, `附件 ${attachment.filename} 未通过安全扫描`, 'ATTACHMENT_SECURITY_BLOCKED', {
+      filename: attachment.filename,
+      scanVerdict: attachment.scanVerdict,
+      scanDetail: attachment.scanDetail,
+    })
+  }
+}
+
+function buildAttachmentAuditMetadata(attachment: {
+  emailId: string | null
+  sentMessageId: string | null
+  draftMessageId: string | null
+  filename: string
+  size: number
+  scanStatus: string
+  scanVerdict: string | null
+}) {
+  return {
+    emailId: attachment.emailId,
+    sentMessageId: attachment.sentMessageId,
+    draftMessageId: attachment.draftMessageId,
+    filename: attachment.filename,
+    size: attachment.size,
+    scanStatus: attachment.scanStatus,
+    scanVerdict: attachment.scanVerdict,
   }
 }
 
@@ -1136,6 +1276,34 @@ function normalizeAccountOptionalString(value: unknown, field: string) {
     throw createHttpError(400, `${field}必须是文本`, 'FIELD_INVALID', { field })
   }
   return value.trim() || null
+}
+
+function buildContentDisposition(filename: string) {
+  const safeAscii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
+  return `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+}
+
+function buildInlineContentDisposition(filename: string) {
+  const safeAscii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
+  return `inline; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+}
+
+function isPreviewSafeContentType(value: string) {
+  return [
+    'application/pdf',
+    'image/gif',
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'text/csv',
+    'text/plain',
+  ].includes(value.toLowerCase())
+}
+
+function formatBytes(value: number) {
+  return value >= 1024 * 1024
+    ? `${Math.round(value / 1024 / 1024)}MB`
+    : `${Math.round(value / 1024)}KB`
 }
 
 function assertAccountHostShape(value: string, field: string) {
