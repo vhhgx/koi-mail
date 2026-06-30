@@ -1970,6 +1970,150 @@ router.post('/api/agent/drafts', async (ctx) => {
   }
 })
 
+router.post('/api/agent/send', async (ctx) => {
+  const agent = await requireAgent(ctx)
+  const body = asRecord(ctx.request.body)
+  const operationId = typeof body.operationId === 'string' && body.operationId.trim() ? body.operationId.trim() : null
+
+  if (operationId) {
+    const confirmed = await getConfirmedOutgoingMessageOperationLocal(operationId, agent, 'send_message')
+    const payload = confirmed.payload
+    await assertWritableAccount(payload.accountId)
+    try {
+      const result = await runSendBridge(payload)
+      await markAgentOperationExecutedLocal(operationId)
+      await auditAgentSuccessLocal(ctx, agent, {
+        action: 'agent.send.success',
+        targetType: 'agentOperation',
+        targetId: operationId,
+        accountId: payload.accountId,
+        metadata: {
+          confirmationStatus: 'confirmed',
+          to: payload.to,
+          subject: payload.subject,
+          fromName: payload.fromName ?? null,
+          bodyType: getAgentSendBodyType(payload),
+          ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+          sendResult: result,
+        },
+      })
+      ctx.body = { ok: true, result, operationId, accountResolution: { accountId: payload.accountId, inferred: true, reason: 'confirmed_operation' } }
+      return
+    } catch (error) {
+      await markOutgoingMessageOperationFailedLocal(operationId, getUnknownErrorMessage(error))
+      await writeAuditLog(ctx, {
+        actorType: 'agent',
+        actorId: agent.id,
+        actorEmail: agent.name,
+        action: 'agent.send.failure',
+        targetType: 'agentOperation',
+        targetId: operationId,
+        accountId: payload.accountId,
+        status: 'failure',
+        errorSummary: getUnknownErrorMessage(error),
+        metadata: {
+          agentAppId: agent.id,
+          credentialId: agent.credentialId,
+          confirmationStatus: 'confirmed',
+          to: payload.to,
+          subject: payload.subject,
+          fromName: payload.fromName ?? null,
+          bodyType: getAgentSendBodyType(payload),
+          ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+        },
+      })
+      throw error
+    }
+  }
+
+  const input = normalizeAgentSendPayloadLocal(body)
+  const accountResolution = await resolveAgentAccountForActionLocal(ctx, agent, input.accountId, 'canSend')
+  const payload = normalizeAgentExecutableSendPayload({ ...input, accountId: accountResolution.accountId })
+  await assertWritableAccount(accountResolution.accountId)
+  const uploadedAttachmentIds = normalizeAttachmentIdsLocal(body.draftAttachmentIds ?? [])
+  if (uploadedAttachmentIds.length) {
+    payload.attachments = [
+      ...await getOutgoingAttachmentsByIdsLocal(payload.accountId, uploadedAttachmentIds),
+      ...payload.attachments,
+    ]
+    assertOutgoingAttachmentLimitsLocal(payload.attachments)
+  }
+
+  const settings = await getSystemSettingsLocal()
+  if (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !settings.allowAgentAutoExecute) {
+    const operation = await prisma.agentOperation.create({
+      data: {
+        agentAppId: agent.id,
+        type: 'send_message',
+        status: 'pending',
+        accountId: payload.accountId,
+        targetType: 'sentMessage',
+        payloadJson: JSON.stringify(payload),
+        summaryJson: JSON.stringify(buildAgentSendSummary(agent.name, payload)),
+        riskLevel: 'high',
+        expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+      },
+    })
+    await auditAgentSuccessLocal(ctx, agent, {
+      action: 'agent.send.pending',
+      targetType: 'agentOperation',
+      targetId: operation.id,
+      accountId: payload.accountId,
+      metadata: {
+        confirmationStatus: 'pending',
+        to: payload.to,
+        subject: payload.subject,
+        fromName: payload.fromName ?? null,
+        bodyType: getAgentSendBodyType(payload),
+        ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+      },
+    })
+    ctx.body = { ok: false, requiresConfirmation: true, operation: serializeAgentOperation(operation), accountResolution }
+    return
+  }
+
+  try {
+    const result = await runSendBridge(payload)
+    await auditAgentSuccessLocal(ctx, agent, {
+      action: 'agent.send.success',
+      targetType: 'sentMessage',
+      targetId: typeof result === 'object' && result && 'messageId' in result ? String((result as any).messageId) : undefined,
+      accountId: payload.accountId,
+      metadata: {
+        confirmationStatus: 'not_required',
+        to: payload.to,
+        subject: payload.subject,
+        fromName: payload.fromName ?? null,
+        bodyType: getAgentSendBodyType(payload),
+        ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+        sendResult: result,
+      },
+    })
+    ctx.body = { ok: true, result, accountResolution }
+  } catch (error) {
+    await writeAuditLog(ctx, {
+      actorType: 'agent',
+      actorId: agent.id,
+      actorEmail: agent.name,
+      action: 'agent.send.failure',
+      accountId: payload.accountId,
+      status: 'failure',
+      errorSummary: getUnknownErrorMessage(error),
+      metadata: {
+        agentAppId: agent.id,
+        credentialId: agent.credentialId,
+        confirmationStatus: 'not_required',
+        to: payload.to,
+        subject: payload.subject,
+        fromName: payload.fromName ?? null,
+        bodyType: getAgentSendBodyType(payload),
+        ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+      },
+    })
+    throw error
+  }
+})
+
 router.get('/api/agent/attachments/:id/download', async (ctx) => {
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '附件 ID 不能为空', 'ATTACHMENT_ID_REQUIRED')
@@ -5398,6 +5542,65 @@ function normalizeAgentDraftPayloadLocal(input: Record<string, unknown>) {
   }
 }
 
+function normalizeAgentSendPayloadLocal(input: Record<string, unknown>) {
+  return {
+    ...input,
+    accountId: typeof input.accountId === 'undefined' || input.accountId === null || input.accountId === ''
+      ? null
+      : normalizeRequiredString(input.accountId, 'accountId', 80),
+  }
+}
+
+function normalizeAgentExecutableSendPayload(input: unknown) {
+  const body = asRecord(input)
+  const accountId = normalizeRequiredString(body.accountId, 'accountId', 80)
+  const to = normalizeAddressList(body.to, 'to', true)
+  const cc = normalizeAddressList(body.cc, 'cc', false)
+  const bcc = normalizeAddressList(body.bcc, 'bcc', false)
+  const subject = normalizeHeaderString(body.subject, 'subject', 255)
+  const bodyText = normalizeOptionalMessageString(body.bodyText, 'bodyText', 100_000)
+  const bodyHtml = normalizeOptionalMessageString(body.bodyHtml, 'bodyHtml', 250_000)
+  const attachments = normalizeOutgoingAttachmentsLocal(body.attachments)
+
+  if (!subject) throw createHttpError(400, '邮件主题不能为空', 'MESSAGE_SUBJECT_REQUIRED')
+  if (!bodyText && !bodyHtml && !attachments.length) throw createHttpError(400, '邮件正文或附件不能为空', 'MESSAGE_BODY_REQUIRED')
+
+  return {
+    accountId,
+    to,
+    ...(cc ? { cc } : {}),
+    ...(bcc ? { bcc } : {}),
+    subject,
+    ...(bodyText ? { bodyText } : {}),
+    ...(bodyHtml ? { bodyHtml } : {}),
+    ...(typeof body.fromName !== 'undefined' ? { fromName: normalizeHeaderString(body.fromName, 'fromName', 120) ?? undefined } : {}),
+    attachments,
+    ...(typeof body.inReplyTo !== 'undefined' ? { inReplyTo: normalizeMessageIdHeaderLocal(body.inReplyTo, 'inReplyTo') } : {}),
+    ...(typeof body.references !== 'undefined' ? { references: normalizeMessageReferencesLocal(body.references) } : {}),
+  }
+}
+
+function normalizeMessageIdHeaderLocal(value: unknown, field: string) {
+  if (value == null || value === '') return undefined
+  if (typeof value !== 'string') throw createHttpError(400, `${field} 必须是字符串`, 'FIELD_INVALID', { field })
+  const normalized = value.trim()
+  if (!normalized) return undefined
+  if (normalized.length > 998 || /[\r\n\u0000-\u001f\u007f]/.test(normalized)) {
+    throw createHttpError(400, `${field} 包含非法控制字符`, 'FIELD_INVALID', { field })
+  }
+  return normalized
+}
+
+function normalizeMessageReferencesLocal(value: unknown) {
+  if (value == null || value === '') return undefined
+  const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/\s+/) : null
+  if (!items) throw createHttpError(400, 'references 必须是数组或字符串', 'FIELD_INVALID', { field: 'references' })
+  const normalized = items
+    .map((item) => normalizeMessageIdHeaderLocal(item, 'references'))
+    .filter((item): item is string => Boolean(item))
+  return normalized.length ? normalized.slice(-20) : undefined
+}
+
 function normalizeAgentEmailUpdatePayload(input: unknown) {
   const body = asRecord(input)
   const payload: {
@@ -5505,6 +5708,78 @@ async function attachDraftAttachmentIdsLocal(draftMessageId: string, accountId: 
     data: { draftMessageId },
   })
   return records
+}
+
+async function getOutgoingAttachmentsByIdsLocal(accountId: string, ids: string[]) {
+  const normalizedIds = normalizeAttachmentIdsLocal(ids)
+  if (!normalizedIds.length) return []
+  const records = await prisma.mailAttachment.findMany({
+    where: { id: { in: normalizedIds }, accountId, source: 'draft' },
+    select: {
+      id: true,
+      filename: true,
+      contentType: true,
+      size: true,
+      content: true,
+      scanStatus: true,
+      scanVerdict: true,
+      scanDetail: true,
+    },
+  })
+  const found = new Set(records.map((record) => record.id))
+  const missing = normalizedIds.filter((id) => !found.has(id))
+  if (missing.length) {
+    throw createHttpError(400, '附件不存在、无权使用或不属于当前发件邮箱', 'ATTACHMENT_REFERENCE_INVALID', { ids: missing })
+  }
+  const attachments = records.map((record) => {
+    assertAttachmentDownloadAllowed({
+      filename: record.filename,
+      scanStatus: record.scanStatus,
+      scanVerdict: record.scanVerdict,
+      scanDetail: record.scanDetail,
+    })
+    if (!record.content) {
+      throw createHttpError(400, '部分附件内容不可用', 'ATTACHMENT_CONTENT_UNAVAILABLE')
+    }
+    const content = Buffer.from(record.content)
+    return {
+      filename: record.filename,
+      contentType: record.contentType,
+      size: record.size,
+      contentBase64: content.toString('base64'),
+      content,
+    }
+  })
+  assertOutgoingAttachmentLimitsLocal(attachments)
+  return attachments
+}
+
+function assertOutgoingAttachmentLimitsLocal(attachments: OutgoingAttachment[]) {
+  if (attachments.length > MAX_ATTACHMENT_COUNT) {
+    throw createHttpError(400, `附件数量不能超过 ${MAX_ATTACHMENT_COUNT} 个`, 'ATTACHMENTS_TOO_MANY', { max: MAX_ATTACHMENT_COUNT })
+  }
+  let total = 0
+  for (const attachment of attachments) {
+    if (attachment.size > MAX_ATTACHMENT_BYTES) {
+      throw createHttpError(400, `附件 ${attachment.filename} 超过 ${formatBytes(MAX_ATTACHMENT_BYTES)} 限制`, 'ATTACHMENT_TOO_LARGE', { filename: attachment.filename, maxBytes: MAX_ATTACHMENT_BYTES })
+    }
+    total += attachment.size
+  }
+  if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
+    throw createHttpError(400, `附件总大小不能超过 ${formatBytes(MAX_TOTAL_ATTACHMENT_BYTES)}`, 'ATTACHMENTS_TOTAL_TOO_LARGE', { maxBytes: MAX_TOTAL_ATTACHMENT_BYTES })
+  }
+}
+
+function summarizeOutgoingAttachmentsLocal(attachments: OutgoingAttachment[]) {
+  return {
+    attachmentCount: attachments.length,
+    attachmentTotalBytes: attachments.reduce((total, attachment) => total + attachment.size, 0),
+    attachments: attachments.map((attachment) => ({
+      filename: attachment.filename,
+      contentType: attachment.contentType,
+      size: attachment.size,
+    })),
+  }
 }
 
 async function assertConfirmedAgentAttachmentDownloadLocal(operationId: string | null | undefined, agent: AgentIdentity, attachment: {
@@ -5788,6 +6063,73 @@ function sameIds(left: string[], right: string[]) {
   if (left.length !== right.length) return false
   const rightSet = new Set(right)
   return left.every((id) => rightSet.has(id))
+}
+
+async function getConfirmedOutgoingMessageOperationLocal(operationId: string | null | undefined, agent: Pick<AgentIdentity, 'id'>, type: 'send_message' | 'reply_message', options: { accountId?: string | null, targetId?: string | null } = {}) {
+  if (!operationId) throw createHttpError(400, '发信操作尚未确认，请等待用户确认后带 operationId 重试', 'AGENT_SEND_NOT_CONFIRMED', { reason: 'not_confirmed', retryable: true })
+  const operation = await prisma.agentOperation.findUnique({ where: { id: operationId } })
+  if (!operation || operation.agentAppId !== agent.id || operation.type !== type) {
+    throw createHttpError(403, '发信确认操作不匹配', 'AGENT_SEND_CONFIRMATION_MISMATCH')
+  }
+  const payload = normalizeAgentExecutableSendPayload(parseJsonObject(operation.payloadJson))
+  if ((options.accountId && operation.accountId !== options.accountId) || (options.targetId && operation.targetId !== options.targetId) || operation.accountId !== payload.accountId) {
+    throw createHttpError(403, '发信确认操作不匹配', 'AGENT_SEND_CONFIRMATION_MISMATCH')
+  }
+  if (operation.status === 'cancelled' || operation.status === 'expired') throw createOutgoingConfirmationStatusErrorLocal(operation.status)
+  if (operation.status !== 'confirmed' && operation.expiresAt && operation.expiresAt <= new Date()) {
+    await prisma.agentOperation.update({ where: { id: operation.id }, data: { status: 'expired' } })
+    throw createOutgoingConfirmationStatusErrorLocal('expired')
+  }
+  if (operation.status !== 'confirmed') throw createOutgoingConfirmationStatusErrorLocal(operation.status)
+  if (operation.expiresAt && operation.expiresAt <= new Date()) {
+    await prisma.agentOperation.update({ where: { id: operation.id }, data: { status: 'expired' } })
+    throw createOutgoingConfirmationStatusErrorLocal('expired')
+  }
+  return { operation, payload }
+}
+
+function createOutgoingConfirmationStatusErrorLocal(status: string) {
+  if (status === 'cancelled') {
+    return createHttpError(409, '用户已拒绝发信确认，邮件未发送；请重新发起请求或调整操作范围', 'AGENT_SEND_CONFIRMATION_CANCELLED', { operationStatus: status, reason: 'user_cancelled', retryable: false })
+  }
+  if (status === 'expired') {
+    return createHttpError(410, '发信确认已过期，邮件未发送；请重新发起发信请求', 'AGENT_SEND_CONFIRMATION_EXPIRED', { operationStatus: status, reason: 'expired', retryable: true })
+  }
+  return createHttpError(400, '发信操作尚未确认，请等待用户确认后带 operationId 重试', 'AGENT_SEND_NOT_CONFIRMED', { operationStatus: status, reason: 'not_confirmed', retryable: true })
+}
+
+async function markOutgoingMessageOperationFailedLocal(operationId: string | null | undefined, errorSummary: string) {
+  if (!operationId) return
+  await prisma.agentOperation.update({
+    where: { id: operationId },
+    data: { status: 'failed', errorSummary },
+  }).catch(() => undefined)
+}
+
+function buildAgentSendSummary(agentName: string, payload: ReturnType<typeof normalizeAgentExecutableSendPayload>) {
+  return {
+    agentName,
+    accountId: payload.accountId,
+    to: payload.to,
+    cc: payload.cc ?? null,
+    bcc: payload.bcc ?? null,
+    subject: payload.subject,
+    fromName: payload.fromName ?? null,
+    bodyPreview: (payload.bodyText ?? payload.bodyHtml ?? '').slice(0, 500),
+    bodyType: getAgentSendBodyType(payload),
+    ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+    risks: [
+      'Agent 发信会代表该邮箱对外发送邮件，请确认收件人、主题和正文。',
+      ...(payload.attachments.length ? ['邮件包含附件，请确认附件名称、类型和大小符合预期。'] : []),
+    ],
+  }
+}
+
+function getAgentSendBodyType(payload: ReturnType<typeof normalizeAgentExecutableSendPayload>) {
+  if (payload.bodyText && payload.bodyHtml) return 'plain_and_html'
+  if (payload.bodyHtml) return 'html'
+  if (payload.bodyText) return 'plain'
+  return 'attachment_only'
 }
 
 function createAgentDeviceCodesLocal() {
