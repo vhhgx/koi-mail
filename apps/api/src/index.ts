@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { lookup } from 'node:dns/promises'
 import { existsSync } from 'node:fs'
@@ -17,6 +17,10 @@ import { encryptSecret, isMailSecretConfigured } from '../../../server/utils/cry
 import { sanitizeEmailHtml } from '../../../server/utils/html-sanitizer.js'
 import { getOAuthRedirectUri, providerDefaults } from '../../../server/utils/providers.js'
 import { getAccountSyncRun, listSyncRuns } from '../../../server/utils/sync-registry.js'
+import {
+  ingestForwardedMessageToDedicatedMailbox,
+  normalizeForwardedMessagePayload,
+} from '../../../server/utils/agent-dedicated-forwarding.js'
 
 const SESSION_COOKIE = 'lumina_session'
 const SESSION_TTL_DAYS = 7
@@ -39,6 +43,9 @@ const AGENT_DEVICE_AUTH_TTL_MS = 10 * 60 * 1000
 const AGENT_DEVICE_POLL_INTERVAL_SECONDS = 3
 const AGENT_DEVICE_POLL_WINDOW_MS = 60 * 1000
 const AGENT_DEVICE_POLL_MAX_PER_WINDOW = 30
+const FORWARD_SIGNATURE_HEADER = 'x-lumina-forward-signature'
+const FORWARD_TIMESTAMP_HEADER = 'x-lumina-forward-timestamp'
+const FORWARD_SIGNATURE_TOLERANCE_MS = 5 * 60 * 1000
 const ALLOWED_BATCH_EMAIL_ACTIONS = new Set(['mark-read', 'mark-unread', 'flag', 'unflag', 'archive', 'delete'])
 const TICKET_STATUSES = new Set(['open', 'in_progress', 'waiting', 'closed'])
 const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3000)
@@ -2404,6 +2411,89 @@ router.delete('/api/agent/credential', async (ctx) => {
   })
 
   ctx.body = { ok: true, credentialId: agent.credentialId }
+})
+
+router.post('/api/agent-dedicated/forwarded-messages', async (ctx) => {
+  const user = await requireUser(ctx)
+  const payload = normalizeForwardedMessagePayload(asRecord(ctx.request.body))
+  await requireAccountPermission(ctx, payload.targetAccountId, 'canWrite')
+
+  try {
+    const result = await ingestForwardedMessageToDedicatedMailbox(payload)
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: result.created ? 'email.agent_dedicated.forward_ingest' : 'email.agent_dedicated.forward_ingest.skipped',
+      targetType: 'email',
+      targetId: result.emailId,
+      accountId: payload.targetAccountId,
+      metadata: buildForwardedMessageAuditMetadata(payload, result),
+    })
+    ctx.body = serializeForwardedMessageIngestResult(result)
+  } catch (error) {
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'email.agent_dedicated.forward_ingest',
+      targetType: 'account',
+      targetId: payload.targetAccountId,
+      accountId: payload.targetAccountId,
+      status: 'failure',
+      errorSummary: getUnknownErrorMessage(error),
+      metadata: buildForwardedMessageFailureMetadata(payload),
+    })
+    throw error
+  }
+})
+
+router.post('/api/agent-dedicated/forwarded-messages/webhook', async (ctx) => {
+  const rawBody = getRawRequestBody(ctx)
+  if (!rawBody) {
+    throw createHttpError(400, '转发 webhook 请求体不能为空', 'WEBHOOK_BODY_REQUIRED')
+  }
+
+  try {
+    verifyForwardWebhookSignature(ctx, rawBody)
+  } catch (error) {
+    await writeAuditLog(ctx, {
+      actorType: 'system',
+      action: 'email.agent_dedicated.forward_webhook.auth_failure',
+      targetType: 'api',
+      targetId: '/api/agent-dedicated/forwarded-messages/webhook',
+      status: 'failure',
+      errorSummary: getUnknownErrorMessage(error),
+      metadata: { reason: 'signature_verification_failed' },
+    })
+    throw error
+  }
+
+  const payload = normalizeForwardedMessagePayload(asRecord(ctx.request.body))
+  try {
+    const result = await ingestForwardedMessageToDedicatedMailbox(payload)
+    await writeAuditLog(ctx, {
+      actorType: 'system',
+      action: result.created ? 'email.agent_dedicated.forward_webhook' : 'email.agent_dedicated.forward_webhook.skipped',
+      targetType: 'email',
+      targetId: result.emailId,
+      accountId: payload.targetAccountId,
+      metadata: buildForwardedMessageAuditMetadata(payload, result),
+    })
+    ctx.body = serializeForwardedMessageIngestResult(result)
+  } catch (error) {
+    await writeAuditLog(ctx, {
+      actorType: 'system',
+      action: 'email.agent_dedicated.forward_webhook',
+      targetType: 'account',
+      targetId: payload.targetAccountId,
+      accountId: payload.targetAccountId,
+      status: 'failure',
+      errorSummary: getUnknownErrorMessage(error),
+      metadata: buildForwardedMessageFailureMetadata(payload),
+    })
+    throw error
+  }
 })
 
 router.get('/api/scheduler', async (ctx) => {
@@ -7845,6 +7935,96 @@ function daysAgo(now: Date, days: number) {
 
 function getUnknownErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)
+}
+
+function getRawRequestBody(ctx: Koa.Context) {
+  const rawBody = (ctx.request as Koa.Request & { rawBody?: unknown }).rawBody
+  if (typeof rawBody === 'string') return rawBody
+  return ''
+}
+
+function verifyForwardWebhookSignature(ctx: Koa.Context, rawBody: string) {
+  const secret = process.env.LUMINA_FORWARD_WEBHOOK_SECRET?.trim()
+  if (!secret) {
+    throw createHttpError(503, '转发 webhook 未配置签名密钥', 'FORWARD_WEBHOOK_NOT_CONFIGURED')
+  }
+  if (secret.length < 24) {
+    throw createHttpError(503, '转发 webhook 签名密钥长度不足', 'FORWARD_WEBHOOK_SECRET_WEAK')
+  }
+
+  const timestamp = ctx.get(FORWARD_TIMESTAMP_HEADER)
+  const signature = normalizeForwardSignature(ctx.get(FORWARD_SIGNATURE_HEADER))
+  if (!timestamp || !signature) {
+    throw createHttpError(401, '转发 webhook 缺少签名', 'FORWARD_WEBHOOK_SIGNATURE_REQUIRED')
+  }
+
+  const timestampMs = Number(timestamp)
+  if (!Number.isFinite(timestampMs) || Math.abs(Date.now() - timestampMs) > FORWARD_SIGNATURE_TOLERANCE_MS) {
+    throw createHttpError(401, '转发 webhook 时间戳无效或已过期', 'FORWARD_WEBHOOK_TIMESTAMP_INVALID')
+  }
+
+  const expected = createHmac('sha256', secret)
+    .update(`${timestamp}.${rawBody}`)
+    .digest('hex')
+  if (!safeHexEqual(signature, expected)) {
+    throw createHttpError(401, '转发 webhook 签名无效', 'FORWARD_WEBHOOK_SIGNATURE_INVALID')
+  }
+}
+
+function normalizeForwardSignature(value: string) {
+  if (!value) return null
+  const normalized = value.trim()
+  return normalized.startsWith('sha256=') ? normalized.slice('sha256='.length) : normalized
+}
+
+function safeHexEqual(received: string, expected: string) {
+  if (!/^[a-f0-9]{64}$/i.test(received)) return false
+  const receivedBuffer = Buffer.from(received, 'hex')
+  const expectedBuffer = Buffer.from(expected, 'hex')
+  return receivedBuffer.length === expectedBuffer.length && timingSafeEqual(receivedBuffer, expectedBuffer)
+}
+
+function serializeForwardedMessageIngestResult(result: {
+  created: boolean
+  skipped: boolean
+  emailId: string
+  targetAccount: { id: string, email: string, defaultAgentAppId: string | null }
+}) {
+  return {
+    ok: true,
+    created: result.created,
+    skipped: result.skipped,
+    emailId: result.emailId,
+    targetAccount: {
+      id: result.targetAccount.id,
+      email: result.targetAccount.email,
+      defaultAgentAppId: result.targetAccount.defaultAgentAppId,
+    },
+  }
+}
+
+function buildForwardedMessageAuditMetadata(payload: ReturnType<typeof normalizeForwardedMessagePayload>, result: {
+  created: boolean
+  skipped: boolean
+  targetAccount: { email: string, defaultAgentAppId: string | null }
+}) {
+  return {
+    targetAccountEmail: result.targetAccount.email,
+    defaultAgentAppId: result.targetAccount.defaultAgentAppId,
+    created: result.created,
+    skipped: result.skipped,
+    ...buildForwardedMessageFailureMetadata(payload),
+  }
+}
+
+function buildForwardedMessageFailureMetadata(payload: ReturnType<typeof normalizeForwardedMessagePayload>) {
+  return {
+    externalId: payload.externalId,
+    sourceProvider: payload.sourceProvider,
+    sourceMailbox: payload.sourceMailbox,
+    originalRecipient: payload.originalRecipient,
+    messageId: payload.messageId,
+  }
 }
 
 function deserializeStringArray(value: string | null | undefined) {

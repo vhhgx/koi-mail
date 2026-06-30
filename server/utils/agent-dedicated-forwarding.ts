@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
-import { sanitizeEmailHtml } from './html-sanitizer'
-import { prisma } from './prisma'
-import { createApiError } from './route-errors'
+import { sanitizeEmailHtml } from './html-sanitizer.js'
+import { prisma } from './prisma.js'
+import { createApiError } from './route-errors.js'
 
 const TARGET_FOLDER = 'INBOX'
 const SIMPLE_EMAIL_PATTERN = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/
@@ -71,7 +71,7 @@ export function normalizeForwardedMessagePayload(input: ForwardedMessageInput): 
     references: normalizeReferences(input.references),
     fromName: normalizeHeaderString(input.fromName, 'fromName', 120),
     fromAddress: normalizeRequiredAddress(input.fromAddress, 'fromAddress'),
-    to: normalizeAddressList(input.to, 'to', { fallback: normalizeOptionalAddress(input.originalRecipient, 'originalRecipient') }),
+    to: normalizeAddressList(input.to, 'to', { fallback: normalizeOptionalAddress(input.originalRecipient, 'originalRecipient') }) ?? normalizeRequiredAddress(input.to, 'to'),
     cc: normalizeAddressList(input.cc, 'cc', { required: false }),
     subject: normalizeHeaderString(input.subject, 'subject', 255) ?? '(无主题)',
     date: normalizeDate(input.date),
