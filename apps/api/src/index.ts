@@ -636,6 +636,220 @@ router.get('/api/admin/authorizations', async (ctx) => {
   ctx.body = buildAuthorizationOverview(users, accounts, groups)
 })
 
+router.get('/api/admin/audit', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const limit = normalizeQueryLimit(ctx.query.limit, 50, 200)
+  const cursor = normalizeQueryString(ctx.query.cursor)
+  const action = normalizeQueryString(ctx.query.action)
+  const category = normalizeQueryString(ctx.query.category)
+  const actorId = normalizeQueryString(ctx.query.actorId)
+  const accountId = normalizeQueryString(ctx.query.accountId)
+  const targetType = normalizeQueryString(ctx.query.targetType)
+  const status = normalizeQueryString(ctx.query.status)
+  const logs = await prisma.auditLog.findMany({
+    where: {
+      ...buildAuditActionFilter(action, category),
+      ...(actorId ? { actorId } : {}),
+      ...(accountId ? { accountId } : {}),
+      ...(targetType ? { targetType } : {}),
+      ...(status === 'success' || status === 'failure' ? { status } : {}),
+    },
+    orderBy: { createdAt: 'desc' },
+    take: limit + 1,
+    ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+  })
+  const page = logs.slice(0, limit)
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.audit.list',
+    targetType: 'auditLog',
+    metadata: { limit, action, category, actorId, accountId, targetType, status },
+  })
+
+  ctx.body = {
+    logs: page.map((log) => ({
+      ...log,
+      metadata: parseJsonObject(log.metadataJson),
+    })),
+    nextCursor: logs.length > limit ? logs[limit].id : null,
+  }
+})
+
+router.get('/api/admin/sessions', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const currentSession = await getCurrentSession(ctx)
+  const includeRevoked = ctx.query.includeRevoked === 'true'
+  const sessions = await prisma.session.findMany({
+    where: {
+      expiresAt: { gt: new Date() },
+      ...(includeRevoked ? {} : { revokedAt: null }),
+    },
+    orderBy: [{ lastSeenAt: 'desc' }, { createdAt: 'desc' }],
+    take: 200,
+    include: {
+      user: {
+        select: { id: true, email: true, displayName: true, role: true, status: true },
+      },
+    },
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.session.list',
+    targetType: 'session',
+    metadata: { includeRevoked, count: sessions.length },
+  })
+
+  ctx.body = {
+    sessions: sessions.map((session) => ({
+      id: session.id,
+      userId: session.userId,
+      user: session.user,
+      ip: session.ip,
+      userAgent: session.userAgent,
+      lastSeenAt: session.lastSeenAt,
+      createdAt: session.createdAt,
+      expiresAt: session.expiresAt,
+      revokedAt: session.revokedAt,
+      isCurrent: currentSession?.id === session.id,
+    })),
+  }
+})
+
+router.delete('/api/admin/sessions/:id', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const currentSession = await getCurrentSession(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, 'Session id is required', 'SESSION_ID_REQUIRED')
+
+  const session = await prisma.session.update({
+    where: { id },
+    data: { revokedAt: new Date() },
+    include: { user: { select: { id: true, email: true } } },
+  }).catch((error) => {
+    if (isPrismaNotFound(error)) throw createHttpError(404, 'Session not found', 'SESSION_NOT_FOUND')
+    throw error
+  })
+  const revokedCurrent = currentSession?.id === session.id
+  if (revokedCurrent) {
+    await destroySession(ctx)
+  }
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.session.revoke',
+    targetType: 'session',
+    targetId: id,
+    metadata: {
+      revokedUserId: session.userId,
+      revokedUserEmail: session.user.email,
+      revokedCurrent,
+    },
+  })
+
+  ctx.body = { ok: true, revokedCurrent }
+})
+
+router.get('/api/admin/system-settings', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const settings = await getSystemSettingsLocal()
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.systemSettings.read',
+    targetType: 'systemSetting',
+  })
+  ctx.body = { settings, defaults: getSystemSettingsDefaultsLocal() }
+})
+
+router.patch('/api/admin/system-settings', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const settings = await updateSystemSettingsLocal(ctx.request.body)
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.systemSettings.update',
+    targetType: 'systemSetting',
+    metadata: settings,
+  })
+  ctx.body = { settings }
+})
+
+router.get('/api/admin/retry-jobs', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const status = normalizeQueryString(ctx.query.status) ?? 'pending'
+  const type = normalizeQueryString(ctx.query.type)
+  const accountId = normalizeQueryString(ctx.query.accountId)
+  const limit = normalizeQueryLimit(ctx.query.limit, 100, 200)
+  const jobs = await listRetryJobsLocal({ status, type, accountId, limit })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.retryJob.list',
+    targetType: 'retryJob',
+    metadata: { status, type, accountId, limit, count: jobs.length },
+  })
+
+  ctx.body = { jobs }
+})
+
+router.post('/api/admin/retry-jobs/:id/run', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, 'Retry job id is required', 'RETRY_JOB_ID_REQUIRED')
+  ctx.body = await runRetryBridge('run-one', { id, actorId: admin.id, actorEmail: admin.email })
+})
+
+router.post('/api/admin/retry-jobs/run-due', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  const limit = normalizeBodyLimit(body.limit, 10, 50)
+  const result = await runRetryBridge('run-due', { limit, actorId: admin.id, actorEmail: admin.email })
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.retryJob.runDue',
+    targetType: 'retryJob',
+    metadata: {
+      limit,
+      successCount: Array.isArray((result as any).results) ? (result as any).results.filter((item: any) => item.ok).length : undefined,
+      failureCount: Array.isArray((result as any).results) ? (result as any).results.filter((item: any) => !item.ok).length : undefined,
+    },
+  })
+  ctx.body = result
+})
+
+router.get('/api/admin/account-health', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const health = await buildAccountHealth(ctx)
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.accountHealth.list',
+    targetType: 'account',
+    metadata: { count: health.accounts.length },
+  })
+  ctx.body = health
+})
+
+router.get('/api/scheduler', async (ctx) => {
+  await requireAdmin(ctx)
+  ctx.body = { scheduler: getLocalSchedulerState() }
+})
+
 router.get('/api/folders', async (ctx) => {
   const user = await requireUser(ctx)
   const accountId = normalizeOptionalId(ctx.query.accountId, 'accountId')
@@ -1954,6 +2168,15 @@ async function requireAdmin(ctx: Koa.Context) {
   return user
 }
 
+async function getCurrentSession(ctx: Koa.Context) {
+  const token = ctx.cookies.get(SESSION_COOKIE)
+  if (!token) return null
+  return await prisma.session.findUnique({
+    where: { tokenHash: hashSessionToken(token) },
+    select: { id: true, userId: true, revokedAt: true, expiresAt: true },
+  })
+}
+
 async function getAuthorizedAccountIds(user: AuthUser, permission: 'canRead' | 'canWrite' | 'canSend' = 'canRead') {
   if (user.role === 'admin') {
     return null
@@ -2328,6 +2551,247 @@ function buildAccountDiagnostics(ctx: Koa.Context, account: any) {
       outlookRedirectUri: getOAuthRedirectUri('outlook', requestOrigin),
     },
     issues: Array.from(issues),
+  }
+}
+
+const DEFAULT_SYSTEM_SETTINGS = {
+  syncIntervalMs: readEnvInt('MAIL_SYNC_INTERVAL_MS', 5 * 60 * 1000, 30_000, 24 * 60 * 60 * 1000),
+  sessionTtlDays: 7,
+  remoteImageDefaultPolicy: 'block',
+  allowUserSend: true,
+  allowAgentAutoExecute: false,
+  maxBodyTextChars: 200_000,
+  maxBodyHtmlChars: 500_000,
+  largeAttachmentConfirmBytes: 5 * 1024 * 1024,
+  maxAttachmentDownloadBytes: 10 * 1024 * 1024,
+  orphanDraftAttachmentTtlDays: 7,
+  oversizedAttachmentContentTtlDays: 30,
+  agentRateLimitPerMinute: 60,
+}
+
+async function getSystemSettingsLocal() {
+  const rows = await prisma.systemSetting.findMany()
+  return normalizeSystemSettings(Object.fromEntries(rows.map((row) => [row.key, row.value])))
+}
+
+async function updateSystemSettingsLocal(input: unknown) {
+  const body = asRecord(input)
+  const fallback = await getSystemSettingsLocal()
+  const settings = normalizeSystemSettings(body, fallback)
+  const serialized = Object.fromEntries(Object.entries(settings).map(([key, value]) => [key, String(value)]))
+  await prisma.$transaction(Object.entries(serialized).map(([key, value]) => prisma.systemSetting.upsert({
+    where: { key },
+    create: { key, value },
+    update: { value },
+  })))
+  return settings
+}
+
+function getSystemSettingsDefaultsLocal() {
+  return DEFAULT_SYSTEM_SETTINGS
+}
+
+function normalizeSystemSettings(input: Record<string, unknown>, fallback = DEFAULT_SYSTEM_SETTINGS) {
+  return {
+    syncIntervalMs: normalizeSettingsInt(input.syncIntervalMs, fallback.syncIntervalMs, 30_000, 24 * 60 * 60 * 1000, '同步间隔'),
+    sessionTtlDays: normalizeSettingsInt(input.sessionTtlDays, fallback.sessionTtlDays, 1, 90, '会话有效期'),
+    remoteImageDefaultPolicy: input.remoteImageDefaultPolicy === 'allow' ? 'allow' : input.remoteImageDefaultPolicy === 'block' ? 'block' : fallback.remoteImageDefaultPolicy,
+    allowUserSend: normalizeSettingsBoolean(input.allowUserSend, fallback.allowUserSend),
+    allowAgentAutoExecute: normalizeSettingsBoolean(input.allowAgentAutoExecute, fallback.allowAgentAutoExecute),
+    maxBodyTextChars: normalizeSettingsInt(input.maxBodyTextChars, fallback.maxBodyTextChars, 10_000, 2_000_000, '纯文本正文保存上限'),
+    maxBodyHtmlChars: normalizeSettingsInt(input.maxBodyHtmlChars, fallback.maxBodyHtmlChars, 10_000, 5_000_000, 'HTML 正文保存上限'),
+    largeAttachmentConfirmBytes: normalizeSettingsInt(input.largeAttachmentConfirmBytes, fallback.largeAttachmentConfirmBytes, 1_000_000, 100 * 1024 * 1024, '大附件确认阈值'),
+    maxAttachmentDownloadBytes: normalizeSettingsInt(input.maxAttachmentDownloadBytes, fallback.maxAttachmentDownloadBytes, 1_000_000, 100 * 1024 * 1024, '附件下载上限'),
+    orphanDraftAttachmentTtlDays: normalizeSettingsInt(input.orphanDraftAttachmentTtlDays, fallback.orphanDraftAttachmentTtlDays, 0, 3650, '未绑定草稿附件保留天数'),
+    oversizedAttachmentContentTtlDays: normalizeSettingsInt(input.oversizedAttachmentContentTtlDays, fallback.oversizedAttachmentContentTtlDays, 0, 3650, '超下载上限附件内容保留天数'),
+    agentRateLimitPerMinute: normalizeSettingsInt(input.agentRateLimitPerMinute, fallback.agentRateLimitPerMinute, 1, 600, 'Agent API 速率限制'),
+  }
+}
+
+function normalizeSettingsInt(value: unknown, fallback: number, min: number, max: number, label: string) {
+  const raw = typeof value === 'string' && value.trim() ? Number(value) : value
+  if (raw == null || raw === '') return fallback
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    throw createHttpError(400, `${label}必须是数字`, 'SYSTEM_SETTING_INVALID')
+  }
+  const normalized = Math.trunc(raw)
+  if (normalized < min || normalized > max) {
+    throw createHttpError(400, `${label}必须在 ${min} 到 ${max} 之间`, 'SYSTEM_SETTING_INVALID')
+  }
+  return normalized
+}
+
+function normalizeSettingsBoolean(value: unknown, fallback: boolean) {
+  if (typeof value === 'boolean') return value
+  if (value === 'true') return true
+  if (value === 'false') return false
+  return fallback
+}
+
+function readEnvInt(key: string, fallback: number, min: number, max: number) {
+  const value = Number(process.env[key])
+  if (!Number.isFinite(value)) return fallback
+  return Math.min(Math.max(Math.trunc(value), min), max)
+}
+
+async function listRetryJobsLocal(options: { status?: string | null, type?: string | null, accountId?: string | null, limit?: number }) {
+  const limit = Math.min(Math.max(options.limit ?? 100, 1), 200)
+  const jobs = await prisma.retryJob.findMany({
+    where: {
+      ...(options.status && options.status !== 'all' ? { status: options.status } : {}),
+      ...(options.type ? { type: { contains: options.type } } : {}),
+      ...(options.accountId ? { accountId: options.accountId } : {}),
+    },
+    orderBy: [{ status: 'asc' }, { nextRunAt: 'asc' }, { createdAt: 'desc' }],
+    take: limit,
+  })
+  return jobs.map((job) => ({
+    ...job,
+    payload: parseJsonObject(job.payloadJson),
+    summary: parseJsonObject(job.summaryJson),
+  }))
+}
+
+async function buildAccountHealth(ctx: Koa.Context) {
+  const requestOrigin = ctx.origin
+  const scheduler = getLocalSchedulerState()
+  const syncByAccount = new Map(listSyncRuns().map((run) => [run.accountId, run]))
+  const mailSecretConfigured = isMailSecretConfigured()
+  const accounts = await prisma.account.findMany({
+    orderBy: [{ status: 'asc' }, { createdAt: 'asc' }],
+    include: {
+      syncLogs: { orderBy: { startedAt: 'desc' }, take: 1 },
+      syncCursors: { orderBy: { updatedAt: 'desc' }, take: 5 },
+      _count: { select: { emails: true, attachments: true } },
+    },
+  })
+  const retryCounts = await prisma.retryJob.groupBy({
+    by: ['accountId', 'status'],
+    where: { status: { in: ['pending', 'running', 'failed'] }, accountId: { not: null } },
+    _count: { _all: true },
+  })
+  const retryByAccount = new Map<string, { pending: number, running: number, failed: number }>()
+  for (const item of retryCounts) {
+    if (!item.accountId) continue
+    const current = retryByAccount.get(item.accountId) ?? { pending: 0, running: 0, failed: 0 }
+    if (item.status === 'pending') current.pending = item._count._all
+    if (item.status === 'running') current.running = item._count._all
+    if (item.status === 'failed') current.failed = item._count._all
+    retryByAccount.set(item.accountId, current)
+  }
+  const unreadCounts = await prisma.email.groupBy({
+    by: ['accountId'],
+    where: { isDeleted: false, isRead: false },
+    _count: { _all: true },
+  })
+  const unreadByAccount = new Map(unreadCounts.map((item) => [item.accountId, item._count._all]))
+  const rows = accounts.map((account) => {
+    const diagnostics = buildAccountDiagnostics(ctx, { ...account, syncLogs: account.syncLogs, syncCursors: account.syncCursors })
+    const retry = retryByAccount.get(account.id) ?? { pending: 0, running: 0, failed: 0 }
+    const issues = [...diagnostics.issues]
+    if (retry.pending || retry.running || retry.failed) issues.push(`重试队列积压 ${retry.pending + retry.running + retry.failed} 个`)
+    if (diagnostics.lastLog?.status === 'error' && diagnostics.lastLog.message) issues.push(diagnostics.lastLog.message)
+    const healthStatus = mapAccountHealthStatus(issues, diagnostics.lastLog?.status)
+    return {
+      id: account.id,
+      email: account.email,
+      displayName: account.displayName,
+      provider: account.provider,
+      authType: account.authType,
+      status: account.status,
+      imapConfigured: diagnostics.imapConfigured,
+      smtpConfigured: diagnostics.smtpConfigured,
+      authConfigured: diagnostics.authConfigured,
+      canSync: diagnostics.canSync,
+      canSend: diagnostics.canSend,
+      syncEnabled: account.syncEnabled,
+      idleEnabled: account.idleEnabled,
+      lastSyncAt: account.lastSyncAt,
+      lastError: account.lastError,
+      lastLog: diagnostics.lastLog,
+      activeSync: syncByAccount.get(account.id) ?? null,
+      watcher: null,
+      retry,
+      counts: {
+        total: account._count.emails,
+        unread: unreadByAccount.get(account.id) ?? 0,
+        attachments: account._count.attachments,
+      },
+      syncCursors: account.syncCursors.map((cursor) => ({
+        folder: cursor.folder,
+        lastUid: cursor.lastUid,
+        lastSyncedAt: cursor.lastSyncedAt,
+      })),
+      oauth: diagnostics.oauth,
+      healthStatus,
+      issues,
+      requestOrigin,
+    }
+  })
+  return {
+    summary: {
+      total: rows.length,
+      healthy: rows.filter((row) => row.healthStatus === 'healthy').length,
+      warning: rows.filter((row) => row.healthStatus === 'warning').length,
+      blocked: rows.filter((row) => row.healthStatus === 'blocked').length,
+      scheduler,
+      mailSecretConfigured,
+      idleWatchersDisabled: process.env.DISABLE_MAIL_IDLE_WATCHERS === 'true',
+    },
+    accounts: rows,
+  }
+}
+
+function mapAccountHealthStatus(issues: string[], lastLogStatus?: string | null) {
+  if (issues.some((issue) => issue.includes('禁用') || issue.includes('missing') || issue.includes('缺失') || issue.includes('需要重新授权') || issue.includes('密钥'))) {
+    return 'blocked'
+  }
+  if (issues.length || lastLogStatus === 'error') return 'warning'
+  return 'healthy'
+}
+
+function buildAuditActionFilter(action: string | null, category: string | null) {
+  if (action) return { action: { contains: action } }
+  if (category === 'attachment_downloads') {
+    return {
+      action: {
+        in: [
+          'attachment.download',
+          'agent.attachment.download',
+          'mcp.download_attachment',
+          'agent.attachment.download.pending',
+          'mcp.attachment.download.pending',
+        ],
+      },
+    }
+  }
+  if (category === 'agent_actions') return { actorType: 'agent' }
+  if (category === 'failures') return { status: 'failure' }
+  return {}
+}
+
+function normalizeQueryLimit(value: unknown, fallback: number, max: number) {
+  const parsed = Number(Array.isArray(value) ? value[0] : value)
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.min(Math.max(Math.trunc(parsed), 1), max)
+}
+
+function normalizeBodyLimit(value: unknown, fallback: number, max: number) {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.min(Math.max(Math.trunc(parsed), 1), max)
+}
+
+function normalizeQueryString(value: unknown) {
+  const item = Array.isArray(value) ? value[0] : value
+  return typeof item === 'string' && item.trim() ? item.trim() : null
+}
+
+function parseJsonObject(value: string) {
+  try {
+    return JSON.parse(value)
+  } catch {
+    return {}
   }
 }
 
@@ -3310,6 +3774,10 @@ async function runAccountOpsBridge(operation: string, accountId: string) {
   }
 
   return JSON.parse(output) as unknown
+}
+
+async function runRetryBridge(operation: string, payload: unknown) {
+  return await runBridgeWithJsonInput('scripts/koa-retry-jobs-bridge.ts', { operation, payload })
 }
 
 async function runBridgeWithJsonInput(scriptPath: string, payload: unknown) {

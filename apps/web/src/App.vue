@@ -306,6 +306,65 @@ type UserGroup = {
   updatedAt: string
 }
 
+type SystemSettings = {
+  syncIntervalMs: number
+  sessionTtlDays: number
+  remoteImageDefaultPolicy: string
+  allowUserSend: boolean
+  allowAgentAutoExecute: boolean
+  maxAttachmentDownloadBytes: number
+  agentRateLimitPerMinute: number
+}
+
+type AuditLog = {
+  id: string
+  actorType: string
+  actorEmail: string | null
+  action: string
+  targetType: string | null
+  status: string
+  createdAt: string
+}
+
+type AdminSession = {
+  id: string
+  userId: string
+  user: {
+    email: string
+    displayName: string | null
+  }
+  ip: string | null
+  userAgent: string | null
+  lastSeenAt: string | null
+  expiresAt: string
+  revokedAt: string | null
+  isCurrent: boolean
+}
+
+type RetryJob = {
+  id: string
+  type: string
+  status: string
+  accountId: string | null
+  attemptCount: number
+  maxAttempts: number
+  nextRunAt: string
+  lastError: string | null
+}
+
+type AccountHealthItem = {
+  id: string
+  email: string
+  displayName: string | null
+  healthStatus: string
+  status: string
+  canSync: boolean
+  canSend: boolean
+  retry: { pending: number, running: number, failed: number }
+  counts: { total: number, unread: number, attachments: number }
+  issues: string[]
+}
+
 type EmailDetail = EmailListItem & {
   to: string
   cc: string | null
@@ -315,7 +374,7 @@ type EmailDetail = EmailListItem & {
 }
 
 type AutomationTab = 'rules' | 'notifications'
-type AdminTab = 'users' | 'groups'
+type AdminTab = 'users' | 'groups' | 'ops'
 
 const auth = ref<AuthResponse | null>(null)
 const isBooting = ref(true)
@@ -359,6 +418,11 @@ const userGroups = ref<UserGroup[]>([])
 const accountDiagnostics = ref<AccountDiagnostics | null>(null)
 const accountFolders = ref<AccountFolder[]>([])
 const accountLogs = ref<SyncLog[]>([])
+const systemSettings = ref<SystemSettings | null>(null)
+const auditLogs = ref<AuditLog[]>([])
+const adminSessions = ref<AdminSession[]>([])
+const retryJobs = ref<RetryJob[]>([])
+const accountHealth = ref<AccountHealthItem[]>([])
 const selectedEmail = ref<EmailDetail | null>(null)
 
 const loginForm = ref({
@@ -970,6 +1034,9 @@ async function openAdminSettings(tab: AdminTab = adminTab.value) {
   adminNotice.value = ''
   showAdminSettings.value = true
   await loadAdminSettings()
+  if (tab === 'ops') {
+    await loadAdminOps()
+  }
 }
 
 async function loadAdminSettings() {
@@ -982,6 +1049,94 @@ async function loadAdminSettings() {
     ])
     managedUsers.value = usersResponse.users
     userGroups.value = groupsResponse.groups
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAdmin.value = false
+  }
+}
+
+async function loadAdminOps() {
+  isSavingAdmin.value = true
+  errorMessage.value = ''
+  try {
+    const [settingsResponse, auditResponse, sessionsResponse, retryResponse, healthResponse] = await Promise.all([
+      api<{ settings: SystemSettings }>('/api/admin/system-settings'),
+      api<{ logs: AuditLog[] }>('/api/admin/audit?limit=30'),
+      api<{ sessions: AdminSession[] }>('/api/admin/sessions'),
+      api<{ jobs: RetryJob[] }>('/api/admin/retry-jobs?status=all&limit=30'),
+      api<{ accounts: AccountHealthItem[] }>('/api/admin/account-health'),
+    ])
+    systemSettings.value = settingsResponse.settings
+    auditLogs.value = auditResponse.logs
+    adminSessions.value = sessionsResponse.sessions
+    retryJobs.value = retryResponse.jobs
+    accountHealth.value = healthResponse.accounts
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAdmin.value = false
+  }
+}
+
+async function saveSystemSettings() {
+  if (!systemSettings.value) return
+  isSavingAdmin.value = true
+  adminNotice.value = ''
+  errorMessage.value = ''
+  try {
+    const response = await api<{ settings: SystemSettings }>('/api/admin/system-settings', {
+      method: 'PATCH',
+      body: systemSettings.value,
+    })
+    systemSettings.value = response.settings
+    adminNotice.value = '系统设置已保存'
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAdmin.value = false
+  }
+}
+
+async function revokeAdminSession(session: AdminSession) {
+  if (!window.confirm(`撤销 ${session.user.email} 的会话？`)) return
+  isSavingAdmin.value = true
+  adminNotice.value = ''
+  errorMessage.value = ''
+  try {
+    await api(`/api/admin/sessions/${encodeURIComponent(session.id)}`, { method: 'DELETE' })
+    adminSessions.value = adminSessions.value.filter((item) => item.id !== session.id)
+    adminNotice.value = '会话已撤销'
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAdmin.value = false
+  }
+}
+
+async function runRetryJob(job: RetryJob) {
+  isSavingAdmin.value = true
+  adminNotice.value = ''
+  errorMessage.value = ''
+  try {
+    await api(`/api/admin/retry-jobs/${encodeURIComponent(job.id)}/run`, { method: 'POST' })
+    await loadAdminOps()
+    adminNotice.value = '重试任务已执行'
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAdmin.value = false
+  }
+}
+
+async function runDueRetryJobs() {
+  isSavingAdmin.value = true
+  adminNotice.value = ''
+  errorMessage.value = ''
+  try {
+    await api('/api/admin/retry-jobs/run-due', { method: 'POST', body: { limit: 10 } })
+    await loadAdminOps()
+    adminNotice.value = '到期重试任务已执行'
   } catch (error) {
     errorMessage.value = getErrorMessage(error)
   } finally {
@@ -1850,6 +2005,9 @@ function attachmentScanClass(status: string) {
                 <button class="h-7 rounded px-3 text-xs" :class="adminTab === 'groups' ? 'bg-indigo-600 text-white' : 'text-muted-foreground hover:bg-slate-100 dark:hover:bg-white/10'" type="button" @click="adminTab = 'groups'">
                   用户组
                 </button>
+                <button class="h-7 rounded px-3 text-xs" :class="adminTab === 'ops' ? 'bg-indigo-600 text-white' : 'text-muted-foreground hover:bg-slate-100 dark:hover:bg-white/10'" type="button" @click="adminTab = 'ops'; loadAdminOps()">
+                  运维
+                </button>
               </div>
             </div>
             <div class="flex items-center gap-2">
@@ -1928,7 +2086,7 @@ function attachmentScanClass(status: string) {
               </form>
             </div>
 
-            <div v-else class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+            <div v-else-if="adminTab === 'groups'" class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
               <section class="space-y-3">
                 <div class="text-sm font-semibold">用户组</div>
                 <div class="space-y-2">
@@ -1993,6 +2151,114 @@ function attachmentScanClass(status: string) {
                   {{ isSavingAdmin ? '保存中' : '创建用户组' }}
                 </button>
               </form>
+            </div>
+
+            <div v-else class="space-y-4">
+              <section class="grid gap-3 lg:grid-cols-3">
+                <div class="rounded-lg border border-border p-3">
+                  <div class="text-sm font-semibold">账号健康</div>
+                  <div class="mt-3 space-y-2">
+                    <div v-for="item in accountHealth.slice(0, 6)" :key="item.id" class="rounded-md border border-border px-3 py-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="min-w-0 truncate text-sm">{{ item.displayName || item.email }}</div>
+                        <span class="shrink-0 rounded px-1.5 py-0.5 text-[10px]" :class="item.healthStatus === 'healthy' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300' : item.healthStatus === 'blocked' ? 'bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-300' : 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300'">{{ item.healthStatus }}</span>
+                      </div>
+                      <div class="mt-1 truncate text-xs text-muted-foreground">邮件 {{ item.counts.total }} / 未读 {{ item.counts.unread }} / 重试 {{ item.retry.pending + item.retry.running + item.retry.failed }}</div>
+                      <div v-if="item.issues.length" class="mt-1 truncate text-xs text-amber-700 dark:text-amber-300">{{ item.issues[0] }}</div>
+                    </div>
+                    <div v-if="!accountHealth.length" class="text-sm text-muted-foreground">暂无账号健康数据</div>
+                  </div>
+                </div>
+
+                <form v-if="systemSettings" class="rounded-lg border border-border p-3" @submit.prevent="saveSystemSettings">
+                  <div class="text-sm font-semibold">系统设置</div>
+                  <div class="mt-3 grid grid-cols-2 gap-2">
+                    <label class="text-xs text-muted-foreground">
+                      同步间隔 ms
+                      <input v-model.number="systemSettings.syncIntervalMs" class="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus:ring-2 focus:ring-ring" type="number" min="30000">
+                    </label>
+                    <label class="text-xs text-muted-foreground">
+                      会话天数
+                      <input v-model.number="systemSettings.sessionTtlDays" class="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus:ring-2 focus:ring-ring" type="number" min="1" max="90">
+                    </label>
+                    <label class="text-xs text-muted-foreground">
+                      附件下载上限
+                      <input v-model.number="systemSettings.maxAttachmentDownloadBytes" class="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus:ring-2 focus:ring-ring" type="number" min="1000000">
+                    </label>
+                    <label class="text-xs text-muted-foreground">
+                      Agent 限速
+                      <input v-model.number="systemSettings.agentRateLimitPerMinute" class="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus:ring-2 focus:ring-ring" type="number" min="1">
+                    </label>
+                  </div>
+                  <div class="mt-3 grid grid-cols-2 gap-2 text-sm">
+                    <label class="flex h-9 items-center gap-2 rounded-md border border-border px-2">
+                      <input v-model="systemSettings.allowUserSend" type="checkbox">
+                      允许用户发信
+                    </label>
+                    <label class="flex h-9 items-center gap-2 rounded-md border border-border px-2">
+                      <input v-model="systemSettings.allowAgentAutoExecute" type="checkbox">
+                      Agent 自动执行
+                    </label>
+                  </div>
+                  <button class="mt-3 h-9 w-full rounded-md bg-indigo-600 px-3 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60" :disabled="isSavingAdmin">
+                    保存设置
+                  </button>
+                </form>
+
+                <div class="rounded-lg border border-border p-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="text-sm font-semibold">重试队列</div>
+                    <button class="h-7 rounded-md border border-border px-2 text-xs hover:bg-slate-100 disabled:opacity-60 dark:hover:bg-white/10" type="button" :disabled="isSavingAdmin || !retryJobs.length" @click="runDueRetryJobs">
+                      执行到期
+                    </button>
+                  </div>
+                  <div class="mt-3 space-y-2">
+                    <div v-for="job in retryJobs.slice(0, 6)" :key="job.id" class="rounded-md border border-border px-3 py-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="min-w-0 truncate text-sm">{{ job.type }}</div>
+                        <button class="h-7 shrink-0 rounded-md border border-border px-2 text-xs hover:bg-slate-100 disabled:opacity-60 dark:hover:bg-white/10" type="button" :disabled="isSavingAdmin" @click="runRetryJob(job)">
+                          执行
+                        </button>
+                      </div>
+                      <div class="mt-1 truncate text-xs text-muted-foreground">{{ job.status }} / {{ job.attemptCount }} / {{ formatDate(job.nextRunAt) }}</div>
+                      <div v-if="job.lastError" class="mt-1 truncate text-xs text-red-600 dark:text-red-300">{{ job.lastError }}</div>
+                    </div>
+                    <div v-if="!retryJobs.length" class="text-sm text-muted-foreground">暂无重试任务</div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="grid gap-3 lg:grid-cols-2">
+                <div class="rounded-lg border border-border p-3">
+                  <div class="text-sm font-semibold">活动会话</div>
+                  <div class="mt-3 max-h-72 space-y-2 overflow-y-auto">
+                    <div v-for="session in adminSessions" :key="session.id" class="rounded-md border border-border px-3 py-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="min-w-0 truncate text-sm">{{ session.user.displayName || session.user.email }}</div>
+                        <button class="h-7 shrink-0 rounded-md border border-red-500/30 px-2 text-xs text-red-600 hover:bg-red-50 disabled:opacity-60 dark:hover:bg-red-500/10" type="button" :disabled="isSavingAdmin || session.isCurrent" @click="revokeAdminSession(session)">
+                          撤销
+                        </button>
+                      </div>
+                      <div class="mt-1 truncate text-xs text-muted-foreground">{{ session.ip || '未知 IP' }} / {{ session.lastSeenAt ? formatDate(session.lastSeenAt) : '无访问记录' }}</div>
+                    </div>
+                    <div v-if="!adminSessions.length" class="text-sm text-muted-foreground">暂无会话</div>
+                  </div>
+                </div>
+
+                <div class="rounded-lg border border-border p-3">
+                  <div class="text-sm font-semibold">审计日志</div>
+                  <div class="mt-3 max-h-72 space-y-2 overflow-y-auto">
+                    <div v-for="log in auditLogs" :key="log.id" class="rounded-md border border-border px-3 py-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="min-w-0 truncate text-sm">{{ log.action }}</div>
+                        <div class="shrink-0 text-xs text-muted-foreground">{{ formatDate(log.createdAt) }}</div>
+                      </div>
+                      <div class="mt-1 truncate text-xs text-muted-foreground">{{ log.actorEmail || log.actorType }} / {{ log.targetType || 'system' }} / {{ log.status }}</div>
+                    </div>
+                    <div v-if="!auditLogs.length" class="text-sm text-muted-foreground">暂无审计日志</div>
+                  </div>
+                </div>
+              </section>
             </div>
           </div>
         </div>
