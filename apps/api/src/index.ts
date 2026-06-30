@@ -13,6 +13,7 @@ import { prisma } from '../../../server/utils/prisma.js'
 const SESSION_COOKIE = 'lumina_session'
 const SESSION_TTL_DAYS = 7
 const MIN_PASSWORD_LENGTH = 12
+const ALLOWED_EMAIL_VIEWS = new Set(['new', 'all', 'history', 'starred'])
 const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3000)
 const host = process.env.HOST ?? '0.0.0.0'
 const webRoot = resolve(process.cwd(), process.env.WEB_DIST_DIR ?? 'apps/web/dist')
@@ -146,6 +147,153 @@ router.post('/api/setup', async (ctx) => {
   }
 })
 
+router.get('/api/accounts', async (ctx) => {
+  const user = await requireUser(ctx)
+  const authorizedAccountIds = await getAuthorizedAccountIds(user)
+  const accounts = await prisma.account.findMany({
+    where: authorizedAccountIds ? { id: { in: authorizedAccountIds } } : {},
+    orderBy: { createdAt: 'asc' },
+  })
+
+  const accountStats = await Promise.all(accounts.map(async (account) => ({
+    ...serializeAccount(account),
+    access: user.role === 'admin' ? buildAdminAccess() : buildSharedAccess(),
+    agentAuthorizations: [],
+    unreadCount: await prisma.email.count({
+      where: {
+        accountId: account.id,
+        isDeleted: false,
+        isRead: false,
+      },
+    }),
+    totalCount: await prisma.email.count({
+      where: {
+        accountId: account.id,
+        isDeleted: false,
+      },
+    }),
+  })))
+
+  ctx.body = {
+    accounts: accountStats,
+  }
+})
+
+router.get('/api/emails', async (ctx) => {
+  const user = await requireUser(ctx)
+  const query = normalizeEmailListQuery(ctx.query)
+
+  if (query.view === 'history' && !query.accountId) {
+    ctx.body = { emails: [] }
+    return
+  }
+
+  if (query.accountId) {
+    await requireAccountPermission(ctx, query.accountId, 'canRead')
+  }
+
+  const authorizedAccountIds = query.view === 'history'
+    ? null
+    : await getAuthorizedAccountIds(user, 'canRead')
+
+  if (authorizedAccountIds && !authorizedAccountIds.length) {
+    ctx.body = { emails: [] }
+    return
+  }
+
+  const accountFilter = query.accountId
+    ? { accountId: query.accountId }
+    : authorizedAccountIds
+      ? { accountId: { in: authorizedAccountIds } }
+      : {}
+  const viewFilter = query.view === 'new'
+    ? { isNew: true, ...accountFilter }
+    : query.view === 'starred'
+      ? { isFlagged: true, ...accountFilter }
+      : { ...accountFilter }
+  const filters: Array<Record<string, unknown>> = []
+  if (query.search) {
+    filters.push({
+      OR: [
+        { subject: { contains: query.search } },
+        { fromName: { contains: query.search } },
+        { fromAddress: { contains: query.search } },
+        { to: { contains: query.search } },
+        { cc: { contains: query.search } },
+        { snippet: { contains: query.search } },
+      ],
+    })
+  }
+  const emailWhere: Record<string, unknown> = {
+    ...viewFilter,
+    ...(query.folder ? { folder: query.folder } : {}),
+    isDeleted: false,
+    ...(filters.length ? { AND: filters } : {}),
+  }
+
+  const emails = await prisma.email.findMany({
+    where: emailWhere,
+    orderBy: [{ date: 'desc' }, { uid: 'desc' }],
+    take: query.take,
+    include: {
+      account: {
+        select: {
+          id: true,
+          email: true,
+          provider: true,
+          displayName: true,
+          isAgentDedicated: true,
+        },
+      },
+    },
+  })
+
+  ctx.body = {
+    emails: emails.map((email) => ({
+      ...mapEmailRecord(email),
+      account: (email as typeof email & { account: unknown }).account,
+    })),
+  }
+})
+
+router.get('/api/emails/:id', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  if (!id) {
+    throw createHttpError(400, '邮件 ID 不能为空', 'EMAIL_ID_REQUIRED')
+  }
+
+  await requireEmailPermission(ctx, id, 'canRead')
+  const email = await prisma.email.findUnique({
+    where: { id },
+    include: {
+      attachments: true,
+      account: {
+        select: {
+          id: true,
+          email: true,
+          provider: true,
+          displayName: true,
+          isAgentDedicated: true,
+        },
+      },
+    },
+  })
+
+  if (!email) {
+    throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+  }
+
+  const mappedEmail = mapEmailRecord(email)
+  ctx.body = {
+    email: {
+      ...mappedEmail,
+      account: email.account,
+      assignmentSource: null,
+      relatedEmails: [],
+    },
+  }
+})
+
 app.use(router.routes())
 app.use(router.allowedMethods())
 
@@ -208,6 +356,96 @@ async function getCurrentUser(ctx: Koa.Context): Promise<AuthUser | null> {
   }
 
   return session.user
+}
+
+async function requireUser(ctx: Koa.Context) {
+  const user = await getCurrentUser(ctx)
+  if (!user) {
+    ctx.throw(401, '请先登录')
+    return null as never
+  }
+
+  return user
+}
+
+async function getAuthorizedAccountIds(user: AuthUser, permission: 'canRead' | 'canWrite' | 'canSend' = 'canRead') {
+  if (user.role === 'admin') {
+    return null
+  }
+
+  const [directPermissions, groupPermissions] = await Promise.all([
+    prisma.userMailboxPermission.findMany({
+      where: {
+        userId: user.id,
+        [permission]: true,
+      },
+      select: { accountId: true },
+    }),
+    prisma.userGroupMailboxPermission.findMany({
+      where: {
+        [permission]: true,
+        group: {
+          status: 'active',
+          members: {
+            some: { userId: user.id },
+          },
+        },
+      },
+      select: { accountId: true },
+    }),
+  ])
+
+  return [...new Set([
+    ...directPermissions.map((item) => item.accountId),
+    ...groupPermissions.map((item) => item.accountId),
+  ])]
+}
+
+async function requireAccountPermission(ctx: Koa.Context, accountId: string, permission: 'canRead' | 'canWrite' | 'canSend' = 'canRead') {
+  const user = await requireUser(ctx)
+  if (user.role === 'admin') {
+    return user
+  }
+
+  const authorized = await prisma.userMailboxPermission.findFirst({
+    where: {
+      userId: user.id,
+      accountId,
+      [permission]: true,
+    },
+  }) ?? await prisma.userGroupMailboxPermission.findFirst({
+    where: {
+      accountId,
+      [permission]: true,
+      group: {
+        status: 'active',
+        members: {
+          some: { userId: user.id },
+        },
+      },
+    },
+  })
+
+  if (!authorized) {
+    ctx.throw(403, '没有该邮箱的操作权限')
+    return null as never
+  }
+
+  return user
+}
+
+async function requireEmailPermission(ctx: Koa.Context, emailId: string, permission: 'canRead' | 'canWrite' | 'canSend' = 'canRead') {
+  const email = await prisma.email.findUnique({
+    where: { id: emailId },
+    select: { accountId: true },
+  })
+
+  if (!email) {
+    throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+  }
+
+  const user = await requireAccountPermission(ctx, email.accountId, permission)
+  return { user, accountId: email.accountId }
 }
 
 async function createSession(ctx: Koa.Context, userId: string) {
@@ -275,6 +513,173 @@ function serializeUser(user: AuthUser) {
     role: user.role,
     status: user.status,
   }
+}
+
+function serializeAccount(account: {
+  id: string
+  email: string
+  provider: string
+  displayName: string | null
+  authType: string
+  status: string
+  lastError: string | null
+  host: string | null
+  port: number | null
+  tls: boolean
+  username: string | null
+  smtpHost: string | null
+  smtpPort: number | null
+  smtpTls: boolean | null
+  smtpUsername: string | null
+  syncEnabled: boolean
+  idleEnabled: boolean
+  lastSyncAt: Date | null
+  isAgentDedicated: boolean
+  defaultAgentAppId: string | null
+  createdAt: Date
+  updatedAt: Date
+}) {
+  return {
+    id: account.id,
+    email: account.email,
+    provider: account.provider,
+    displayName: account.displayName,
+    authType: account.authType,
+    status: account.status,
+    lastError: account.lastError,
+    host: account.host,
+    port: account.port,
+    tls: account.tls,
+    username: account.username,
+    smtpHost: account.smtpHost,
+    smtpPort: account.smtpPort,
+    smtpTls: account.smtpTls,
+    smtpUsername: account.smtpUsername,
+    syncEnabled: account.syncEnabled,
+    idleEnabled: account.idleEnabled,
+    lastSyncAt: account.lastSyncAt,
+    isAgentDedicated: account.isAgentDedicated,
+    defaultAgentAppId: account.defaultAgentAppId,
+    createdAt: account.createdAt,
+    updatedAt: account.updatedAt,
+  }
+}
+
+function buildAdminAccess() {
+  return {
+    role: 'admin' as const,
+    isShared: false,
+    canRead: true,
+    canWrite: true,
+    canSend: true,
+    canDelete: true,
+    canDownloadAttachments: true,
+    sources: [{
+      type: 'admin' as const,
+      label: '管理员默认权限',
+      canRead: true,
+      canWrite: true,
+      canSend: true,
+    }],
+  }
+}
+
+function buildSharedAccess() {
+  return {
+    role: 'shared' as const,
+    isShared: true,
+    canRead: true,
+    canWrite: true,
+    canSend: true,
+    canDelete: true,
+    canDownloadAttachments: true,
+    sources: [],
+  }
+}
+
+function mapEmailRecord<T extends {
+  labelsJson: string | null
+  attachmentsJson?: string | null
+  remoteImagesJson?: string | null
+  cidImagesJson?: string | null
+}>(email: T) {
+  const attachmentRecords = 'attachments' in email && Array.isArray(email.attachments)
+    ? email.attachments.map((attachment: Record<string, unknown>) => ({
+        id: attachment.id,
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        size: attachment.size,
+        contentId: attachment.contentId,
+        disposition: attachment.disposition,
+      }))
+    : null
+
+  return {
+    ...email,
+    labels: deserializeStringArray(email.labelsJson),
+    attachments: attachmentRecords ?? deserializeStringArray(email.attachmentsJson),
+    remoteImages: deserializeStringArray(email.remoteImagesJson),
+    cidImages: deserializeStringArray(email.cidImagesJson).map((image) => {
+      if (image && typeof image === 'object' && 'dataUrl' in image) {
+        const { dataUrl: _dataUrl, ...rest } = image as Record<string, unknown>
+        return rest
+      }
+      return image
+    }),
+  }
+}
+
+function deserializeStringArray(value: string | null | undefined) {
+  if (!value) return []
+  try {
+    const parsed = JSON.parse(value)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function normalizeEmailListQuery(query: Record<string, unknown>) {
+  const view = typeof query.view === 'string' && ALLOWED_EMAIL_VIEWS.has(query.view) ? query.view : 'new'
+  const accountId = normalizeOptionalQueryString(query.accountId, 80)
+  const folder = normalizeOptionalQueryString(query.folder, 255)
+  const search = normalizeOptionalQueryString(query.q, 120)
+  const take = normalizeLimit(query.limit)
+  return {
+    view: view as 'new' | 'all' | 'history' | 'starred',
+    accountId,
+    folder,
+    search,
+    take,
+  }
+}
+
+function normalizeOptionalQueryString(value: unknown, maxLength: number) {
+  if (typeof value === 'undefined' || value === null || value === '') return undefined
+  if (Array.isArray(value)) {
+    throw createHttpError(400, '参数只能提供一次', 'FIELD_INVALID')
+  }
+  if (typeof value !== 'string') {
+    throw createHttpError(400, '参数必须是字符串', 'FIELD_INVALID')
+  }
+  const text = value.trim()
+  if (!text) return undefined
+  if (text.length > maxLength || /[\u0000-\u001f]/.test(text)) {
+    throw createHttpError(400, '参数格式不正确', 'FIELD_INVALID')
+  }
+  return text
+}
+
+function normalizeLimit(value: unknown) {
+  if (typeof value === 'undefined' || value === null || value === '') return 100
+  if (Array.isArray(value) || typeof value !== 'string' || !/^\d+$/.test(value)) {
+    throw createHttpError(400, '列表数量必须是正整数', 'LIMIT_INVALID')
+  }
+  const limit = Number(value)
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+    throw createHttpError(400, '列表数量必须在 1 到 200 之间', 'LIMIT_INVALID')
+  }
+  return limit
 }
 
 function hashSessionToken(token: string) {

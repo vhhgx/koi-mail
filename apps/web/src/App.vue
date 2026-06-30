@@ -14,11 +14,52 @@ type AuthResponse = {
   setupRequired: boolean
 }
 
+type Account = {
+  id: string
+  email: string
+  displayName: string | null
+  unreadCount: number
+  totalCount: number
+  status: string
+}
+
+type EmailListItem = {
+  id: string
+  accountId: string
+  subject: string
+  fromName: string | null
+  fromAddress: string
+  date: string
+  isRead: boolean
+  isFlagged: boolean
+  hasAttachment: boolean
+  snippet: string | null
+  account: {
+    id: string
+    email: string
+    displayName: string | null
+  }
+}
+
+type EmailDetail = EmailListItem & {
+  to: string
+  cc: string | null
+  bodyText: string | null
+  bodyHtml: string | null
+}
+
 const auth = ref<AuthResponse | null>(null)
 const isBooting = ref(true)
 const isSubmitting = ref(false)
+const isMailboxLoading = ref(false)
 const errorMessage = ref('')
 const route = ref(window.location.pathname)
+const mailboxView = ref<'new' | 'all' | 'starred' | 'history'>('new')
+const selectedAccountId = ref<string | null>(null)
+const selectedEmailId = ref<string | null>(null)
+const accounts = ref<Account[]>([])
+const emails = ref<EmailListItem[]>([])
+const selectedEmail = ref<EmailDetail | null>(null)
 
 const loginForm = ref({
   email: '',
@@ -57,6 +98,9 @@ async function refreshAuth() {
     } else if (route.value === '/login' || route.value === '/setup') {
       replaceRoute('/')
     }
+    if (auth.value.user) {
+      await loadMailbox()
+    }
   } catch (error) {
     errorMessage.value = getErrorMessage(error)
   } finally {
@@ -72,6 +116,7 @@ async function login() {
     })
     auth.value = { user: response.user, setupRequired: false }
     replaceRoute('/')
+    await loadMailbox()
   })
 }
 
@@ -83,6 +128,7 @@ async function setup() {
     })
     auth.value = { user: response.user, setupRequired: false }
     replaceRoute('/')
+    await loadMailbox()
   })
 }
 
@@ -90,8 +136,61 @@ async function logout() {
   await submit(async () => {
     await api('/api/auth/logout', { method: 'POST' })
     auth.value = { user: null, setupRequired: false }
+    accounts.value = []
+    emails.value = []
+    selectedEmail.value = null
+    selectedAccountId.value = null
+    selectedEmailId.value = null
     replaceRoute('/login')
   })
+}
+
+async function loadMailbox() {
+  isMailboxLoading.value = true
+  errorMessage.value = ''
+  try {
+    const accountsResponse = await api<{ accounts: Account[] }>('/api/accounts')
+    accounts.value = accountsResponse.accounts
+    if (!selectedAccountId.value && accounts.value.length) {
+      selectedAccountId.value = accounts.value[0].id
+    }
+    await loadEmails()
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isMailboxLoading.value = false
+  }
+}
+
+async function loadEmails() {
+  const params = new URLSearchParams({ view: mailboxView.value })
+  if (mailboxView.value === 'history' && selectedAccountId.value) {
+    params.set('accountId', selectedAccountId.value)
+  }
+  const response = await api<{ emails: EmailListItem[] }>(`/api/emails?${params.toString()}`)
+  emails.value = response.emails
+  selectedEmailId.value = emails.value[0]?.id ?? null
+  selectedEmail.value = null
+  if (selectedEmailId.value) {
+    await selectEmail(selectedEmailId.value)
+  }
+}
+
+async function changeView(view: 'new' | 'all' | 'starred') {
+  mailboxView.value = view
+  await submit(loadEmails)
+}
+
+async function openAccount(accountId: string) {
+  selectedAccountId.value = accountId
+  mailboxView.value = 'history'
+  await submit(loadEmails)
+}
+
+async function selectEmail(id: string) {
+  selectedEmailId.value = id
+  const response = await api<{ email: EmailDetail }>(`/api/emails/${encodeURIComponent(id)}`)
+  selectedEmail.value = response.email
 }
 
 async function submit(action: () => Promise<void>) {
@@ -133,6 +232,15 @@ function replaceRoute(path: string) {
 
 function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : '操作失败'
+}
+
+function formatDate(value: string) {
+  return new Date(value).toLocaleString('zh-CN', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 }
 </script>
 
@@ -192,39 +300,97 @@ function getErrorMessage(error: unknown) {
       </form>
     </section>
 
-    <section v-else class="mx-auto flex min-h-dvh max-w-5xl flex-col justify-center p-6">
-      <div class="mb-8 flex items-start justify-between gap-4">
-        <div>
-          <p class="text-sm font-medium text-indigo-600 dark:text-indigo-300">Lumina Mail</p>
-          <h1 class="mt-2 text-3xl font-semibold tracking-normal">Vue3 + Koa3 迁移入口</h1>
-          <p class="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground">
-            登录和初始化已经迁移到 Koa。下一批会迁移邮箱列表、邮件详情和同步接口。
-          </p>
+    <section v-else class="flex h-dvh min-h-0 gap-4 overflow-hidden p-4">
+      <aside class="flex w-72 shrink-0 flex-col rounded-lg border border-border bg-white p-3 shadow-sm dark:bg-zinc-950">
+        <div class="mb-4 flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <div class="truncate text-base font-semibold">Lumina Mail</div>
+            <div class="mt-1 truncate text-xs text-muted-foreground">{{ auth?.user?.email }}</div>
+          </div>
+          <button class="h-8 rounded-md border border-border px-2 text-xs hover:bg-slate-100 dark:hover:bg-white/10" :disabled="isSubmitting" @click="logout">
+            退出
+          </button>
         </div>
-        <button class="h-9 rounded-md border border-border bg-white px-3 text-sm hover:bg-slate-100 dark:bg-zinc-950 dark:hover:bg-white/10" :disabled="isSubmitting" @click="logout">
-          退出登录
-        </button>
-      </div>
 
-      <div class="grid gap-3 md:grid-cols-2">
-        <div class="rounded-lg border border-border bg-white p-4 shadow-sm dark:bg-zinc-950">
-          <div class="text-sm font-medium">当前用户</div>
-          <div class="mt-3 text-sm text-muted-foreground">
-            {{ auth?.user?.email }} / {{ auth?.user?.role }}
+        <div class="space-y-1">
+          <button class="flex h-9 w-full items-center justify-between rounded-md px-2 text-sm hover:bg-slate-100 dark:hover:bg-white/10" :class="mailboxView === 'new' ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300' : ''" @click="changeView('new')">
+            <span>新邮件</span>
+            <span class="text-xs text-muted-foreground">{{ accounts.reduce((sum, account) => sum + account.unreadCount, 0) }}</span>
+          </button>
+          <button class="flex h-9 w-full items-center justify-between rounded-md px-2 text-sm hover:bg-slate-100 dark:hover:bg-white/10" :class="mailboxView === 'all' ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300' : ''" @click="changeView('all')">
+            <span>全部邮件</span>
+            <span class="text-xs text-muted-foreground">{{ accounts.reduce((sum, account) => sum + account.totalCount, 0) }}</span>
+          </button>
+          <button class="flex h-9 w-full items-center justify-between rounded-md px-2 text-sm hover:bg-slate-100 dark:hover:bg-white/10" :class="mailboxView === 'starred' ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300' : ''" @click="changeView('starred')">
+            <span>星标邮件</span>
+          </button>
+        </div>
+
+        <div class="mt-5 border-t border-border pt-3">
+          <div class="mb-2 px-2 text-xs font-medium text-muted-foreground">邮箱</div>
+          <div class="space-y-1">
+            <button v-for="account in accounts" :key="account.id" class="flex h-10 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-white/10" :class="mailboxView === 'history' && selectedAccountId === account.id ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300' : ''" @click="openAccount(account.id)">
+              <span class="min-w-0 truncate">{{ account.displayName || account.email }}</span>
+              <span class="shrink-0 text-xs text-muted-foreground">{{ account.unreadCount }}</span>
+            </button>
           </div>
         </div>
+      </aside>
 
-        <div class="rounded-lg border border-border bg-white p-4 shadow-sm dark:bg-zinc-950">
-          <div class="text-sm font-medium">迁移状态</div>
-          <div class="mt-3 text-sm text-muted-foreground">
-            Vue3 前端、Koa3 API、Docker 镜像入口已就绪。
+      <main class="grid min-w-0 flex-1 grid-cols-[minmax(320px,420px)_minmax(0,1fr)] gap-4 overflow-hidden">
+        <section class="min-h-0 overflow-hidden rounded-lg border border-border bg-white shadow-sm dark:bg-zinc-950">
+          <div class="flex h-12 items-center justify-between border-b border-border px-3">
+            <div class="text-sm font-semibold">
+              {{ mailboxView === 'new' ? '新邮件' : mailboxView === 'all' ? '全部邮件' : mailboxView === 'starred' ? '星标邮件' : accounts.find(account => account.id === selectedAccountId)?.email || '邮箱' }}
+            </div>
+            <button class="h-8 rounded-md border border-border px-2 text-xs hover:bg-slate-100 dark:hover:bg-white/10" :disabled="isMailboxLoading" @click="loadMailbox">
+              {{ isMailboxLoading ? '刷新中' : '刷新' }}
+            </button>
           </div>
-        </div>
-      </div>
 
-      <div v-if="errorMessage" class="mt-4 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">
-        {{ errorMessage }}
-      </div>
+          <div v-if="errorMessage" class="m-3 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">
+            {{ errorMessage }}
+          </div>
+
+          <div class="h-[calc(100%-3rem)] overflow-y-auto p-2">
+            <div v-if="isMailboxLoading" class="p-4 text-sm text-muted-foreground">加载中...</div>
+            <button v-for="email in emails" :key="email.id" class="mb-1 w-full rounded-lg border p-3 text-left hover:bg-slate-100 dark:hover:bg-white/5" :class="selectedEmailId === email.id ? 'border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/10' : 'border-transparent'" @click="selectEmail(email.id)">
+              <div class="flex items-center justify-between gap-3">
+                <div class="min-w-0 truncate text-sm" :class="email.isRead ? 'text-muted-foreground' : 'font-semibold'">
+                  {{ email.fromName || email.fromAddress }}
+                </div>
+                <div class="shrink-0 text-xs text-muted-foreground">{{ formatDate(email.date) }}</div>
+              </div>
+              <div class="mt-1 truncate text-sm" :class="email.isRead ? 'text-muted-foreground' : 'font-medium'">
+                {{ email.subject || '(无主题)' }}
+              </div>
+              <div v-if="mailboxView !== 'history'" class="mt-2 truncate text-xs text-muted-foreground">
+                {{ email.account.email }}
+              </div>
+            </button>
+            <div v-if="!isMailboxLoading && !emails.length" class="p-4 text-sm text-muted-foreground">暂无邮件</div>
+          </div>
+        </section>
+
+        <section class="min-h-0 overflow-hidden rounded-lg border border-border bg-white shadow-sm dark:bg-zinc-950">
+          <div v-if="selectedEmail" class="flex h-full min-h-0 flex-col">
+            <div class="border-b border-border p-4">
+              <h2 class="text-lg font-semibold">{{ selectedEmail.subject || '(无主题)' }}</h2>
+              <div class="mt-2 text-sm text-muted-foreground">
+                {{ selectedEmail.fromName || selectedEmail.fromAddress }} / {{ selectedEmail.account.email }} / {{ formatDate(selectedEmail.date) }}
+              </div>
+            </div>
+            <div class="min-h-0 flex-1 overflow-y-auto p-5">
+              <article class="whitespace-pre-wrap text-sm leading-6">
+                {{ selectedEmail.bodyText || selectedEmail.snippet || '暂无内容。' }}
+              </article>
+            </div>
+          </div>
+          <div v-else class="flex h-full items-center justify-center text-sm text-muted-foreground">
+            选择一封邮件
+          </div>
+        </section>
+      </main>
     </section>
   </main>
 </template>
