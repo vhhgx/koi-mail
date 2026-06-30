@@ -276,6 +276,298 @@ router.delete('/api/accounts/:id', async (ctx) => {
   ctx.body = { ok: true }
 })
 
+router.get('/api/admin/users', async (ctx) => {
+  await requireAdmin(ctx)
+  const users = await prisma.user.findMany({
+    orderBy: { createdAt: 'asc' },
+    include: managedUserInclude(),
+  })
+  ctx.body = { users: users.map(serializeManagedUser) }
+})
+
+router.post('/api/admin/users', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const payload = normalizeManagedUserCreatePayload(ctx.request.body)
+  const user = await prisma.user.create({
+    data: {
+      email: payload.email,
+      displayName: payload.displayName,
+      passwordHash: await hashPassword(payload.password),
+      role: payload.role,
+      status: payload.status,
+      mailboxPermissions: {
+        create: payload.role === 'admin' ? [] : payload.permissions,
+      },
+    },
+    include: managedUserInclude(),
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.user.create',
+    targetType: 'user',
+    targetId: user.id,
+    metadata: {
+      role: user.role,
+      status: user.status,
+      permissionsCount: user.mailboxPermissions.length,
+    },
+  })
+
+  ctx.body = { user: serializeManagedUser(user) }
+})
+
+router.patch('/api/admin/users/:id', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '用户 ID 不能为空', 'USER_ID_REQUIRED')
+
+  const payload = normalizeManagedUserPatchPayload(ctx.request.body)
+  if (admin.id === id && payload.status === 'disabled') {
+    throw createHttpError(400, '不能禁用当前登录账号', 'SELF_DISABLE_FORBIDDEN')
+  }
+
+  const existing = await prisma.user.findUnique({ where: { id }, select: { id: true } })
+  if (!existing) throw createHttpError(404, '用户不存在', 'USER_NOT_FOUND')
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id },
+      data: {
+        ...(payload.email ? { email: payload.email } : {}),
+        ...(typeof payload.displayName !== 'undefined' ? { displayName: payload.displayName } : {}),
+        ...(payload.password ? { passwordHash: await hashPassword(payload.password) } : {}),
+        ...(payload.role ? { role: payload.role } : {}),
+        ...(payload.status ? { status: payload.status } : {}),
+      },
+    })
+
+    if (payload.password || payload.status === 'disabled') {
+      await tx.session.deleteMany({ where: { userId: id } })
+    }
+
+    if (payload.permissions) {
+      await tx.userMailboxPermission.deleteMany({ where: { userId: id } })
+      const role = payload.role ?? (await tx.user.findUniqueOrThrow({ where: { id }, select: { role: true } })).role
+      if (role !== 'admin' && payload.permissions.length) {
+        await tx.userMailboxPermission.createMany({
+          data: payload.permissions.map((permission) => ({ userId: id, ...permission })),
+        })
+      }
+    }
+  })
+
+  const user = await prisma.user.findUniqueOrThrow({
+    where: { id },
+    include: managedUserInclude(),
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.user.update',
+    targetType: 'user',
+    targetId: id,
+    metadata: {
+      role: user.role,
+      status: user.status,
+      passwordChanged: Boolean(payload.password),
+      permissionsUpdated: Boolean(payload.permissions),
+      permissionsCount: user.mailboxPermissions.length,
+    },
+  })
+
+  ctx.body = { user: serializeManagedUser(user) }
+})
+
+router.delete('/api/admin/users/:id', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '用户 ID 不能为空', 'USER_ID_REQUIRED')
+  if (admin.id === id) throw createHttpError(400, '不能删除当前登录账号', 'SELF_DELETE_FORBIDDEN')
+
+  const existing = await prisma.user.findUnique({ where: { id }, select: { id: true } })
+  if (!existing) throw createHttpError(404, '用户不存在', 'USER_NOT_FOUND')
+
+  await prisma.user.delete({ where: { id } })
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.user.delete',
+    targetType: 'user',
+    targetId: id,
+  })
+  ctx.body = { ok: true }
+})
+
+router.get('/api/admin/groups', async (ctx) => {
+  await requireAdmin(ctx)
+  const groups = await prisma.userGroup.findMany({
+    orderBy: { createdAt: 'asc' },
+    include: managedGroupInclude(),
+  })
+  ctx.body = { groups: groups.map(serializeUserGroup) }
+})
+
+router.post('/api/admin/groups', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const payload = normalizeUserGroupCreatePayload(ctx.request.body)
+  const group = await prisma.userGroup.create({
+    data: {
+      name: payload.name,
+      description: payload.description,
+      roleTemplate: payload.roleTemplate,
+      status: payload.status,
+      members: {
+        create: payload.memberUserIds.map((userId) => ({ userId })),
+      },
+      permissions: {
+        create: payload.permissions,
+      },
+    },
+    include: managedGroupInclude(),
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.userGroup.create',
+    targetType: 'userGroup',
+    targetId: group.id,
+    metadata: {
+      status: group.status,
+      roleTemplate: group.roleTemplate,
+      memberCount: group.members.length,
+      permissionsCount: group.permissions.length,
+    },
+  })
+
+  ctx.body = { group: serializeUserGroup(group) }
+})
+
+router.patch('/api/admin/groups/:id', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '用户组 ID 不能为空', 'GROUP_ID_REQUIRED')
+
+  const payload = normalizeUserGroupPatchPayload(ctx.request.body)
+  const existing = await prisma.userGroup.findUnique({ where: { id }, select: { id: true } })
+  if (!existing) throw createHttpError(404, '用户组不存在', 'GROUP_NOT_FOUND')
+
+  await prisma.$transaction(async (tx) => {
+    await tx.userGroup.update({
+      where: { id },
+      data: {
+        ...(payload.name ? { name: payload.name } : {}),
+        ...(typeof payload.description !== 'undefined' ? { description: payload.description } : {}),
+        ...(typeof payload.roleTemplate !== 'undefined' ? { roleTemplate: payload.roleTemplate } : {}),
+        ...(payload.status ? { status: payload.status } : {}),
+      },
+    })
+
+    if (payload.memberUserIds) {
+      await tx.userGroupMember.deleteMany({ where: { groupId: id } })
+      if (payload.memberUserIds.length) {
+        await tx.userGroupMember.createMany({
+          data: payload.memberUserIds.map((userId) => ({ groupId: id, userId })),
+        })
+      }
+    }
+
+    if (payload.permissions) {
+      await tx.userGroupMailboxPermission.deleteMany({ where: { groupId: id } })
+      if (payload.permissions.length) {
+        await tx.userGroupMailboxPermission.createMany({
+          data: payload.permissions.map((permission) => ({ groupId: id, ...permission })),
+        })
+      }
+    }
+  })
+
+  const group = await prisma.userGroup.findUniqueOrThrow({
+    where: { id },
+    include: managedGroupInclude(),
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.userGroup.update',
+    targetType: 'userGroup',
+    targetId: id,
+    metadata: {
+      status: group.status,
+      roleTemplate: group.roleTemplate,
+      membersUpdated: Boolean(payload.memberUserIds),
+      permissionsUpdated: Boolean(payload.permissions),
+      memberCount: group.members.length,
+      permissionsCount: group.permissions.length,
+    },
+  })
+
+  ctx.body = { group: serializeUserGroup(group) }
+})
+
+router.delete('/api/admin/groups/:id', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '用户组 ID 不能为空', 'GROUP_ID_REQUIRED')
+
+  const existing = await prisma.userGroup.findUnique({ where: { id }, select: { id: true } })
+  if (!existing) throw createHttpError(404, '用户组不存在', 'GROUP_NOT_FOUND')
+
+  const group = await prisma.userGroup.delete({ where: { id } })
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.userGroup.delete',
+    targetType: 'userGroup',
+    targetId: id,
+    metadata: { name: group.name, roleTemplate: group.roleTemplate },
+  })
+  ctx.body = { ok: true }
+})
+
+router.get('/api/admin/authorizations', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const [users, accounts, groups] = await Promise.all([
+    prisma.user.findMany({
+      orderBy: { createdAt: 'asc' },
+      include: managedUserInclude(),
+    }),
+    prisma.account.findMany({
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, email: true, provider: true, displayName: true, status: true },
+    }),
+    prisma.userGroup.findMany({
+      orderBy: { createdAt: 'asc' },
+      include: managedGroupInclude(),
+    }),
+  ])
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: 'admin.authorizationOverview.read',
+    targetType: 'authorization',
+    metadata: {
+      users: users.length,
+      accounts: accounts.length,
+      groups: groups.length,
+    },
+  })
+
+  ctx.body = buildAuthorizationOverview(users, accounts, groups)
+})
+
 router.post('/api/sync', async (ctx) => {
   await requireAdmin(ctx)
   ctx.body = {
@@ -1821,6 +2113,277 @@ function serializeTemplate(template: {
   }
 }
 
+function managedUserInclude() {
+  return {
+    mailboxPermissions: {
+      orderBy: { createdAt: 'asc' as const },
+      include: {
+        account: {
+          select: { id: true, email: true, provider: true, displayName: true },
+        },
+      },
+    },
+    groupMemberships: {
+      orderBy: { createdAt: 'asc' as const },
+      include: {
+        group: {
+          include: {
+            permissions: {
+              include: {
+                account: {
+                  select: { id: true, email: true, provider: true, displayName: true },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  }
+}
+
+function managedGroupInclude() {
+  return {
+    members: {
+      orderBy: { createdAt: 'asc' as const },
+      include: {
+        user: {
+          select: { id: true, email: true, displayName: true, role: true, status: true },
+        },
+      },
+    },
+    permissions: {
+      orderBy: { createdAt: 'asc' as const },
+      include: {
+        account: {
+          select: { id: true, email: true, provider: true, displayName: true },
+        },
+      },
+    },
+  }
+}
+
+function serializeManagedUser(user: any) {
+  return {
+    id: user.id,
+    email: user.email,
+    displayName: user.displayName,
+    role: user.role,
+    status: user.status,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+    permissions: (user.mailboxPermissions ?? []).map((permission: any) => ({
+      id: permission.id,
+      accountId: permission.accountId,
+      canRead: permission.canRead,
+      canWrite: permission.canWrite,
+      canSend: permission.canSend,
+      account: permission.account
+        ? {
+            id: permission.account.id,
+            email: permission.account.email,
+            provider: permission.account.provider,
+            displayName: permission.account.displayName,
+          }
+        : null,
+    })),
+    groups: (user.groupMemberships ?? []).map((membership: any) => ({
+      id: membership.group.id,
+      name: membership.group.name,
+      roleTemplate: membership.group.roleTemplate,
+      status: membership.group.status,
+      permissions: (membership.group.permissions ?? []).map((permission: any) => ({
+        accountId: permission.accountId,
+        canRead: permission.canRead,
+        canWrite: permission.canWrite,
+        canSend: permission.canSend,
+        source: 'group',
+        account: permission.account
+          ? {
+              id: permission.account.id,
+              email: permission.account.email,
+              provider: permission.account.provider,
+              displayName: permission.account.displayName,
+            }
+          : null,
+      })),
+    })),
+  }
+}
+
+function serializeUserGroup(group: any) {
+  return {
+    id: group.id,
+    name: group.name,
+    description: group.description,
+    roleTemplate: group.roleTemplate,
+    status: group.status,
+    createdAt: group.createdAt,
+    updatedAt: group.updatedAt,
+    members: (group.members ?? []).map((member: any) => ({
+      id: member.id,
+      userId: member.userId,
+      user: member.user
+        ? {
+            id: member.user.id,
+            email: member.user.email,
+            displayName: member.user.displayName,
+            role: member.user.role,
+            status: member.user.status,
+          }
+        : null,
+    })),
+    permissions: (group.permissions ?? []).map((permission: any) => ({
+      id: permission.id,
+      accountId: permission.accountId,
+      canRead: permission.canRead,
+      canWrite: permission.canWrite,
+      canSend: permission.canSend,
+      source: 'group',
+      account: permission.account
+        ? {
+            id: permission.account.id,
+            email: permission.account.email,
+            provider: permission.account.provider,
+            displayName: permission.account.displayName,
+          }
+        : null,
+    })),
+  }
+}
+
+function buildAuthorizationOverview(users: any[], accounts: any[], groups: any[]) {
+  const usersByAccount = new Map<string, any[]>()
+  const usersView = users.map((user) => {
+    const accountAccess = accounts.map((account) => {
+      const access = summarizeUserAccountAccess(user, account.id)
+      if (access.effective.canRead || access.effective.canWrite || access.effective.canSend || user.role === 'admin') {
+        const existing = usersByAccount.get(account.id) ?? []
+        existing.push({
+          ...access,
+          user: summarizeManagedUser(user),
+        })
+        usersByAccount.set(account.id, existing)
+      }
+      return { account, ...access }
+    })
+
+    return {
+      user: summarizeManagedUser(user),
+      accountAccess,
+    }
+  })
+
+  const accountsView = accounts.map((account) => ({
+    account,
+    users: usersByAccount.get(account.id) ?? [],
+    groups: groups
+      .map((group) => {
+        const permission = (group.permissions ?? []).find((item: any) => item.accountId === account.id)
+        if (!permission) return null
+        return {
+          group: {
+            id: group.id,
+            name: group.name,
+            status: group.status,
+            roleTemplate: group.roleTemplate,
+          },
+          permission: permissionFlags(permission),
+          members: (group.members ?? []).map((member: any) => ({
+            id: member.user.id,
+            email: member.user.email,
+            displayName: member.user.displayName,
+            role: member.user.role,
+            status: member.user.status,
+          })),
+        }
+      })
+      .filter(Boolean),
+  }))
+
+  return { users: usersView, accounts: accountsView }
+}
+
+function summarizeManagedUser(user: any) {
+  return {
+    id: user.id,
+    email: user.email,
+    displayName: user.displayName,
+    role: user.role,
+    status: user.status,
+  }
+}
+
+function summarizeUserAccountAccess(user: any, accountId: string) {
+  const sources: Array<{
+    source: string
+    label: string
+    canRead: boolean
+    canWrite: boolean
+    canSend: boolean
+    groupId?: string
+    groupName?: string
+    groupStatus?: string
+  }> = []
+
+  if (user.role === 'admin') {
+    sources.push({
+      source: 'admin',
+      label: '管理员默认权限',
+      canRead: true,
+      canWrite: true,
+      canSend: true,
+    })
+  }
+
+  const direct = (user.mailboxPermissions ?? []).find((permission: any) => permission.accountId === accountId)
+  if (direct) {
+    sources.push({
+      source: 'direct',
+      label: '直接授权',
+      ...permissionFlags(direct),
+    })
+  }
+
+  for (const membership of user.groupMemberships ?? []) {
+    const permission = (membership.group.permissions ?? []).find((item: any) => item.accountId === accountId)
+    if (!permission) continue
+    sources.push({
+      source: 'group',
+      label: membership.group.status === 'active'
+        ? `用户组：${membership.group.name}`
+        : `用户组已禁用：${membership.group.name}`,
+      groupId: membership.group.id,
+      groupName: membership.group.name,
+      groupStatus: membership.group.status,
+      ...permissionFlags(membership.group.status === 'active'
+        ? permission
+        : { canRead: false, canWrite: false, canSend: false }),
+    })
+  }
+
+  return {
+    effective: mergePermissionSources(sources),
+    sources,
+  }
+}
+
+function permissionFlags(value: { canRead: boolean, canWrite: boolean, canSend: boolean }) {
+  return {
+    canRead: value.canRead,
+    canWrite: value.canWrite,
+    canSend: value.canSend,
+  }
+}
+
+function mergePermissionSources(sources: Array<{ canRead: boolean, canWrite: boolean, canSend: boolean }>) {
+  return sources.reduce((merged, source) => ({
+    canRead: merged.canRead || source.canRead,
+    canWrite: merged.canWrite || source.canWrite,
+    canSend: merged.canSend || source.canSend,
+  }), { canRead: false, canWrite: false, canSend: false })
+}
+
 function serializeRule(rule: {
   id: string
   userId: string
@@ -2685,6 +3248,184 @@ function normalizeTemplatePatchPayload(input: unknown) {
   if (typeof body.bodyText !== 'undefined') result.bodyText = normalizeRequiredPlainText(body.bodyText, '模板正文', 10000)
 
   return result
+}
+
+function normalizeManagedUserCreatePayload(input: unknown) {
+  const body = asRecord(input)
+  const email = normalizeEmail(body.email)
+  const displayName = normalizeOptionalString(body.displayName, '显示名称')
+  return {
+    email,
+    displayName,
+    password: normalizePassword(body.password, { email, displayName }),
+    role: normalizeManagedUserRole(body.role),
+    status: normalizeManagedUserStatus(body.status),
+    permissions: normalizeMailboxPermissions(body.permissions, {
+      canRead: true,
+      canWrite: true,
+      canSend: false,
+    }),
+  }
+}
+
+function normalizeManagedUserPatchPayload(input: unknown) {
+  const body = asRecord(input)
+  const result: {
+    email?: string
+    displayName?: string | null
+    password?: string
+    role?: string
+    status?: string
+    permissions?: Array<{ accountId: string, canRead: boolean, canWrite: boolean, canSend: boolean }>
+  } = {}
+
+  if (typeof body.email !== 'undefined') result.email = normalizeEmail(body.email)
+  if (typeof body.displayName !== 'undefined') result.displayName = normalizeOptionalString(body.displayName, '显示名称')
+  if (typeof body.password !== 'undefined' && body.password !== '') {
+    result.password = normalizePassword(body.password, {
+      email: result.email ?? (typeof body.email === 'string' ? body.email : undefined),
+      displayName: result.displayName ?? (typeof body.displayName === 'string' ? body.displayName : undefined),
+    })
+  }
+  if (typeof body.role !== 'undefined') result.role = normalizeManagedUserRole(body.role)
+  if (typeof body.status !== 'undefined') result.status = normalizeManagedUserStatus(body.status)
+  if (typeof body.permissions !== 'undefined') {
+    result.permissions = normalizeMailboxPermissions(body.permissions, {
+      canRead: true,
+      canWrite: true,
+      canSend: false,
+    })
+  }
+
+  return result
+}
+
+function normalizeUserGroupCreatePayload(input: unknown) {
+  const body = asRecord(input)
+  return {
+    name: normalizeGroupName(body.name),
+    description: normalizeOptionalPlainText(body.description, '用户组描述', 500),
+    roleTemplate: normalizeRoleTemplate(body.roleTemplate),
+    status: normalizeGroupStatus(body.status),
+    memberUserIds: normalizeIdList(body.memberUserIds, '成员用户 ID'),
+    permissions: normalizeMailboxPermissions(body.permissions, {
+      canRead: true,
+      canWrite: false,
+      canSend: false,
+    }),
+  }
+}
+
+function normalizeUserGroupPatchPayload(input: unknown) {
+  const body = asRecord(input)
+  const result: {
+    name?: string
+    description?: string | null
+    roleTemplate?: string | null
+    status?: string
+    memberUserIds?: string[]
+    permissions?: Array<{ accountId: string, canRead: boolean, canWrite: boolean, canSend: boolean }>
+  } = {}
+
+  if (typeof body.name !== 'undefined') result.name = normalizeGroupName(body.name)
+  if (typeof body.description !== 'undefined') result.description = normalizeOptionalPlainText(body.description, '用户组描述', 500)
+  if (typeof body.roleTemplate !== 'undefined') result.roleTemplate = normalizeRoleTemplate(body.roleTemplate)
+  if (typeof body.status !== 'undefined') result.status = normalizeGroupStatus(body.status)
+  if (typeof body.memberUserIds !== 'undefined') result.memberUserIds = normalizeIdList(body.memberUserIds, '成员用户 ID')
+  if (typeof body.permissions !== 'undefined') {
+    result.permissions = normalizeMailboxPermissions(body.permissions, {
+      canRead: true,
+      canWrite: false,
+      canSend: false,
+    })
+  }
+
+  return result
+}
+
+function normalizeManagedUserRole(value: unknown) {
+  const role = typeof value === 'undefined' || value === '' ? 'user' : normalizeRequiredPlainText(value, '角色', 40)
+  if (role !== 'admin' && role !== 'user') {
+    throw createHttpError(400, '用户角色必须是 admin 或 user', 'USER_ROLE_INVALID')
+  }
+  return role
+}
+
+function normalizeManagedUserStatus(value: unknown) {
+  const status = typeof value === 'undefined' || value === '' ? 'active' : normalizeRequiredPlainText(value, '状态', 40)
+  if (status !== 'active' && status !== 'disabled') {
+    throw createHttpError(400, '用户状态必须是 active 或 disabled', 'USER_STATUS_INVALID')
+  }
+  return status
+}
+
+function normalizeGroupName(value: unknown) {
+  return normalizeRequiredPlainText(value, '用户组名称', 80)
+}
+
+function normalizeRoleTemplate(value: unknown) {
+  const text = normalizeOptionalPlainText(value, '角色模板', 80)
+  if (!text) return null
+  if (!['customer-service', 'finance', 'readonly-audit', 'external-collaborator', 'custom'].includes(text)) {
+    throw createHttpError(400, '角色模板不正确', 'GROUP_ROLE_TEMPLATE_INVALID')
+  }
+  return text
+}
+
+function normalizeGroupStatus(value: unknown) {
+  const status = typeof value === 'undefined' || value === '' ? 'active' : normalizeRequiredPlainText(value, '状态', 40)
+  if (status !== 'active' && status !== 'disabled') {
+    throw createHttpError(400, '用户组状态必须是 active 或 disabled', 'GROUP_STATUS_INVALID')
+  }
+  return status
+}
+
+function normalizeMailboxPermissions(
+  value: unknown,
+  defaults: { canRead: boolean, canWrite: boolean, canSend: boolean },
+) {
+  if (typeof value === 'undefined' || value === null) return []
+  if (!Array.isArray(value)) {
+    throw createHttpError(400, '邮箱权限必须是数组', 'MAILBOX_PERMISSIONS_INVALID')
+  }
+
+  const permissions = value.map((item) => {
+    const permission = asRecord(item)
+    return {
+      accountId: normalizeId(permission.accountId, '邮箱账号'),
+      canRead: normalizePermissionBoolean(permission.canRead, defaults.canRead),
+      canWrite: normalizePermissionBoolean(permission.canWrite, defaults.canWrite),
+      canSend: normalizePermissionBoolean(permission.canSend, defaults.canSend),
+    }
+  })
+  return Array.from(new Map(permissions.map((permission) => [permission.accountId, permission])).values())
+}
+
+function normalizeIdList(value: unknown, field: string) {
+  if (typeof value === 'undefined' || value === null) return []
+  if (!Array.isArray(value)) {
+    throw createHttpError(400, `${field}列表必须是数组`, 'ID_LIST_INVALID')
+  }
+  return [...new Set(value.map((item) => normalizeId(item, field)))]
+}
+
+function normalizeId(value: unknown, field: string) {
+  if (typeof value !== 'string') {
+    throw createHttpError(400, `${field}必须是文本`, 'ID_INVALID')
+  }
+  const id = value.trim()
+  if (!id || id.length > 80 || /[\u0000-\u001f]/.test(id)) {
+    throw createHttpError(400, `${field}格式不正确`, 'ID_INVALID')
+  }
+  return id
+}
+
+function normalizePermissionBoolean(value: unknown, defaultValue: boolean) {
+  if (typeof value === 'undefined' || value === null) return defaultValue
+  if (typeof value !== 'boolean') {
+    throw createHttpError(400, '权限标记必须是布尔值', 'PERMISSION_FLAG_INVALID')
+  }
+  return value
 }
 
 function normalizeRulePayload(input: unknown) {

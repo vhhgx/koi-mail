@@ -208,6 +208,66 @@ type NotificationLog = {
   createdAt: string
 }
 
+type ManagedUser = {
+  id: string
+  email: string
+  displayName: string | null
+  role: string
+  status: string
+  permissions: Array<{
+    id: string
+    accountId: string
+    canRead: boolean
+    canWrite: boolean
+    canSend: boolean
+    account: {
+      id: string
+      email: string
+      displayName: string | null
+    } | null
+  }>
+  groups: Array<{
+    id: string
+    name: string
+    status: string
+  }>
+  createdAt: string
+  updatedAt: string
+}
+
+type UserGroup = {
+  id: string
+  name: string
+  description: string | null
+  roleTemplate: string | null
+  status: string
+  members: Array<{
+    id: string
+    userId: string
+    user: {
+      id: string
+      email: string
+      displayName: string | null
+      role: string
+      status: string
+    } | null
+  }>
+  permissions: Array<{
+    id: string
+    accountId: string
+    canRead: boolean
+    canWrite: boolean
+    canSend: boolean
+    account: {
+      id: string
+      email: string
+      displayName: string | null
+    } | null
+  }>
+  createdAt: string
+  updatedAt: string
+}
+
 type EmailDetail = EmailListItem & {
   to: string
   cc: string | null
@@ -217,6 +277,7 @@ type EmailDetail = EmailListItem & {
 }
 
 type AutomationTab = 'rules' | 'notifications'
+type AdminTab = 'users' | 'groups'
 
 const auth = ref<AuthResponse | null>(null)
 const isBooting = ref(true)
@@ -227,18 +288,22 @@ const isSending = ref(false)
 const isSavingDraft = ref(false)
 const isSavingAccount = ref(false)
 const isSavingAutomation = ref(false)
+const isSavingAdmin = ref(false)
 const showCompose = ref(false)
 const showAccountSettings = ref(false)
 const showAutomationSettings = ref(false)
+const showAdminSettings = ref(false)
 const errorMessage = ref('')
 const composeNotice = ref('')
 const accountNotice = ref('')
 const automationNotice = ref('')
+const adminNotice = ref('')
 const route = ref(window.location.pathname)
 const mailboxView = ref<'new' | 'all' | 'starred' | 'history' | 'sent' | 'drafts'>('new')
 const selectedAccountId = ref<string | null>(null)
 const selectedEmailId = ref<string | null>(null)
 const automationTab = ref<AutomationTab>('rules')
+const adminTab = ref<AdminTab>('users')
 const accounts = ref<Account[]>([])
 const emails = ref<EmailListItem[]>([])
 const sentMessages = ref<SentMessage[]>([])
@@ -250,6 +315,8 @@ const rules = ref<MailRule[]>([])
 const ruleExecutions = ref<MailRuleExecution[]>([])
 const notificationRules = ref<NotificationRule[]>([])
 const notificationLogs = ref<NotificationLog[]>([])
+const managedUsers = ref<ManagedUser[]>([])
+const userGroups = ref<UserGroup[]>([])
 const selectedEmail = ref<EmailDetail | null>(null)
 
 const loginForm = ref({
@@ -276,6 +343,8 @@ const composeForm = ref({
 const accountForm = ref<AccountForm>(createEmptyAccountForm())
 const ruleForm = ref(createEmptyRuleForm())
 const notificationForm = ref(createEmptyNotificationForm())
+const managedUserForm = ref(createEmptyManagedUserForm())
+const userGroupForm = ref(createEmptyUserGroupForm())
 
 const providerPresets = {
   gmail: {
@@ -528,6 +597,32 @@ function createEmptyNotificationForm() {
   }
 }
 
+function createEmptyManagedUserForm() {
+  return {
+    email: '',
+    displayName: '',
+    password: '',
+    role: 'user',
+    status: 'active',
+    permissionAccountIds: [] as string[],
+    canWrite: true,
+    canSend: false,
+  }
+}
+
+function createEmptyUserGroupForm() {
+  return {
+    name: '',
+    description: '',
+    roleTemplate: 'custom',
+    status: 'active',
+    memberUserIds: [] as string[],
+    permissionAccountIds: [] as string[],
+    canWrite: false,
+    canSend: false,
+  }
+}
+
 function openNewAccountForm() {
   accountNotice.value = ''
   accountForm.value = createEmptyAccountForm()
@@ -766,6 +861,132 @@ async function deleteNotificationRule(rule: NotificationRule) {
     errorMessage.value = getErrorMessage(error)
   } finally {
     isSavingAutomation.value = false
+  }
+}
+
+async function openAdminSettings(tab: AdminTab = adminTab.value) {
+  adminTab.value = tab
+  adminNotice.value = ''
+  showAdminSettings.value = true
+  await loadAdminSettings()
+}
+
+async function loadAdminSettings() {
+  isSavingAdmin.value = true
+  errorMessage.value = ''
+  try {
+    const [usersResponse, groupsResponse] = await Promise.all([
+      api<{ users: ManagedUser[] }>('/api/admin/users'),
+      api<{ groups: UserGroup[] }>('/api/admin/groups'),
+    ])
+    managedUsers.value = usersResponse.users
+    userGroups.value = groupsResponse.groups
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAdmin.value = false
+  }
+}
+
+async function createManagedUser() {
+  isSavingAdmin.value = true
+  adminNotice.value = ''
+  errorMessage.value = ''
+  try {
+    const response = await api<{ user: ManagedUser }>('/api/admin/users', {
+      method: 'POST',
+      body: {
+        email: managedUserForm.value.email,
+        displayName: managedUserForm.value.displayName || undefined,
+        password: managedUserForm.value.password,
+        role: managedUserForm.value.role,
+        status: managedUserForm.value.status,
+        permissions: managedUserForm.value.role === 'admin'
+          ? []
+          : buildMailboxPermissions(
+              managedUserForm.value.permissionAccountIds,
+              managedUserForm.value.canWrite,
+              managedUserForm.value.canSend,
+            ),
+      },
+    })
+    managedUsers.value = [...managedUsers.value, response.user]
+    managedUserForm.value = createEmptyManagedUserForm()
+    adminNotice.value = '用户已创建'
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAdmin.value = false
+  }
+}
+
+async function deleteManagedUser(user: ManagedUser) {
+  if (!window.confirm(`删除用户 ${user.email}？`)) return
+  isSavingAdmin.value = true
+  adminNotice.value = ''
+  errorMessage.value = ''
+  try {
+    await api(`/api/admin/users/${encodeURIComponent(user.id)}`, { method: 'DELETE' })
+    managedUsers.value = managedUsers.value.filter((item) => item.id !== user.id)
+    userGroups.value = userGroups.value.map((group) => ({
+      ...group,
+      members: group.members.filter((member) => member.userId !== user.id),
+    }))
+    adminNotice.value = '用户已删除'
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAdmin.value = false
+  }
+}
+
+async function createUserGroup() {
+  isSavingAdmin.value = true
+  adminNotice.value = ''
+  errorMessage.value = ''
+  try {
+    const response = await api<{ group: UserGroup }>('/api/admin/groups', {
+      method: 'POST',
+      body: {
+        name: userGroupForm.value.name,
+        description: userGroupForm.value.description || undefined,
+        roleTemplate: userGroupForm.value.roleTemplate || 'custom',
+        status: userGroupForm.value.status,
+        memberUserIds: userGroupForm.value.memberUserIds,
+        permissions: buildMailboxPermissions(
+          userGroupForm.value.permissionAccountIds,
+          userGroupForm.value.canWrite,
+          userGroupForm.value.canSend,
+        ),
+      },
+    })
+    userGroups.value = [...userGroups.value, response.group]
+    userGroupForm.value = createEmptyUserGroupForm()
+    adminNotice.value = '用户组已创建'
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAdmin.value = false
+  }
+}
+
+async function deleteUserGroup(group: UserGroup) {
+  if (!window.confirm(`删除用户组 ${group.name}？`)) return
+  isSavingAdmin.value = true
+  adminNotice.value = ''
+  errorMessage.value = ''
+  try {
+    await api(`/api/admin/groups/${encodeURIComponent(group.id)}`, { method: 'DELETE' })
+    userGroups.value = userGroups.value.filter((item) => item.id !== group.id)
+    managedUsers.value = managedUsers.value.map((user) => ({
+      ...user,
+      groups: user.groups.filter((item) => item.id !== group.id),
+    }))
+    adminNotice.value = '用户组已删除'
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAdmin.value = false
   }
 }
 
@@ -1062,6 +1283,27 @@ function splitCommaList(value: string) {
   return [...new Set(value.split(/[,，]/).map((item) => item.trim()).filter(Boolean))]
 }
 
+function buildMailboxPermissions(accountIds: string[], canWrite: boolean, canSend: boolean) {
+  return accountIds.map((accountId) => ({
+    accountId,
+    canRead: true,
+    canWrite,
+    canSend,
+  }))
+}
+
+function formatPermissionSummary(permissions: Array<{ accountId: string, canRead: boolean, canWrite: boolean, canSend: boolean }>) {
+  if (!permissions.length) return '无直接邮箱授权'
+  return permissions.map((permission) => {
+    const flags = [
+      permission.canRead ? '读' : '',
+      permission.canWrite ? '写' : '',
+      permission.canSend ? '发' : '',
+    ].filter(Boolean).join('')
+    return `${accountLabel(permission.accountId)} (${flags || '无'})`
+  }).join(' / ')
+}
+
 function formatRuleConditions(rule: MailRule) {
   const parts = [
     rule.fromContains ? `发件人包含 ${rule.fromContains}` : '',
@@ -1236,6 +1478,10 @@ function attachmentScanClass(status: string) {
 
         <button v-if="canManageAccounts" class="mb-3 h-9 w-full rounded-md border border-border px-3 text-sm hover:bg-slate-100 dark:hover:bg-white/10" @click="openNewAccountForm">
           添加邮箱账号
+        </button>
+
+        <button v-if="canManageAccounts" class="mb-3 h-9 w-full rounded-md border border-border px-3 text-sm hover:bg-slate-100 dark:hover:bg-white/10" @click="openAdminSettings()">
+          用户管理
         </button>
 
         <button class="mb-3 h-9 w-full rounded-md border border-border px-3 text-sm hover:bg-slate-100 dark:hover:bg-white/10" @click="openAutomationSettings()">
@@ -1489,6 +1735,166 @@ function attachmentScanClass(status: string) {
             </div>
           </div>
         </form>
+      </div>
+
+      <div v-if="showAdminSettings" class="fixed inset-0 z-50 flex items-center justify-center bg-black/20 p-4">
+        <div class="flex h-[min(780px,calc(100dvh-2rem))] w-[min(1120px,calc(100vw-2rem))] flex-col overflow-hidden rounded-lg border border-border bg-white shadow-xl dark:bg-zinc-950">
+          <div class="flex h-12 items-center justify-between border-b border-border px-4">
+            <div class="flex items-center gap-3">
+              <div class="text-sm font-semibold">用户管理</div>
+              <div class="flex rounded-md border border-border p-0.5">
+                <button class="h-7 rounded px-3 text-xs" :class="adminTab === 'users' ? 'bg-indigo-600 text-white' : 'text-muted-foreground hover:bg-slate-100 dark:hover:bg-white/10'" type="button" @click="adminTab = 'users'">
+                  用户
+                </button>
+                <button class="h-7 rounded px-3 text-xs" :class="adminTab === 'groups' ? 'bg-indigo-600 text-white' : 'text-muted-foreground hover:bg-slate-100 dark:hover:bg-white/10'" type="button" @click="adminTab = 'groups'">
+                  用户组
+                </button>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <button class="h-8 rounded-md border border-border px-2 text-xs hover:bg-slate-100 disabled:opacity-60 dark:hover:bg-white/10" type="button" :disabled="isSavingAdmin" @click="loadAdminSettings">
+                {{ isSavingAdmin ? '刷新中' : '刷新' }}
+              </button>
+              <button class="h-8 rounded-md px-2 text-sm text-muted-foreground hover:bg-slate-100 dark:hover:bg-white/10" type="button" @click="showAdminSettings = false">
+                关闭
+              </button>
+            </div>
+          </div>
+
+          <div class="min-h-0 flex-1 overflow-y-auto p-4">
+            <div v-if="adminNotice" class="mb-3 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-300">
+              {{ adminNotice }}
+            </div>
+
+            <div v-if="adminTab === 'users'" class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+              <section class="space-y-3">
+                <div class="text-sm font-semibold">用户</div>
+                <div class="space-y-2">
+                  <div v-for="user in managedUsers" :key="user.id" class="rounded-lg border border-border p-3">
+                    <div class="flex items-start justify-between gap-3">
+                      <div class="min-w-0">
+                        <div class="flex min-w-0 items-center gap-2">
+                          <div class="truncate text-sm font-medium">{{ user.displayName || user.email }}</div>
+                          <span class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-muted-foreground dark:bg-white/10">{{ user.role }}</span>
+                          <span class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-muted-foreground dark:bg-white/10">{{ user.status === 'active' ? '启用' : '停用' }}</span>
+                        </div>
+                        <div class="mt-1 truncate text-xs text-muted-foreground">{{ user.email }}</div>
+                        <div class="mt-1 truncate text-xs text-muted-foreground">{{ user.role === 'admin' ? '管理员拥有全部邮箱权限' : formatPermissionSummary(user.permissions) }}</div>
+                        <div v-if="user.groups.length" class="mt-1 truncate text-xs text-muted-foreground">用户组：{{ user.groups.map(group => group.name).join('、') }}</div>
+                      </div>
+                      <button class="h-7 shrink-0 rounded-md border border-red-500/30 px-2 text-xs text-red-600 hover:bg-red-50 disabled:opacity-60 dark:hover:bg-red-500/10" type="button" :disabled="isSavingAdmin || user.id === auth?.user?.id" @click="deleteManagedUser(user)">
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                  <div v-if="!managedUsers.length" class="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">暂无用户</div>
+                </div>
+              </section>
+
+              <form class="space-y-3 rounded-lg border border-border p-3" @submit.prevent="createManagedUser">
+                <div class="text-sm font-semibold">新增用户</div>
+                <input v-model="managedUserForm.email" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" type="email" required placeholder="邮箱">
+                <input v-model="managedUserForm.displayName" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="显示名称">
+                <input v-model="managedUserForm.password" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" type="password" required placeholder="初始密码">
+                <div class="grid grid-cols-2 gap-2">
+                  <select v-model="managedUserForm.role" class="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+                    <option value="user">普通用户</option>
+                    <option value="admin">管理员</option>
+                  </select>
+                  <select v-model="managedUserForm.status" class="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+                    <option value="active">启用</option>
+                    <option value="disabled">停用</option>
+                  </select>
+                </div>
+                <select v-model="managedUserForm.permissionAccountIds" class="h-32 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring" multiple :disabled="managedUserForm.role === 'admin'">
+                  <option v-for="account in accounts" :key="account.id" :value="account.id">
+                    {{ account.displayName || account.email }}
+                  </option>
+                </select>
+                <div class="grid grid-cols-2 gap-2 text-sm">
+                  <label class="flex h-9 items-center gap-2 rounded-md border border-border px-2">
+                    <input v-model="managedUserForm.canWrite" type="checkbox" :disabled="managedUserForm.role === 'admin'">
+                    可写
+                  </label>
+                  <label class="flex h-9 items-center gap-2 rounded-md border border-border px-2">
+                    <input v-model="managedUserForm.canSend" type="checkbox" :disabled="managedUserForm.role === 'admin'">
+                    可发信
+                  </label>
+                </div>
+                <button class="h-10 w-full rounded-md bg-indigo-600 px-3 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60" :disabled="isSavingAdmin">
+                  {{ isSavingAdmin ? '保存中' : '创建用户' }}
+                </button>
+              </form>
+            </div>
+
+            <div v-else class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+              <section class="space-y-3">
+                <div class="text-sm font-semibold">用户组</div>
+                <div class="space-y-2">
+                  <div v-for="group in userGroups" :key="group.id" class="rounded-lg border border-border p-3">
+                    <div class="flex items-start justify-between gap-3">
+                      <div class="min-w-0">
+                        <div class="flex min-w-0 items-center gap-2">
+                          <div class="truncate text-sm font-medium">{{ group.name }}</div>
+                          <span class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-muted-foreground dark:bg-white/10">{{ group.status === 'active' ? '启用' : '停用' }}</span>
+                        </div>
+                        <div class="mt-1 truncate text-xs text-muted-foreground">{{ group.description || '无描述' }}</div>
+                        <div class="mt-1 truncate text-xs text-muted-foreground">成员：{{ group.members.length ? group.members.map(member => member.user?.email || member.userId).join('、') : '无' }}</div>
+                        <div class="mt-1 truncate text-xs text-muted-foreground">{{ formatPermissionSummary(group.permissions) }}</div>
+                      </div>
+                      <button class="h-7 shrink-0 rounded-md border border-red-500/30 px-2 text-xs text-red-600 hover:bg-red-50 disabled:opacity-60 dark:hover:bg-red-500/10" type="button" :disabled="isSavingAdmin" @click="deleteUserGroup(group)">
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                  <div v-if="!userGroups.length" class="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">暂无用户组</div>
+                </div>
+              </section>
+
+              <form class="space-y-3 rounded-lg border border-border p-3" @submit.prevent="createUserGroup">
+                <div class="text-sm font-semibold">新增用户组</div>
+                <input v-model="userGroupForm.name" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" required placeholder="用户组名称">
+                <input v-model="userGroupForm.description" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="描述">
+                <div class="grid grid-cols-2 gap-2">
+                  <select v-model="userGroupForm.roleTemplate" class="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+                    <option value="custom">自定义</option>
+                    <option value="customer-service">客服</option>
+                    <option value="finance">财务</option>
+                    <option value="readonly-audit">只读审计</option>
+                    <option value="external-collaborator">外部协作</option>
+                  </select>
+                  <select v-model="userGroupForm.status" class="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+                    <option value="active">启用</option>
+                    <option value="disabled">停用</option>
+                  </select>
+                </div>
+                <select v-model="userGroupForm.memberUserIds" class="h-28 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring" multiple>
+                  <option v-for="user in managedUsers" :key="user.id" :value="user.id">
+                    {{ user.displayName || user.email }}
+                  </option>
+                </select>
+                <select v-model="userGroupForm.permissionAccountIds" class="h-28 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring" multiple>
+                  <option v-for="account in accounts" :key="account.id" :value="account.id">
+                    {{ account.displayName || account.email }}
+                  </option>
+                </select>
+                <div class="grid grid-cols-2 gap-2 text-sm">
+                  <label class="flex h-9 items-center gap-2 rounded-md border border-border px-2">
+                    <input v-model="userGroupForm.canWrite" type="checkbox">
+                    可写
+                  </label>
+                  <label class="flex h-9 items-center gap-2 rounded-md border border-border px-2">
+                    <input v-model="userGroupForm.canSend" type="checkbox">
+                    可发信
+                  </label>
+                </div>
+                <button class="h-10 w-full rounded-md bg-indigo-600 px-3 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60" :disabled="isSavingAdmin">
+                  {{ isSavingAdmin ? '保存中' : '创建用户组' }}
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div v-if="showAutomationSettings" class="fixed inset-0 z-50 flex items-center justify-center bg-black/20 p-4">
