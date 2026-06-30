@@ -2,15 +2,40 @@
   "name": "email",
   "type": "module",
   "private": true,
+  "bin": {
+    "lumina-agent": "./scripts/lumina-agent.ts"
+  },
   "scripts": {
+    "agent": "tsx scripts/lumina-agent.ts",
     "build": "nuxt build",
-    "dev": "nuxt dev",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:push": "prisma db push",
+    "db:studio": "prisma studio",
+    "db:seed": "tsx prisma/seed.ts",
+    "dev": "nuxt dev --host 0.0.0.0",
     "generate": "nuxt generate",
+    "forward:gateway": "tsx scripts/lumina-forward-gateway.ts",
+    "inbound:smtp": "tsx scripts/lumina-inbound-smtp.ts",
+    "mcp:stdio": "tsx scripts/mcp-stdio.ts",
     "preview": "nuxt preview",
-    "postinstall": "nuxt prepare"
+    "postinstall": "nuxt prepare && prisma generate",
+    "verify:real-mail": "node scripts/verify-real-mail.mjs",
+    "verify:mail-rendering": "node scripts/verify-mail-rendering.mjs"
   },
   "dependencies": {
+    "@prisma/client": "^6.11.1",
+    "@radix-icons/vue": "^1.0.0",
+    "@tiptap/extension-link": "^3.27.1",
+    "@tiptap/extension-underline": "^3.27.1",
+    "@tiptap/starter-kit": "^3.27.1",
+    "@tiptap/vue-3": "^3.27.1",
     "@vueuse/core": "^14.2.1",
+    "class-variance-authority": "^0.7.1",
+    "googleapis": "^173.0.0",
+    "imapflow": "^1.4.3",
+    "mailparser": "^3.9.12",
+    "nodemailer": "^9.0.1",
     "nuxt": "^4.4.2",
     "reka-ui": "^2.9.2",
     "tailwindcss-animate": "^1.0.7",
@@ -19,15 +44,19 @@
   },
   "devDependencies": {
     "@nuxtjs/tailwindcss": "^6.14.0",
+    "@types/mailparser": "^3.4.6",
+    "@types/nodemailer": "^8.0.1",
     "@vueuse/motion": "^3.0.3",
     "@vueuse/nuxt": "^14.2.1",
     "autoprefixer": "^10.4.27",
     "clsx": "^2.1.1",
     "lucide-vue-next": "^1.0.0",
     "postcss": "^8.5.8",
+    "prisma": "^6.11.1",
     "radix-vue": "^1.9.17",
     "shadcn-nuxt": "^2.4.3",
     "tailwind-merge": "^3.5.0",
-    "tailwindcss": "3.4.17"
+    "tailwindcss": "3.4.17",
+    "tsx": "^4.16.5"
   }
 }

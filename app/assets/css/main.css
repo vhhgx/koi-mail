@@ -74,18 +74,37 @@
   }
   body {
     @apply bg-background text-foreground;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 }
 
-/* Glassmorphism utilities */
 .glass {
-  @apply bg-white/10 backdrop-blur-md border border-white/20;
+  @apply border border-slate-200 bg-white shadow-sm;
 }
 
 .dark .glass {
-  @apply bg-black/10 backdrop-blur-md border border-white/10;
+  @apply border-white/10 bg-zinc-950 shadow-none;
 }
 
 .bento-card {
-  @apply rounded-xl lg:rounded-2xl border border-border bg-card shadow-sm transition-all duration-300 hover:shadow-md;
+  @apply rounded-2xl border-border bg-card;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  @apply rounded-full bg-border;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  @apply bg-muted-foreground/50;
 }

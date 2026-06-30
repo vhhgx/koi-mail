@@ -1,0 +1,1530 @@
+import type { Account, Prisma } from '@prisma/client'
+import type { SentMessageInfo } from 'nodemailer'
+import { ImapFlow } from 'imapflow'
+import { simpleParser } from 'mailparser'
+import nodemailer from 'nodemailer'
+import { prisma } from './prisma'
+import { decryptSecret, encryptSecret } from './crypto'
+import { getOAuthRedirectUri, providerDefaults } from './providers'
+import { normalizeMailboxFolder } from './email-update-validation'
+import { finishSyncRun, tryStartSyncRun } from './sync-registry'
+import { extractCidImages, extractRemoteImages } from './email-images'
+import {
+  attachmentRecordsToOutgoing,
+  prepareIncomingAttachments,
+  replaceEmailAttachments,
+  replaceSentAttachments,
+  type OutgoingAttachment,
+} from './attachments'
+import { enqueueRetryJob } from './retry-queue'
+import { getCachedSystemSettings } from './system-settings'
+import { applyRulesForEmail } from './mail-rules'
+import { triggerNotificationsForEmail } from './notifications'
+import { createApiError } from './route-errors'
+
+type AccountInput = {
+  email: string
+  displayName?: string
+  provider?: string
+  authType?: string
+  host?: string
+  port?: number
+  tls?: boolean
+  username?: string
+  password?: string
+  smtpHost?: string
+  smtpPort?: number
+  smtpTls?: boolean
+  smtpUsername?: string
+}
+
+type RemoteMailboxFolder = {
+  path: string
+  name?: string
+  delimiter?: string
+  flags?: Iterable<string>
+  specialUse?: string
+}
+
+export function isDemoAccount(account: Pick<Account, 'status' | 'password'>) {
+  return account.status === 'demo' || account.password === 'encrypted-demo-token'
+}
+
+export function serializeAccount(account: Account) {
+  return {
+    id: account.id,
+    email: account.email,
+    provider: account.provider,
+    displayName: account.displayName,
+    authType: account.authType,
+    status: account.status,
+    lastError: account.lastError,
+    host: account.host,
+    port: account.port,
+    tls: account.tls,
+    username: account.username,
+    smtpHost: account.smtpHost,
+    smtpPort: account.smtpPort,
+    smtpTls: account.smtpTls,
+    smtpUsername: account.smtpUsername,
+    syncEnabled: account.syncEnabled,
+    idleEnabled: account.idleEnabled,
+    lastSyncAt: account.lastSyncAt,
+    isAgentDedicated: account.isAgentDedicated,
+    defaultAgentAppId: account.defaultAgentAppId,
+    createdAt: account.createdAt,
+    updatedAt: account.updatedAt,
+  }
+}
+
+export function serializeAgentAccount(account: Pick<Account, 'id' | 'email' | 'provider' | 'displayName' | 'status'>) {
+  return {
+    id: account.id,
+    email: account.email,
+    provider: account.provider,
+    displayName: account.displayName,
+    status: account.status,
+  }
+}
+
+export async function createPasswordAccount(input: AccountInput) {
+  const provider = input.provider || 'custom'
+  const defaults = provider === 'gmail' || provider === 'outlook'
+    ? providerDefaults[provider]
+    : null
+  const existing = await prisma.account.findUnique({
+    where: { email: input.email },
+    select: { id: true },
+  })
+  const accountData = {
+    displayName: input.displayName,
+    provider,
+    authType: input.authType || 'password',
+    status: 'connected',
+    lastError: null,
+    host: input.host || defaults?.imapHost,
+    port: input.port || defaults?.imapPort,
+    tls: input.tls ?? defaults?.tls ?? true,
+    username: input.username || input.email,
+    password: encryptSecret(input.password),
+    smtpHost: input.smtpHost || defaults?.smtpHost,
+    smtpPort: input.smtpPort || defaults?.smtpPort,
+    smtpTls: input.smtpTls ?? defaults?.smtpTls ?? true,
+    smtpUsername: input.smtpUsername || input.username || input.email,
+    ...(input.authType !== 'oauth'
+      ? {
+          oauthProvider: null,
+          oauthAccessToken: null,
+          oauthRefreshToken: null,
+          oauthExpiresAt: null,
+          oauthScopes: null,
+          oauthRedirectUri: null,
+        }
+      : {}),
+  }
+
+  const account = await prisma.account.upsert({
+    where: { email: input.email },
+    create: {
+      ...accountData,
+      email: input.email,
+    },
+    update: accountData,
+  })
+
+  return {
+    ...serializeAccount(account),
+    created: !existing,
+  }
+}
+
+async function getUsableAccount(account: Account) {
+  if (account.authType !== 'oauth') {
+    return account
+  }
+
+  assertOAuthProvider(account)
+  assertOAuthClientConfigured(account)
+
+  const refreshWindowMs = 5 * 60 * 1000
+  if (account.oauthAccessToken && account.oauthExpiresAt && account.oauthExpiresAt.getTime() > Date.now() + refreshWindowMs) {
+    return account
+  }
+
+  if (!account.oauthRefreshToken) {
+    const message = 'OAuth reconnect required: refresh token is missing'
+    await recordOAuthAccountError(account.id, message)
+    throw createOAuthReconnectError(message)
+  }
+
+  return await refreshOAuthAccessToken(account)
+}
+
+function assertOAuthProvider(account: Account) {
+  if (account.oauthProvider !== 'gmail' && account.oauthProvider !== 'outlook') {
+    throw createApiError(400, 'ACCOUNT_OAUTH_PROVIDER_UNSUPPORTED', 'OAuth 服务商不支持', {
+      provider: account.oauthProvider,
+    })
+  }
+}
+
+function assertOAuthClientConfigured(account: Account) {
+  const provider = account.oauthProvider
+  const configured = provider === 'gmail'
+    ? Boolean(process.env.GMAIL_CLIENT_ID?.trim() && process.env.GMAIL_CLIENT_SECRET?.trim())
+    : Boolean(process.env.OUTLOOK_CLIENT_ID?.trim() && process.env.OUTLOOK_CLIENT_SECRET?.trim())
+
+  if (!configured) {
+    throw createApiError(500, 'ACCOUNT_OAUTH_CLIENT_NOT_CONFIGURED', `${provider === 'gmail' ? 'Gmail' : 'Outlook'} OAuth 客户端未配置`, {
+      provider,
+    })
+  }
+}
+
+async function recordOAuthAccountError(accountId: string, message: string) {
+  await prisma.account.update({
+    where: { id: accountId },
+    data: {
+      status: 'error',
+      lastError: message,
+    },
+  }).catch(() => undefined)
+
+  await prisma.syncLog.create({
+    data: {
+      accountId,
+      mode: 'oauth',
+      status: 'error',
+      message,
+      startedAt: new Date(),
+      endedAt: new Date(),
+    },
+  }).catch(() => undefined)
+}
+
+async function refreshOAuthAccessToken(account: Account) {
+  const refreshToken = decryptSecret(account.oauthRefreshToken)
+  if (!refreshToken || (account.oauthProvider !== 'gmail' && account.oauthProvider !== 'outlook')) {
+    return account
+  }
+
+  let token: Awaited<ReturnType<typeof refreshGmailAccessToken>>
+  try {
+    token = account.oauthProvider === 'gmail'
+      ? await refreshGmailAccessToken(refreshToken)
+      : await refreshOutlookAccessToken(refreshToken, account.oauthRedirectUri || getOAuthRedirectUri('outlook'))
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'OAuth token refresh failed'
+    await recordOAuthAccountError(account.id, message)
+
+    throw isOAuthReconnectMessage(message) ? createOAuthReconnectError(message) : error
+  }
+
+  return await prisma.account.update({
+    where: { id: account.id },
+    data: {
+      oauthAccessToken: encryptSecret(token.accessToken),
+      oauthExpiresAt: token.expiresAt,
+      status: 'connected',
+      lastError: null,
+    },
+  })
+}
+
+async function refreshGmailAccessToken(refreshToken: string) {
+  const response = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: process.env.GMAIL_CLIENT_ID || '',
+      client_secret: process.env.GMAIL_CLIENT_SECRET || '',
+      refresh_token: refreshToken,
+      grant_type: 'refresh_token',
+    }),
+  })
+  const token = await response.json()
+  if (!response.ok) {
+    throw new Error(formatOAuthRefreshError('Gmail', token))
+  }
+
+  return {
+    accessToken: token.access_token,
+    expiresAt: token.expires_in ? new Date(Date.now() + Number(token.expires_in) * 1000) : null,
+  }
+}
+
+async function refreshOutlookAccessToken(refreshToken: string, redirectUri: string) {
+  const response = await fetch('https://login.microsoftonline.com/common/oauth2/v2.0/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: process.env.OUTLOOK_CLIENT_ID || '',
+      client_secret: process.env.OUTLOOK_CLIENT_SECRET || '',
+      refresh_token: refreshToken,
+      redirect_uri: redirectUri,
+      grant_type: 'refresh_token',
+    }),
+  })
+  const token = await response.json()
+  if (!response.ok) {
+    throw new Error(formatOAuthRefreshError('Outlook', token))
+  }
+
+  return {
+    accessToken: token.access_token,
+    expiresAt: token.expires_in ? new Date(Date.now() + Number(token.expires_in) * 1000) : null,
+  }
+}
+
+function formatOAuthRefreshError(provider: string, token: { error?: string, error_description?: string }) {
+  const message = token.error_description || `${provider} token refresh failed`
+  if (token.error === 'invalid_grant' || /revoked|expired|invalid grant|refresh token/i.test(message)) {
+    return `OAuth reconnect required: ${message}`
+  }
+
+  return message
+}
+
+async function createImapClient(accountInput: Account) {
+  const account = await getUsableAccount(accountInput)
+  const password = decryptSecret(account.password)
+  const accessToken = decryptSecret(account.oauthAccessToken)
+
+  if (!account.host || !account.port || !account.username) {
+    throw new Error('IMAP settings are incomplete')
+  }
+
+  return new ImapFlow({
+    host: account.host,
+    port: account.port,
+    secure: account.tls,
+    auth: accessToken
+      ? {
+          user: account.username,
+          accessToken,
+        }
+      : {
+          user: account.username,
+          pass: password || '',
+        },
+    logger: false,
+  })
+}
+
+async function createSmtpTransporter(accountInput: Account) {
+  const account = await getUsableAccount(accountInput)
+  const password = decryptSecret(account.password)
+  const accessToken = decryptSecret(account.oauthAccessToken)
+
+  if (!account.smtpHost || !account.smtpPort) {
+    throw createApiError(400, 'ACCOUNT_SMTP_NOT_CONFIGURED', '邮箱账号 SMTP 配置不完整，无法发送邮件', {
+      accountId: account.id,
+      missing: [
+        ...(!account.smtpHost ? ['smtpHost'] : []),
+        ...(!account.smtpPort ? ['smtpPort'] : []),
+      ],
+    })
+  }
+
+  return {
+    account,
+    transporter: nodemailer.createTransport({
+      host: account.smtpHost,
+      port: account.smtpPort,
+      secure: account.smtpTls ?? account.smtpPort === 465,
+      auth: accessToken
+        ? {
+            type: 'OAuth2',
+            user: account.smtpUsername || account.username || account.email,
+            accessToken,
+          }
+        : {
+            user: account.smtpUsername || account.username || account.email,
+            pass: password || '',
+          },
+    }),
+  }
+}
+
+export async function testAccountConnection(accountId: string) {
+  const account = await prisma.account.findUniqueOrThrow({ where: { id: accountId } })
+  const startedAt = new Date()
+  const skipped = await skipRemoteAccountOperation(account, 'test', startedAt)
+  if (skipped) {
+    return skipped
+  }
+
+  try {
+    const client = await createImapClient(account)
+    await client.connect()
+    await client.mailboxOpen('INBOX')
+    await client.logout()
+
+    await prisma.account.update({
+      where: { id: accountId },
+      data: { status: 'connected', lastError: null },
+    })
+
+    await prisma.syncLog.create({
+      data: {
+        accountId,
+        mode: 'test',
+        status: 'success',
+        message: 'Connection test passed',
+        startedAt,
+        endedAt: new Date(),
+      },
+    })
+
+    return { ok: true }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Connection test failed'
+    await prisma.account.update({
+      where: { id: accountId },
+      data: { status: 'error', lastError: message },
+    })
+    await prisma.syncLog.create({
+      data: {
+        accountId,
+        mode: 'test',
+        status: 'error',
+        message,
+        startedAt,
+        endedAt: new Date(),
+      },
+    })
+
+    return { ok: false, error: message }
+  }
+}
+
+export async function testSmtpConnection(accountId: string) {
+  const account = await prisma.account.findUniqueOrThrow({ where: { id: accountId } })
+  const startedAt = new Date()
+  const skipped = await skipRemoteAccountOperation(account, 'smtp-test', startedAt)
+  if (skipped) {
+    return skipped
+  }
+
+  try {
+    const { transporter } = await createSmtpTransporter(account)
+    await transporter.verify()
+
+    await prisma.account.update({
+      where: { id: accountId },
+      data: { status: 'connected', lastError: null },
+    })
+
+    await prisma.syncLog.create({
+      data: {
+        accountId,
+        mode: 'smtp-test',
+        status: 'success',
+        message: 'SMTP connection test passed',
+        startedAt,
+        endedAt: new Date(),
+      },
+    })
+
+    return { ok: true }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'SMTP connection test failed'
+    await prisma.account.update({
+      where: { id: accountId },
+      data: { status: 'error', lastError: message },
+    })
+    await prisma.syncLog.create({
+      data: {
+        accountId,
+        mode: 'smtp-test',
+        status: 'error',
+        message,
+        startedAt,
+        endedAt: new Date(),
+      },
+    })
+
+    return { ok: false, error: message }
+  }
+}
+
+async function skipRemoteAccountOperation(account: Account, mode: string, startedAt: Date) {
+  const reason = account.status === 'disabled'
+    ? 'disabled-account'
+    : isDemoAccount(account)
+      ? 'demo-account'
+      : null
+
+  if (!reason) {
+    return null
+  }
+
+  const message = reason === 'disabled-account'
+    ? 'Skipped: account is disabled'
+    : 'Skipped: demo account does not connect to remote mail servers'
+  await prisma.syncLog.create({
+    data: {
+      accountId: account.id,
+      mode,
+      status: 'skipped',
+      message,
+      startedAt,
+      endedAt: new Date(),
+    },
+  })
+
+  return { ok: true, skipped: true, reason, message, folder: 'INBOX', newCount: 0 }
+}
+
+export async function syncAccount(accountId: string, mode = 'manual', options: { folder?: string, enqueueOnFailure?: boolean } = {}) {
+  const folderPath = normalizeSyncFolderPath(options.folder)
+  const syncRun = tryStartSyncRun(accountId, folderPath, mode)
+
+  if (!syncRun.started) {
+    await prisma.syncLog.create({
+      data: {
+        accountId,
+        mode,
+        status: 'skipped',
+        message: `Skipped ${folderPath}: sync already running (${syncRun.existing.mode} since ${syncRun.existing.startedAt.toISOString()})`,
+        newCount: 0,
+        startedAt: new Date(),
+        endedAt: new Date(),
+      },
+    }).catch(() => undefined)
+
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'sync-already-running',
+      folder: folderPath,
+      running: syncRun.existing,
+      newCount: 0,
+    }
+  }
+
+  try {
+    return await syncAccountUnlocked(accountId, mode, { folder: folderPath })
+  } finally {
+    finishSyncRun(syncRun.key)
+  }
+}
+
+async function syncAccountUnlocked(accountId: string, mode = 'manual', options: { folder?: string } = {}) {
+  const account = await prisma.account.findUniqueOrThrow({ where: { id: accountId } })
+  const startedAt = new Date()
+  let newCount = 0
+  const folderPath = options.folder || 'INBOX'
+  let highestSeenUid = 0
+  let uidValidity: string | null = null
+  let cursorLastUid = 0
+
+  if (account.status === 'disabled') {
+    await prisma.syncLog.create({
+      data: {
+        accountId,
+        mode,
+        status: 'skipped',
+        message: `Skipped ${folderPath}: account is disabled`,
+        newCount,
+        startedAt,
+        endedAt: new Date(),
+      },
+    })
+
+    return { ok: true, skipped: true, reason: 'disabled-account', folder: folderPath, newCount }
+  }
+
+  if (!account.syncEnabled) {
+    await prisma.syncLog.create({
+      data: {
+        accountId,
+        mode,
+        status: 'skipped',
+        message: `Skipped ${folderPath}: sync is disabled for this account`,
+        newCount,
+        startedAt,
+        endedAt: new Date(),
+      },
+    })
+
+    return { ok: true, skipped: true, reason: 'sync-disabled', folder: folderPath, newCount }
+  }
+
+  if (isDemoAccount(account)) {
+    await prisma.syncLog.create({
+      data: {
+        accountId,
+        mode,
+        status: 'skipped',
+        message: `Skipped ${folderPath}: demo account does not connect to remote mail servers`,
+        newCount,
+        startedAt,
+        endedAt: new Date(),
+      },
+    })
+
+    return { ok: true, skipped: true, reason: 'demo-account', folder: folderPath, newCount }
+  }
+
+  try {
+    const client = await createImapClient(account)
+    await client.connect()
+    const lock = await client.getMailboxLock(folderPath)
+
+    try {
+      const mailbox = await client.mailboxOpen(folderPath) as {
+        uidValidity?: string | number | bigint
+        uidNext?: number
+      }
+      uidValidity = typeof mailbox.uidValidity === 'undefined' ? null : String(mailbox.uidValidity)
+      const cursor = await prisma.syncCursor.findUnique({
+        where: {
+          accountId_folder: {
+            accountId,
+            folder: folderPath,
+          },
+        },
+      })
+      cursorLastUid = cursor && cursor.uidValidity === uidValidity ? cursor.lastUid : 0
+      highestSeenUid = cursorLastUid
+      const fallbackSince = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+      const since = cursorLastUid ? null : options.folder ? fallbackSince : account.lastSyncAt ?? fallbackSince
+      const fetchSource = cursorLastUid
+        ? client.fetch(`${cursorLastUid + 1}:*`, { uid: true, envelope: true, source: true, flags: true }, { uid: true })
+        : client.fetch({ since: since ?? fallbackSince }, { uid: true, envelope: true, source: true, flags: true })
+
+      for await (const message of fetchSource) {
+        if (!message.uid || !message.source) {
+          continue
+        }
+        highestSeenUid = Math.max(highestSeenUid, message.uid)
+
+        const parsed = await simpleParser(message.source)
+        const messageId = parsed.messageId || `${account.id}:${message.uid}`
+        const existing = await prisma.email.findFirst({
+          where: {
+            accountId,
+            folder: folderPath,
+            OR: [{ uid: message.uid }, { messageId }],
+          },
+        })
+
+        const labels = [folderPath]
+        const isRead = hasImapFlag(message.flags, '\\Seen')
+        const isFlagged = hasImapFlag(message.flags, '\\Flagged')
+        const isDeleted = hasImapFlag(message.flags, '\\Deleted')
+        const textBody = parsed.text || ''
+        const htmlBody = typeof parsed.html === 'string' ? parsed.html : ''
+        const remoteImages = extractRemoteImages(htmlBody)
+        const cidImages = extractCidImages(parsed.attachments)
+        const attachments = prepareIncomingAttachments(parsed.attachments)
+        const systemSettings = getCachedSystemSettings()
+        const data: Prisma.EmailUncheckedCreateInput = {
+          accountId,
+          uid: message.uid,
+          messageId,
+          inReplyTo: parsed.inReplyTo || null,
+          referencesJson: JSON.stringify(normalizeMessageReferences(parsed.references)),
+          folder: folderPath,
+          subject: parsed.subject || '(No subject)',
+          fromName: parsed.from?.value?.[0]?.name || null,
+          fromAddress: parsed.from?.value?.[0]?.address || '',
+          to: parsed.to?.text || account.email,
+          cc: parsed.cc?.text || '',
+          date: parsed.date || new Date(),
+          isRead,
+          isNew: !isRead && !isDeleted && !existing,
+          isFlagged,
+          isDeleted,
+          labelsJson: JSON.stringify(labels),
+          hasAttachment: Boolean(attachments.length),
+          attachmentsJson: JSON.stringify(attachments.map(({ content: _content, ...attachment }) => ({
+            ...attachment,
+            size: Number.isFinite(attachment.size) ? attachment.size : null,
+            downloadable: Boolean(_content),
+          }))),
+          remoteImagesJson: JSON.stringify(remoteImages),
+          cidImagesJson: JSON.stringify(cidImages),
+          snippet: buildSnippet(textBody, htmlBody),
+          bodyText: truncateValue(textBody, systemSettings.maxBodyTextChars),
+          bodyHtml: truncateValue(htmlBody, systemSettings.maxBodyHtmlChars),
+        }
+
+        if (existing) {
+          const updatedEmail = await prisma.email.update({
+            where: { id: existing.id },
+            data: {
+              isRead: data.isRead,
+              isFlagged: data.isFlagged,
+              isDeleted: data.isDeleted,
+              inReplyTo: data.inReplyTo,
+              referencesJson: data.referencesJson,
+              hasAttachment: data.hasAttachment,
+              attachmentsJson: data.attachmentsJson,
+              remoteImagesJson: data.remoteImagesJson,
+              cidImagesJson: data.cidImagesJson,
+              snippet: data.snippet,
+              bodyText: data.bodyText,
+              bodyHtml: data.bodyHtml,
+              updatedAt: new Date(),
+            },
+          })
+          const attachmentMetadata = await replaceEmailAttachments(updatedEmail.id, account.id, attachments)
+          await prisma.email.update({
+            where: { id: updatedEmail.id },
+            data: { attachmentsJson: JSON.stringify(attachmentMetadata) },
+          })
+        } else {
+          const createdEmail = await prisma.email.create({ data })
+          const attachmentMetadata = await replaceEmailAttachments(createdEmail.id, account.id, attachments)
+          await prisma.email.update({
+            where: { id: createdEmail.id },
+            data: { attachmentsJson: JSON.stringify(attachmentMetadata) },
+          })
+          await applyRulesForEmail(createdEmail.id)
+          await triggerNotificationsForEmail(createdEmail.id)
+          newCount += 1
+        }
+      }
+
+      if (!highestSeenUid && mailbox.uidNext && mailbox.uidNext > 1) {
+        highestSeenUid = mailbox.uidNext - 1
+      }
+    } finally {
+      lock.release()
+      await client.logout()
+    }
+
+    const finalLastUid = Math.max(highestSeenUid, cursorLastUid)
+
+    await prisma.syncCursor.upsert({
+      where: {
+        accountId_folder: {
+          accountId,
+          folder: folderPath,
+        },
+      },
+      create: {
+        accountId,
+        folder: folderPath,
+        uidValidity,
+        lastUid: finalLastUid,
+        lastSyncedAt: new Date(),
+      },
+      update: {
+        uidValidity,
+        lastUid: finalLastUid,
+        lastSyncedAt: new Date(),
+      },
+    })
+
+    await prisma.account.update({
+      where: { id: accountId },
+      data: { status: 'connected', lastError: null, lastSyncAt: new Date() },
+    })
+    await prisma.syncLog.create({
+      data: {
+        accountId,
+        mode,
+        status: 'success',
+        message: `Synced ${folderPath}${cursorLastUid ? ` from UID ${cursorLastUid + 1}` : ' with date backfill'}`,
+        newCount,
+        startedAt,
+        endedAt: new Date(),
+      },
+    })
+
+    return {
+      ok: true,
+      folder: folderPath,
+      newCount,
+      uidValidity,
+      previousLastUid: cursorLastUid,
+      lastUid: finalLastUid,
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Sync failed'
+    await prisma.account.update({
+      where: { id: accountId },
+      data: { status: 'error', lastError: message },
+    })
+    await prisma.syncLog.create({
+      data: {
+        accountId,
+        mode,
+        status: 'error',
+        message: options.folder ? `${folderPath}: ${message}` : message,
+        newCount,
+        startedAt,
+        endedAt: new Date(),
+      },
+    })
+
+    if (options.enqueueOnFailure !== false) {
+      await enqueueRetryJob({
+        type: 'mail.sync',
+        dedupeKey: `mail.sync:${accountId}:${folderPath}`,
+        accountId,
+        targetType: 'account',
+        targetId: accountId,
+        payload: { folder: folderPath },
+        summary: { folder: folderPath, mode },
+        lastError: message,
+      }).catch(() => undefined)
+    }
+
+    return { ok: false, error: message, folder: folderPath, newCount }
+  }
+}
+
+export async function syncAllAccounts(mode = 'manual') {
+  const accounts = await prisma.account.findMany({
+    where: {
+      syncEnabled: true,
+      status: { not: 'disabled' },
+      NOT: [
+        { status: 'demo' },
+        { password: 'encrypted-demo-token' },
+      ],
+    },
+  })
+
+  const results = []
+  for (const account of accounts) {
+    results.push({
+      accountId: account.id,
+      ...(await syncAccount(account.id, mode)),
+    })
+  }
+
+  return results
+}
+
+export async function sendMail(input: {
+  accountId: string
+  to: string
+  cc?: string
+  bcc?: string
+  subject: string
+  bodyText?: string
+  bodyHtml?: string
+  fromName?: string
+  attachments?: OutgoingAttachment[]
+  inReplyTo?: string
+  references?: string[]
+}, options: {
+  sentMessageId?: string
+} = {}) {
+  const accountRecord = await prisma.account.findUniqueOrThrow({ where: { id: input.accountId } })
+  assertCanSendMail(accountRecord)
+  const startedAt = new Date()
+  let account = accountRecord
+
+  try {
+    const smtp = await createSmtpTransporter(accountRecord)
+    account = smtp.account
+    const fromName = input.fromName ?? account.displayName
+    const deliveryInput = withBodyFallback(input)
+
+    const message = {
+      from: fromName ? { name: fromName, address: account.email } : account.email,
+      to: deliveryInput.to,
+      cc: deliveryInput.cc,
+      bcc: deliveryInput.bcc,
+      subject: deliveryInput.subject,
+      text: deliveryInput.bodyText,
+      html: deliveryInput.bodyHtml,
+      inReplyTo: deliveryInput.inReplyTo,
+      references: deliveryInput.references,
+      attachments: deliveryInput.attachments?.map((attachment) => ({
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        content: attachment.content,
+      })),
+    }
+    const info = await smtp.transporter.sendMail(message)
+    const appendResult = await appendSentMessage(account, deliveryInput, info).catch((error) => ({
+      ok: false,
+      error: error instanceof Error ? error.message : 'Failed to append sent message',
+    }))
+
+    const sentData = {
+      accountId: account.id,
+      to: deliveryInput.to,
+      cc: deliveryInput.cc,
+      bcc: deliveryInput.bcc,
+      subject: deliveryInput.subject,
+      bodyText: deliveryInput.bodyText,
+      bodyHtml: deliveryInput.bodyHtml,
+      messageId: info.messageId,
+      status: appendResult.ok ? 'sent' : 'sent-local',
+      error: appendResult.ok ? null : appendResult.error,
+      sentAt: new Date(),
+    }
+
+    let sentMessageId = options.sentMessageId
+    if (options.sentMessageId) {
+      const sentMessage = await prisma.sentMessage.update({
+        where: { id: options.sentMessageId },
+        data: sentData,
+      })
+      sentMessageId = sentMessage.id
+    } else {
+      const sentMessage = await prisma.sentMessage.create({ data: sentData })
+      sentMessageId = sentMessage.id
+    }
+    if (sentMessageId) {
+      await replaceSentAttachments(sentMessageId, account.id, deliveryInput.attachments ?? [])
+    }
+    if (!appendResult.ok && sentMessageId) {
+      await enqueueRetryJob({
+        type: 'mail.appendSent',
+        dedupeKey: `mail.appendSent:${sentMessageId}`,
+        accountId: account.id,
+        targetType: 'sentMessage',
+        targetId: sentMessageId,
+        payload: { sentMessageId },
+        summary: {
+          to: deliveryInput.to,
+          subject: deliveryInput.subject,
+          messageId: info.messageId,
+        },
+        lastError: appendResult.error,
+      }).catch(() => undefined)
+    }
+
+    await prisma.account.update({
+      where: { id: account.id },
+      data: { status: 'connected', lastError: null },
+    })
+    await prisma.syncLog.create({
+      data: {
+        accountId: account.id,
+        mode: 'send',
+        status: 'success',
+        message: appendResult.ok
+          ? `Message sent and appended to ${appendResult.folder ?? 'Sent'}`
+          : `Message sent; sent copy is local only${appendResult.error ? `: ${appendResult.error}` : ''}`,
+        startedAt,
+        endedAt: new Date(),
+      },
+    }).catch(() => undefined)
+
+    return { ok: true, messageId: info.messageId, remoteAppend: appendResult }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Send failed'
+    const failedData = {
+      accountId: account.id,
+      to: input.to,
+      cc: input.cc,
+      bcc: input.bcc,
+      subject: input.subject,
+      bodyText: input.bodyText,
+      bodyHtml: input.bodyHtml,
+      messageId: null,
+      status: 'error',
+      error: message,
+      sentAt: new Date(),
+    }
+
+    let failedSentMessageId = options.sentMessageId
+    if (options.sentMessageId) {
+      const sentMessage = await prisma.sentMessage.update({
+        where: { id: options.sentMessageId },
+        data: failedData,
+      })
+      failedSentMessageId = sentMessage.id
+    } else {
+      const sentMessage = await prisma.sentMessage.create({ data: failedData })
+      failedSentMessageId = sentMessage.id
+    }
+    if (failedSentMessageId) {
+      await replaceSentAttachments(failedSentMessageId, account.id, input.attachments ?? [])
+      await enqueueRetryJob({
+        type: 'mail.send',
+        dedupeKey: `mail.send:${failedSentMessageId}`,
+        accountId: account.id,
+        targetType: 'sentMessage',
+        targetId: failedSentMessageId,
+        payload: { sentMessageId: failedSentMessageId },
+        summary: {
+          to: input.to,
+          subject: input.subject,
+          attachmentCount: input.attachments?.length ?? 0,
+        },
+        lastError: message,
+      }).catch(() => undefined)
+    }
+    await prisma.account.update({
+      where: { id: account.id },
+      data: { status: 'error', lastError: message },
+    }).catch(() => undefined)
+    await prisma.syncLog.create({
+      data: {
+        accountId: account.id,
+        mode: 'send',
+        status: 'error',
+        message,
+        startedAt,
+        endedAt: new Date(),
+      },
+    }).catch(() => undefined)
+    throw error
+  }
+}
+
+export async function retrySentMessage(sentMessageId: string) {
+  const message = await prisma.sentMessage.findUniqueOrThrow({
+    where: { id: sentMessageId },
+    include: { attachments: true },
+  })
+
+  if (message.status === 'sent') {
+    throw createApiError(400, 'SENT_MESSAGE_ALREADY_SENT', '该邮件已经发送成功')
+  }
+
+  if (message.status === 'sent-local' && message.messageId) {
+    const account = await prisma.account.findUniqueOrThrow({
+      where: { id: message.accountId },
+    })
+    const input = {
+      to: message.to,
+      cc: message.cc ?? undefined,
+      bcc: message.bcc ?? undefined,
+      subject: message.subject,
+      bodyText: message.bodyText ?? undefined,
+      bodyHtml: message.bodyHtml ?? undefined,
+      attachments: attachmentRecordsToOutgoing(message.attachments),
+    }
+    const appendResult = await appendSentMessage(account, input, { messageId: message.messageId } as SentMessageInfo).catch((error) => ({
+      ok: false,
+      error: error instanceof Error ? error.message : 'Failed to append sent message',
+    }))
+
+    await prisma.sentMessage.update({
+      where: { id: sentMessageId },
+      data: {
+        status: appendResult.ok ? 'sent' : 'sent-local',
+        error: appendResult.ok ? null : appendResult.error,
+      },
+    })
+
+    return {
+      ok: appendResult.ok,
+      messageId: message.messageId,
+      appendOnly: true,
+      remoteAppend: appendResult,
+    }
+  }
+
+  return await sendMail({
+    accountId: message.accountId,
+    to: message.to,
+    cc: message.cc ?? undefined,
+    bcc: message.bcc ?? undefined,
+    subject: message.subject,
+    bodyText: message.bodyText ?? undefined,
+    bodyHtml: message.bodyHtml ?? undefined,
+    attachments: attachmentRecordsToOutgoing(message.attachments),
+  }, { sentMessageId })
+}
+
+function assertCanSendMail(account: Account) {
+  if (account.status === 'disabled') {
+    throw createApiError(400, 'ACCOUNT_DISABLED', '邮箱账号已停用')
+  }
+  if (isDemoAccount(account)) {
+    throw createApiError(400, 'DEMO_ACCOUNT_SEND_FORBIDDEN', '演示邮箱不能发送真实邮件')
+  }
+}
+
+function createOAuthReconnectError(message: string) {
+  return createApiError(401, 'ACCOUNT_OAUTH_RECONNECT_REQUIRED', '邮箱 OAuth 授权不可用，需要重新连接邮箱账号', {
+    reason: message,
+  })
+}
+
+function isOAuthReconnectMessage(message: string) {
+  return /OAuth reconnect required|revoked|expired|invalid grant|refresh token/i.test(message)
+}
+
+export async function syncRemoteEmailState(emailId: string, updates: {
+  isRead?: boolean
+  isFlagged?: boolean
+  isDeleted?: boolean
+  folder?: string
+  sourceFolder?: string
+}, options: { enqueueOnFailure?: boolean } = {}) {
+  const email = await prisma.email.findUnique({
+    where: { id: emailId },
+    include: { account: true },
+  })
+
+  if (!email) {
+    throw new Error('Email not found')
+  }
+
+  if (isDemoAccount(email.account)) {
+    return { ok: true, skipped: true, reason: 'demo-account' }
+  }
+  if (email.account.status === 'disabled') {
+    return { ok: true, skipped: true, reason: 'disabled-account' }
+  }
+  if (!email.account.syncEnabled) {
+    return { ok: true, skipped: true, reason: 'sync-disabled' }
+  }
+
+  const client = await createImapClient(email.account)
+  try {
+    await client.connect()
+    const mailboxPath = normalizeMailboxPath(updates.sourceFolder || email.folder)
+    await client.mailboxOpen(mailboxPath)
+
+    const uidRange = `${email.uid}`
+    const imapClient = client as unknown as {
+      messageFlagsAdd: (range: string, flags: string[], options: { uid: boolean }) => Promise<unknown>
+      messageFlagsRemove: (range: string, flags: string[], options: { uid: boolean }) => Promise<unknown>
+      messageMove: (range: string, destination: string, options: { uid: boolean }) => Promise<unknown>
+    }
+
+    if (typeof updates.isRead === 'boolean') {
+      if (updates.isRead) {
+        await imapClient.messageFlagsAdd(uidRange, ['\\Seen'], { uid: true })
+      } else {
+        await imapClient.messageFlagsRemove(uidRange, ['\\Seen'], { uid: true })
+      }
+    }
+
+    if (typeof updates.isFlagged === 'boolean') {
+      if (updates.isFlagged) {
+        await imapClient.messageFlagsAdd(uidRange, ['\\Flagged'], { uid: true })
+      } else {
+        await imapClient.messageFlagsRemove(uidRange, ['\\Flagged'], { uid: true })
+      }
+    }
+
+    if (updates.isDeleted) {
+      await imapClient.messageFlagsAdd(uidRange, ['\\Deleted'], { uid: true })
+    }
+
+    let movedTo: string | undefined
+    if (updates.folder && normalizeMailboxPath(updates.folder) !== mailboxPath) {
+      movedTo = await resolveMoveTarget(client, updates.folder)
+      await imapClient.messageMove(uidRange, movedTo, { uid: true })
+    }
+
+    await client.logout()
+    return { ok: true, ...(movedTo ? { folder: movedTo } : {}) }
+  } catch (error) {
+    try {
+      await client.logout()
+    } catch {
+      // Connection may already be closed.
+    }
+
+    const message = error instanceof Error ? error.message : 'Remote state sync failed'
+    await prisma.syncLog.create({
+      data: {
+        accountId: email.accountId,
+        mode: 'state',
+        status: 'error',
+        message,
+        startedAt: new Date(),
+        endedAt: new Date(),
+      },
+    }).catch(() => undefined)
+
+    if (options.enqueueOnFailure !== false) {
+      await enqueueRetryJob({
+        type: 'mail.remoteState',
+        dedupeKey: `mail.remoteState:${emailId}:${JSON.stringify(updates)}`,
+        accountId: email.accountId,
+        targetType: 'email',
+        targetId: emailId,
+        payload: updates,
+        summary: {
+          subject: email.subject,
+          folder: updates.folder,
+          isRead: updates.isRead,
+          isFlagged: updates.isFlagged,
+          isDeleted: updates.isDeleted,
+        },
+        lastError: message,
+      }).catch(() => undefined)
+    }
+
+    return { ok: false, error: message }
+  }
+}
+
+function normalizeMailboxPath(folder?: string | null) {
+  return folder?.toLowerCase() === 'inbox' ? 'INBOX' : folder || 'INBOX'
+}
+
+function normalizeSyncFolderPath(folder?: string) {
+  if (typeof folder === 'undefined') {
+    return 'INBOX'
+  }
+
+  const normalized = normalizeMailboxFolder(folder)
+  return normalized.toLowerCase() === 'inbox' ? 'INBOX' : normalized
+}
+
+function hasImapFlag(flags: Iterable<unknown> | undefined, expectedFlag: string) {
+  const expected = expectedFlag.toLowerCase()
+  return Array.from(flags ?? []).some((flag) => typeof flag === 'string' && flag.toLowerCase() === expected)
+}
+
+function normalizeMessageReferences(value: unknown) {
+  const references = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? value.split(/\s+/)
+      : []
+
+  return references
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 50)
+}
+
+async function resolveMoveTarget(client: ImapFlow, folder: string) {
+  if (folder.toLowerCase() !== 'archive') {
+    return folder
+  }
+
+  const folders = await client.list()
+  return resolveSpecialFolder(folders, 'archive') || 'Archive'
+}
+
+function withBodyFallback<T extends {
+  bodyText?: string
+  bodyHtml?: string
+}>(input: T): T {
+  const text = input.bodyText || stripHtml(input.bodyHtml || '')
+  const html = input.bodyHtml || (text ? `<p>${escapeHtml(text)}</p>` : '')
+  return {
+    ...input,
+    ...(text ? { bodyText: text } : {}),
+    ...(html ? { bodyHtml: html } : {}),
+  }
+}
+
+async function appendSentMessage(account: Account, input: {
+  to: string
+  cc?: string
+  bcc?: string
+  subject: string
+  bodyText?: string
+  bodyHtml?: string
+  attachments?: OutgoingAttachment[]
+  inReplyTo?: string
+  references?: string[]
+}, info: SentMessageInfo) {
+  if (isDemoAccount(account)) {
+    return { ok: false, skipped: true, reason: 'demo-account', error: 'Demo account does not append sent messages' }
+  }
+  if (account.status === 'disabled') {
+    return { ok: false, skipped: true, reason: 'disabled-account', error: 'Disabled account does not append sent messages' }
+  }
+
+  if (!account.host || !account.port || !account.username) {
+    return { ok: false, skipped: true, reason: 'imap-not-configured', error: 'IMAP settings are incomplete' }
+  }
+
+  const client = await createImapClient(account)
+  try {
+    await client.connect()
+    const folders = await client.list()
+    const sentFolder = resolveSpecialFolder(folders, 'sent') || 'Sent'
+    const raw = buildRawMessage(account, input, info.messageId)
+    const imapClient = client as unknown as {
+      append: (path: string, content: Buffer, flags?: string[], idate?: Date) => Promise<unknown>
+    }
+
+    await imapClient.append(sentFolder, raw, ['\\Seen'], new Date())
+    await client.logout()
+    return { ok: true, folder: sentFolder }
+  } catch (error) {
+    try {
+      await client.logout()
+    } catch {
+      // Connection may already be closed.
+    }
+    throw error
+  }
+}
+
+function buildRawMessage(account: Account, input: {
+  to: string
+  cc?: string
+  bcc?: string
+  subject: string
+  bodyText?: string
+  bodyHtml?: string
+  attachments?: OutgoingAttachment[]
+  inReplyTo?: string
+  references?: string[]
+}, messageId?: string) {
+  const alternativeBoundary = `lumina-alt-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  const mixedBoundary = `lumina-mixed-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  const from = formatAddressHeader(account.email, account.displayName || undefined)
+  const safeMessageId = messageId ? sanitizeMessageId(messageId) : ''
+  const hasAttachments = Boolean(input.attachments?.length)
+  const headers = [
+    `From: ${from}`,
+    `To: ${formatAddressListHeader(input.to)}`,
+    input.cc ? `Cc: ${formatAddressListHeader(input.cc)}` : '',
+    input.bcc ? `Bcc: ${formatAddressListHeader(input.bcc)}` : '',
+    `Subject: ${encodeHeaderText(input.subject)}`,
+    `Date: ${new Date().toUTCString()}`,
+    safeMessageId ? `Message-ID: ${safeMessageId}` : '',
+    input.inReplyTo ? `In-Reply-To: ${sanitizeHeaderValue(input.inReplyTo)}` : '',
+    input.references?.length ? `References: ${input.references.map(sanitizeHeaderValue).join(' ')}` : '',
+    'MIME-Version: 1.0',
+    hasAttachments
+      ? `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`
+      : `Content-Type: multipart/alternative; boundary="${alternativeBoundary}"`,
+  ].filter(Boolean)
+
+  const text = input.bodyText || stripHtml(input.bodyHtml || '')
+  const html = input.bodyHtml || `<p>${escapeHtml(text)}</p>`
+  const alternativeBody = [
+    `--${alternativeBoundary}`,
+    'Content-Type: text/plain; charset=utf-8',
+    'Content-Transfer-Encoding: 8bit',
+    '',
+    text,
+    `--${alternativeBoundary}`,
+    'Content-Type: text/html; charset=utf-8',
+    'Content-Transfer-Encoding: 8bit',
+    '',
+    html,
+    `--${alternativeBoundary}--`,
+    '',
+  ]
+  const body = hasAttachments
+    ? [
+        `--${mixedBoundary}`,
+        `Content-Type: multipart/alternative; boundary="${alternativeBoundary}"`,
+        '',
+        ...alternativeBody,
+        ...(input.attachments ?? []).flatMap((attachment) => [
+          `--${mixedBoundary}`,
+          `Content-Type: ${attachment.contentType}; name="${escapeMimeParameter(attachment.filename)}"`,
+          'Content-Transfer-Encoding: base64',
+          `Content-Disposition: attachment; filename="${escapeMimeParameter(attachment.filename)}"`,
+          '',
+          attachment.content.toString('base64').replace(/.{1,76}/g, '$&\r\n').trim(),
+        ]),
+        `--${mixedBoundary}--`,
+        '',
+      ]
+    : alternativeBody
+
+  return Buffer.from([...headers, '', ...body].join('\r\n'), 'utf8')
+}
+
+function formatAddressListHeader(value: string) {
+  return value
+    .split(',')
+    .map((part) => formatMailboxHeader(part.trim()))
+    .filter(Boolean)
+    .join(', ')
+}
+
+function escapeMimeParameter(value: string) {
+  return sanitizeHeaderValue(value).replace(/["\\]/g, '_')
+}
+
+function formatMailboxHeader(value: string) {
+  const match = value.match(/^(.*?)<([^<>]+)>$/)
+  if (match) {
+    return formatAddressHeader(match[2].trim(), match[1].trim() || undefined)
+  }
+
+  return sanitizeHeaderValue(value)
+}
+
+function formatAddressHeader(address: string, name?: string) {
+  const safeAddress = sanitizeHeaderValue(address)
+  if (!name) {
+    return safeAddress
+  }
+
+  return `${encodeHeaderPhrase(name)} <${safeAddress}>`
+}
+
+function encodeHeaderPhrase(value: string) {
+  const normalized = sanitizeHeaderValue(value)
+  if (!/[^\x20-\x7e]/.test(normalized)) {
+    return quoteHeaderPhraseIfNeeded(normalized)
+  }
+
+  return `=?UTF-8?B?${Buffer.from(normalized, 'utf8').toString('base64')}?=`
+}
+
+function encodeHeaderText(value: string) {
+  const normalized = sanitizeHeaderValue(value)
+  if (!/[^\x20-\x7e]/.test(normalized)) {
+    return normalized
+  }
+
+  return `=?UTF-8?B?${Buffer.from(normalized, 'utf8').toString('base64')}?=`
+}
+
+function quoteHeaderPhraseIfNeeded(value: string) {
+  if (!/[()<>@,;:\\".[\]\s]/.test(value)) {
+    return value
+  }
+
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
+
+function sanitizeHeaderValue(value: string) {
+  return value.replace(/[\r\n]+/g, ' ').replace(/[\u0000-\u001f\u007f]/g, '').trim()
+}
+
+function sanitizeMessageId(value: string) {
+  const normalized = sanitizeHeaderValue(value)
+  if (/^<[^<>\s]+>$/.test(normalized)) {
+    return normalized
+  }
+  if (/^[^<>\s]+$/.test(normalized)) {
+    return `<${normalized}>`
+  }
+
+  return ''
+}
+
+function resolveSpecialFolder(folders: RemoteMailboxFolder[], purpose: 'archive' | 'sent') {
+  const specialUses = purpose === 'sent' ? ['\\Sent'] : ['\\Archive', '\\All']
+  const fallbackNames = purpose === 'sent'
+    ? ['sent', 'sent mail', 'sent messages', 'sent items']
+    : ['archive', 'archives', 'all mail']
+
+  return folders.find((folder) => folder.specialUse && specialUses.includes(folder.specialUse))?.path
+    || folders.find((folder) => folderHasAnyName(folder, fallbackNames))?.path
+}
+
+function inferFolderRole(folder: RemoteMailboxFolder) {
+  if (folder.specialUse === '\\Inbox' || folder.path.toLowerCase() === 'inbox') return 'inbox'
+  if (folder.specialUse === '\\Sent' || folderHasAnyName(folder, ['sent', 'sent mail', 'sent messages', 'sent items'])) return 'sent'
+  if (folder.specialUse === '\\Archive' || folderHasAnyName(folder, ['archive', 'archives'])) return 'archive'
+  if (folder.specialUse === '\\All' || folderHasAnyName(folder, ['all mail'])) return 'all'
+  if (folder.specialUse === '\\Drafts' || folderHasAnyName(folder, ['drafts'])) return 'drafts'
+  if (folder.specialUse === '\\Trash' || folderHasAnyName(folder, ['trash', 'deleted items', 'deleted messages'])) return 'trash'
+  if (folder.specialUse === '\\Junk' || folderHasAnyName(folder, ['spam', 'junk', 'junk email'])) return 'junk'
+
+  return 'folder'
+}
+
+function folderHasAnyName(folder: RemoteMailboxFolder, names: string[]) {
+  const values = [folder.path, folder.name].filter((value): value is string => Boolean(value))
+
+  return values.some((value) => {
+    const normalized = value.toLowerCase()
+    return names.some((name) => normalized === name || normalized.endsWith(`/${name}`) || normalized.endsWith(`\\${name}`))
+  })
+}
+
+function stripHtml(value: string) {
+  return value.replace(/<[^>]+>/g, '').trim()
+}
+
+function escapeHtml(value: string) {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+function buildSnippet(textBody: string, htmlBody: string) {
+  return truncateValue(textBody || stripHtml(htmlBody), 240)
+}
+
+function truncateValue(value: string, maxLength: number) {
+  return value.length > maxLength ? value.slice(0, maxLength) : value
+}
+
+export async function listFolders(accountId: string) {
+  const account = await prisma.account.findUniqueOrThrow({ where: { id: accountId } })
+  const localFolders = async () => {
+    const folders = await prisma.email.findMany({
+      where: { accountId },
+      distinct: ['folder'],
+      orderBy: { folder: 'asc' },
+      select: { folder: true },
+    })
+
+    return folders.map(({ folder }) => {
+      const specialUse = folder.toLowerCase() === 'inbox' ? '\\Inbox' : undefined
+      return {
+        path: folder,
+        name: folder,
+        delimiter: '/',
+        flags: [],
+        specialUse,
+        role: inferFolderRole({ path: folder, name: folder, specialUse }),
+        source: 'local',
+      }
+    })
+  }
+
+  if (account.status === 'demo') {
+    return await localFolders()
+  }
+
+  const client = await createImapClient(account)
+
+  try {
+    await client.connect()
+    const folders = await client.list()
+    await client.logout()
+
+    return folders.map((folder) => ({
+      path: folder.path,
+      name: folder.name,
+      delimiter: folder.delimiter,
+      flags: Array.from(folder.flags ?? []),
+      specialUse: folder.specialUse,
+      role: inferFolderRole(folder),
+      source: 'remote',
+    }))
+  } catch (error) {
+    try {
+      await client.logout()
+    } catch {
+      // Connection may already be closed.
+    }
+    const local = await localFolders()
+    if (local.length) {
+      return local
+    }
+    throw error
+  }
+}
+
+export async function getSyncLogs(accountId?: string) {
+  return await prisma.syncLog.findMany({
+    where: accountId ? { accountId } : {},
+    orderBy: { startedAt: 'desc' },
+    take: 50,
+    include: {
+      account: {
+        select: {
+          id: true,
+          email: true,
+          provider: true,
+          displayName: true,
+        },
+      },
+    },
+  })
+}
+
+export { createImapClient }

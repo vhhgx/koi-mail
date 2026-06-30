@@ -1,0 +1,624 @@
+import type { MailAttachment } from '@prisma/client'
+import type { Attachment } from 'mailparser'
+import { createHash } from 'node:crypto'
+import { createConnection } from 'node:net'
+import { prisma } from './prisma'
+import { createApiError } from './route-errors'
+import { getCachedSystemSettings } from './system-settings'
+
+export const MAX_ATTACHMENT_COUNT = 10
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+export const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024
+export const MAX_INCOMING_STORED_ATTACHMENT_BYTES = 10 * 1024 * 1024
+export const MAX_ATTACHMENT_FILENAME_LENGTH = 255
+export const MAX_ATTACHMENT_CONTENT_TYPE_LENGTH = 120
+
+export type AttachmentMetadata = {
+  id?: string
+  filename: string
+  contentType: string
+  size: number | null
+  downloadable?: boolean
+  downloadUnavailableReason?: string | null
+  scanStatus?: string | null
+  scanVerdict?: string | null
+  scanDetail?: string | null
+}
+
+export type StoredAttachmentInput = {
+  filename: string
+  contentType: string
+  size: number
+  content: Buffer | null
+  contentId?: string | null
+  disposition?: string | null
+}
+
+export type OutgoingAttachmentInput = {
+  filename: string
+  contentType: string
+  size: number
+  contentBase64: string
+}
+
+export type OutgoingAttachment = OutgoingAttachmentInput & {
+  content: Buffer
+}
+
+export type AttachmentSummary = {
+  attachmentCount: number
+  attachmentTotalBytes: number
+  attachments: Array<{
+    filename: string
+    contentType: string
+    size: number
+  }>
+}
+
+type ScanResult = {
+  scanStatus: 'clean' | 'infected' | 'skipped'
+  scanVerdict: string
+  scanDetail: string | null
+  scannedAt: Date
+}
+
+type ClamAvConfig = {
+  host: string
+  port: number
+  timeoutMs: number
+  failClosed: boolean
+}
+
+export function normalizeOutgoingAttachments(value: unknown): OutgoingAttachment[] {
+  if (value == null) {
+    return []
+  }
+  if (!Array.isArray(value)) {
+    throw createApiError(400, 'ATTACHMENTS_INVALID', '附件必须是数组')
+  }
+  if (value.length > MAX_ATTACHMENT_COUNT) {
+    throw createApiError(400, 'ATTACHMENTS_TOO_MANY', `附件数量不能超过 ${MAX_ATTACHMENT_COUNT} 个`, { max: MAX_ATTACHMENT_COUNT })
+  }
+
+  let total = 0
+  return value.map((item, index) => {
+    if (!item || typeof item !== 'object') {
+      throw createApiError(400, 'ATTACHMENT_INVALID', `附件 ${index + 1} 格式不正确`, { index })
+    }
+
+    const record = item as Record<string, unknown>
+    const filename = normalizeFilename(record.filename)
+    const contentType = normalizeContentType(record.contentType)
+    const contentBase64 = normalizeBase64(record.contentBase64)
+    const content = Buffer.from(contentBase64, 'base64')
+    const declaredSize = typeof record.size === 'number' && Number.isFinite(record.size)
+      ? Math.trunc(record.size)
+      : content.length
+
+    if (content.length <= 0) {
+      throw createApiError(400, 'ATTACHMENT_EMPTY', `附件 ${filename} 为空`, { filename })
+    }
+    if (declaredSize !== content.length) {
+      throw createApiError(400, 'ATTACHMENT_SIZE_MISMATCH', `附件 ${filename} 大小不一致`, { filename })
+    }
+    if (content.length > MAX_ATTACHMENT_BYTES) {
+      throw createApiError(400, 'ATTACHMENT_TOO_LARGE', `附件 ${filename} 超过 ${formatBytes(MAX_ATTACHMENT_BYTES)} 限制`, { filename, maxBytes: MAX_ATTACHMENT_BYTES })
+    }
+
+    total += content.length
+    if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
+      throw createApiError(400, 'ATTACHMENTS_TOTAL_TOO_LARGE', `附件总大小不能超过 ${formatBytes(MAX_TOTAL_ATTACHMENT_BYTES)}`, { maxBytes: MAX_TOTAL_ATTACHMENT_BYTES })
+    }
+
+    return {
+      filename,
+      contentType,
+      size: content.length,
+      contentBase64,
+      content,
+    }
+  })
+}
+
+export async function createUploadedDraftAttachment(accountId: string, input: OutgoingAttachmentInput) {
+  const [attachment] = normalizeOutgoingAttachments([input])
+  const contentHash = getAttachmentContentHash(attachment.content)
+  const scan = await scanAttachmentContent(attachment.filename, attachment.contentType, attachment.content)
+
+  const existing = await prisma.mailAttachment.findFirst({
+    where: {
+      accountId,
+      source: 'draft',
+      draftMessageId: null,
+      contentHash,
+      size: attachment.size,
+      content: { not: null },
+    },
+    orderBy: { createdAt: 'desc' },
+  })
+
+  if (existing) {
+    return await prisma.mailAttachment.update({
+      where: { id: existing.id },
+      data: {
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        ...scan,
+      },
+    })
+  }
+
+  return await prisma.mailAttachment.create({
+    data: {
+      accountId,
+      source: 'draft',
+      filename: attachment.filename,
+      contentType: attachment.contentType,
+      size: attachment.size,
+      content: attachment.content,
+      contentHash,
+      ...scan,
+    },
+  })
+}
+
+export async function attachDraftAttachmentIds(draftMessageId: string, accountId: string, ids: string[]) {
+  const normalizedIds = normalizeAttachmentIds(ids)
+  if (!normalizedIds.length) return []
+
+  const records = await prisma.mailAttachment.findMany({
+    where: {
+      id: { in: normalizedIds },
+      accountId,
+      source: 'draft',
+      OR: [
+        { draftMessageId },
+        { draftMessageId: null },
+      ],
+    },
+  })
+  assertAttachmentIdsFound(normalizedIds, records.map((record) => record.id))
+
+  await prisma.mailAttachment.updateMany({
+    where: {
+      id: { in: normalizedIds },
+      accountId,
+      source: 'draft',
+    },
+    data: { draftMessageId },
+  })
+
+  return records
+}
+
+export async function getOutgoingAttachmentsByIds(accountId: string, ids: string[]) {
+  const normalizedIds = normalizeAttachmentIds(ids)
+  if (!normalizedIds.length) return []
+
+  const records = await prisma.mailAttachment.findMany({
+    where: {
+      id: { in: normalizedIds },
+      accountId,
+      source: 'draft',
+    },
+    select: {
+      id: true,
+      filename: true,
+      contentType: true,
+      size: true,
+      content: true,
+      scanStatus: true,
+      scanVerdict: true,
+      scanDetail: true,
+    },
+  })
+  assertAttachmentIdsFound(normalizedIds, records.map((record) => record.id))
+
+  const attachments = attachmentRecordsToOutgoing(records)
+  if (attachments.length !== normalizedIds.length) {
+    throw createApiError(400, 'ATTACHMENT_CONTENT_UNAVAILABLE', '部分附件内容不可用')
+  }
+  assertOutgoingAttachmentLimits(attachments)
+  return attachments
+}
+
+export function prepareIncomingAttachments(attachments: Attachment[]): StoredAttachmentInput[] {
+  return attachments.slice(0, 50).map((attachment, index) => {
+    const content = Buffer.isBuffer(attachment.content) ? attachment.content : Buffer.from(attachment.content || '')
+    const size = typeof attachment.size === 'number' ? attachment.size : content.length
+    return {
+      filename: normalizeFilename(attachment.filename || `attachment-${index + 1}`),
+      contentType: normalizeContentType(attachment.contentType),
+      size,
+      content: size <= MAX_INCOMING_STORED_ATTACHMENT_BYTES ? content : null,
+      contentId: attachment.cid || null,
+      disposition: attachment.contentDisposition || null,
+    }
+  })
+}
+
+export async function replaceEmailAttachments(emailId: string, accountId: string, attachments: StoredAttachmentInput[]) {
+  await prisma.mailAttachment.deleteMany({ where: { emailId } })
+
+  const metadata: AttachmentMetadata[] = []
+  for (const attachment of attachments) {
+    if (!attachment.content) {
+      metadata.push(toMetadata(attachment, null))
+      continue
+    }
+
+    const scan = await scanAttachmentContent(attachment.filename, attachment.contentType, attachment.content)
+    const record = await prisma.mailAttachment.create({
+      data: {
+        accountId,
+        emailId,
+        source: 'incoming',
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        size: attachment.size,
+        content: attachment.content,
+        contentHash: getAttachmentContentHash(attachment.content),
+        ...scan,
+        contentId: attachment.contentId,
+        disposition: attachment.disposition,
+      },
+    })
+    metadata.push(toMetadata(attachment, record.id))
+  }
+
+  return metadata
+}
+
+export async function replaceDraftAttachments(draftMessageId: string, accountId: string, attachments: OutgoingAttachment[]) {
+  await prisma.mailAttachment.deleteMany({ where: { draftMessageId } })
+
+  for (const attachment of attachments) {
+    const scan = await scanAttachmentContent(attachment.filename, attachment.contentType, attachment.content)
+    await prisma.mailAttachment.create({
+      data: {
+        accountId,
+        draftMessageId,
+        source: 'draft',
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        size: attachment.size,
+        content: attachment.content,
+        contentHash: getAttachmentContentHash(attachment.content),
+        ...scan,
+      },
+    })
+  }
+}
+
+export async function replaceSentAttachments(sentMessageId: string, accountId: string, attachments: OutgoingAttachment[]) {
+  await prisma.mailAttachment.deleteMany({ where: { sentMessageId } })
+
+  for (const attachment of attachments) {
+    const scan = await scanAttachmentContent(attachment.filename, attachment.contentType, attachment.content)
+    await prisma.mailAttachment.create({
+      data: {
+        accountId,
+        sentMessageId,
+        source: 'outgoing',
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        size: attachment.size,
+        content: attachment.content,
+        contentHash: getAttachmentContentHash(attachment.content),
+        ...scan,
+      },
+    })
+  }
+}
+
+export function attachmentRecordsToMetadata(records: Pick<MailAttachment, 'id' | 'filename' | 'contentType' | 'size' | 'content' | 'scanStatus' | 'scanVerdict' | 'scanDetail'>[]): AttachmentMetadata[] {
+  const maxBytes = getCachedSystemSettings().maxAttachmentDownloadBytes
+  return records.map((record) => ({
+    id: record.id,
+    filename: record.filename,
+    contentType: record.contentType,
+    size: record.size,
+    downloadable: Boolean(record.content) && record.size <= maxBytes && record.scanStatus !== 'infected',
+    downloadUnavailableReason: getDownloadUnavailableReason(Boolean(record.content), record.size, maxBytes, record.scanStatus),
+    scanStatus: record.scanStatus,
+    scanVerdict: record.scanVerdict,
+    scanDetail: record.scanDetail,
+  }))
+}
+
+export function attachmentRecordsToOutgoing(records: Pick<MailAttachment, 'filename' | 'contentType' | 'size' | 'content' | 'scanStatus' | 'scanVerdict' | 'scanDetail'>[]): OutgoingAttachment[] {
+  return records
+    .filter((record) => record.content)
+    .map((record) => {
+      assertAttachmentScanAllowsUse(record)
+      const content = Buffer.from(record.content as Buffer)
+      return {
+        filename: record.filename,
+        contentType: record.contentType,
+        size: record.size,
+        contentBase64: content.toString('base64'),
+        content,
+      }
+    })
+}
+
+export function outgoingAttachmentsToMetadata(attachments: OutgoingAttachment[]): AttachmentMetadata[] {
+  return attachments.map((attachment) => ({
+    filename: attachment.filename,
+    contentType: attachment.contentType,
+    size: attachment.size,
+    downloadable: true,
+    downloadUnavailableReason: null,
+  }))
+}
+
+export function assertAttachmentScanAllowsUse(record: Pick<MailAttachment, 'filename' | 'scanStatus' | 'scanVerdict' | 'scanDetail'>) {
+  if (record.scanStatus === 'infected') {
+    throw createApiError(400, 'ATTACHMENT_SECURITY_BLOCKED', `附件 ${record.filename} 未通过安全扫描`, {
+      filename: record.filename,
+      scanVerdict: record.scanVerdict,
+      scanDetail: record.scanDetail,
+    })
+  }
+}
+
+export function summarizeOutgoingAttachments(attachments: OutgoingAttachment[]): AttachmentSummary {
+  return {
+    attachmentCount: attachments.length,
+    attachmentTotalBytes: attachments.reduce((total, attachment) => total + attachment.size, 0),
+    attachments: attachments.map((attachment) => ({
+      filename: attachment.filename,
+      contentType: attachment.contentType,
+      size: attachment.size,
+    })),
+  }
+}
+
+export function normalizeAttachmentIds(ids: unknown) {
+  if (!Array.isArray(ids)) {
+    throw createApiError(400, 'ATTACHMENT_IDS_INVALID', '附件 ID 必须是数组')
+  }
+  if (ids.length > MAX_ATTACHMENT_COUNT) {
+    throw createApiError(400, 'ATTACHMENTS_TOO_MANY', `附件数量不能超过 ${MAX_ATTACHMENT_COUNT} 个`, { max: MAX_ATTACHMENT_COUNT })
+  }
+
+  return [...new Set(ids.map((id: unknown) => typeof id === 'string' ? id.trim() : '').filter(Boolean))]
+}
+
+function assertAttachmentIdsFound(requestedIds: string[], foundIds: string[]) {
+  const found = new Set(foundIds)
+  const missing = requestedIds.filter((id) => !found.has(id))
+  if (missing.length) {
+    throw createApiError(400, 'ATTACHMENT_REFERENCE_INVALID', '附件不存在、无权使用或不属于当前发件邮箱', { ids: missing })
+  }
+}
+
+export function assertOutgoingAttachmentLimits(attachments: OutgoingAttachment[]) {
+  if (attachments.length > MAX_ATTACHMENT_COUNT) {
+    throw createApiError(400, 'ATTACHMENTS_TOO_MANY', `附件数量不能超过 ${MAX_ATTACHMENT_COUNT} 个`, { max: MAX_ATTACHMENT_COUNT })
+  }
+  let total = 0
+  for (const attachment of attachments) {
+    if (attachment.size > MAX_ATTACHMENT_BYTES) {
+      throw createApiError(400, 'ATTACHMENT_TOO_LARGE', `附件 ${attachment.filename} 超过 ${formatBytes(MAX_ATTACHMENT_BYTES)} 限制`, { filename: attachment.filename, maxBytes: MAX_ATTACHMENT_BYTES })
+    }
+    total += attachment.size
+  }
+  if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
+    throw createApiError(400, 'ATTACHMENTS_TOTAL_TOO_LARGE', `附件总大小不能超过 ${formatBytes(MAX_TOTAL_ATTACHMENT_BYTES)}`, { maxBytes: MAX_TOTAL_ATTACHMENT_BYTES })
+  }
+}
+
+function toMetadata(attachment: StoredAttachmentInput, id: string | null): AttachmentMetadata {
+  return {
+    ...(id ? { id } : {}),
+    filename: attachment.filename,
+    contentType: attachment.contentType,
+    size: Number.isFinite(attachment.size) ? attachment.size : null,
+    downloadable: Boolean(id),
+    downloadUnavailableReason: id ? null : '内容不可用',
+  }
+}
+
+function getDownloadUnavailableReason(hasContent: boolean, size: number | null, maxBytes: number, scanStatus?: string | null) {
+  if (!hasContent) return '内容不可用'
+  if (scanStatus === 'infected') return '安全扫描发现风险'
+  if (typeof size === 'number' && size > maxBytes) return `超过系统下载上限 ${formatBytes(maxBytes)}`
+  return null
+}
+
+export async function scanAttachmentContent(filename: string, contentType: string, content: Buffer | null): Promise<ScanResult> {
+  const localScan = scanAttachmentWithLocalPolicy(filename, contentType, content)
+  if (localScan.scanStatus !== 'clean') return localScan
+
+  const clamAvConfig = getClamAvConfig(process.env)
+  if (!clamAvConfig || !content) return localScan
+
+  try {
+    return await scanAttachmentWithClamAv(content, clamAvConfig)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    return {
+      scanStatus: clamAvConfig.failClosed ? 'infected' : 'skipped',
+      scanVerdict: 'external_scan_failed',
+      scanDetail: `ClamAV 扫描失败：${detail}`,
+      scannedAt: new Date(),
+    }
+  }
+}
+
+function scanAttachmentWithLocalPolicy(filename: string, contentType: string, content: Buffer | null): ScanResult {
+  const scannedAt = new Date()
+  if (!content) {
+    return {
+      scanStatus: 'skipped',
+      scanVerdict: 'content_unavailable',
+      scanDetail: '附件内容未保存，无法扫描',
+      scannedAt,
+    }
+  }
+
+  const extension = getFileExtension(filename)
+  const normalizedContentType = contentType.toLowerCase()
+  const dangerousExtensions = new Set(['app', 'bat', 'cmd', 'com', 'cpl', 'dll', 'dmg', 'exe', 'hta', 'jar', 'js', 'jse', 'lnk', 'msi', 'ps1', 'scr', 'sh', 'vbs', 'wsf'])
+  if (
+    dangerousExtensions.has(extension)
+    || normalizedContentType.startsWith('application/x-msdownload')
+    || normalizedContentType.startsWith('application/x-msdos-program')
+  ) {
+    return {
+      scanStatus: 'infected',
+      scanVerdict: 'blocked_file_type',
+      scanDetail: '附件类型属于可执行或脚本类高风险文件',
+      scannedAt,
+    }
+  }
+
+  if (content.includes(Buffer.from('EICAR-STANDARD-ANTIVIRUS-TEST-FILE'))) {
+    return {
+      scanStatus: 'infected',
+      scanVerdict: 'eicar_test_signature',
+      scanDetail: '检测到 EICAR 测试病毒签名',
+      scannedAt,
+    }
+  }
+
+  return {
+    scanStatus: 'clean',
+    scanVerdict: 'local_policy_clean',
+    scanDetail: null,
+    scannedAt,
+  }
+}
+
+function getClamAvConfig(env: NodeJS.ProcessEnv): ClamAvConfig | null {
+  const scanner = env.LUMINA_ATTACHMENT_SCANNER?.trim().toLowerCase()
+  if (scanner && scanner !== 'clamav') return null
+
+  const host = env.LUMINA_CLAMAV_HOST?.trim() || (scanner === 'clamav' ? '127.0.0.1' : '')
+  if (!host) return null
+
+  const port = Number(env.LUMINA_CLAMAV_PORT ?? 3310)
+  const timeoutMs = Number(env.LUMINA_CLAMAV_TIMEOUT_MS ?? 10_000)
+  if (!Number.isFinite(port) || port <= 0 || port > 65_535) {
+    throw new Error('LUMINA_CLAMAV_PORT 必须是 1 到 65535 之间的数字')
+  }
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120_000) {
+    throw new Error('LUMINA_CLAMAV_TIMEOUT_MS 必须在 1000 到 120000 之间')
+  }
+
+  return {
+    host,
+    port,
+    timeoutMs,
+    failClosed: env.LUMINA_CLAMAV_FAIL_CLOSED !== 'false',
+  }
+}
+
+function scanAttachmentWithClamAv(content: Buffer, config: ClamAvConfig): Promise<ScanResult> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({ host: config.host, port: config.port })
+    const timer = setTimeout(() => {
+      socket.destroy()
+      reject(new Error('ClamAV 扫描超时'))
+    }, config.timeoutMs)
+    const chunks: Buffer[] = []
+
+    socket.on('connect', () => {
+      socket.write('zINSTREAM\0')
+      socket.write(uint32be(content.length))
+      socket.write(content)
+      socket.write(uint32be(0))
+    })
+    socket.on('data', (chunk) => {
+      chunks.push(Buffer.from(chunk))
+    })
+    socket.on('error', (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    socket.on('end', () => {
+      clearTimeout(timer)
+      const response = Buffer.concat(chunks).toString('utf8').replace(/\0+$/, '').trim()
+      if (!response) {
+        reject(new Error('ClamAV 返回空响应'))
+        return
+      }
+      if (/\bOK$/i.test(response)) {
+        resolve({
+          scanStatus: 'clean',
+          scanVerdict: 'clamav_clean',
+          scanDetail: response,
+          scannedAt: new Date(),
+        })
+        return
+      }
+
+      const foundMatch = /:\s*(.+)\s+FOUND$/i.exec(response)
+      if (foundMatch) {
+        resolve({
+          scanStatus: 'infected',
+          scanVerdict: 'clamav_infected',
+          scanDetail: foundMatch[1] || response,
+          scannedAt: new Date(),
+        })
+        return
+      }
+
+      reject(new Error(`ClamAV 返回无法识别：${response}`))
+    })
+  })
+}
+
+function uint32be(value: number) {
+  const buffer = Buffer.alloc(4)
+  buffer.writeUInt32BE(value)
+  return buffer
+}
+
+function getFileExtension(filename: string) {
+  const lastSegment = filename.toLowerCase().split(/[\\/]/).pop() ?? ''
+  const dotIndex = lastSegment.lastIndexOf('.')
+  return dotIndex >= 0 ? lastSegment.slice(dotIndex + 1) : ''
+}
+
+function normalizeFilename(value: unknown) {
+  const normalized = typeof value === 'string' && value.trim()
+    ? value.trim().replace(/[\\/\u0000-\u001f\u007f]/g, '_')
+    : 'attachment'
+
+  return normalized.slice(0, MAX_ATTACHMENT_FILENAME_LENGTH)
+}
+
+function normalizeContentType(value: unknown) {
+  const normalized = typeof value === 'string' && value.trim()
+    ? value.trim().toLowerCase()
+    : 'application/octet-stream'
+
+  if (!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(normalized)) {
+    return 'application/octet-stream'
+  }
+
+  return normalized.slice(0, MAX_ATTACHMENT_CONTENT_TYPE_LENGTH)
+}
+
+function normalizeBase64(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw createApiError(400, 'ATTACHMENT_CONTENT_REQUIRED', '附件内容不能为空')
+  }
+
+  const normalized = value.trim()
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(normalized) || normalized.length % 4 !== 0) {
+    throw createApiError(400, 'ATTACHMENT_CONTENT_INVALID', '附件内容不是有效的 base64')
+  }
+
+  return normalized
+}
+
+export function getAttachmentContentHash(content: Buffer) {
+  return createHash('sha256').update(content).digest('hex')
+}
+
+function formatBytes(bytes: number) {
+  return `${Math.round(bytes / 1024 / 1024)}MB`
+}

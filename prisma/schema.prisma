@@ -3,59 +3,663 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
+  provider = "sqlite"
   url      = env("DATABASE_URL")
 }
 
 model Account {
-  id        String   @id @default(uuid())
-  email     String   @unique
-  provider  String   // e.g., "gmail", "outlook", "custom"
-  host      String   // IMAP host
-  port      Int      // IMAP port
-  tls       Boolean  @default(true)
-  username  String
-  password  String   // Encrypted password or OAuth token
+  id          String  @id @default(cuid())
+  displayName String?
+  email       String  @unique
+  provider    String
+  authType    String  @default("password") // password, oauth
+  status      String  @default("demo") // demo, connected, error, disabled
+  lastError   String?
 
-  // SMTP settings
-  smtpHost  String?
-  smtpPort  Int?
-  smtpTls   Boolean? @default(true)
+  host         String?
+  port         Int?
+  tls          Boolean  @default(true)
+  username     String?
+  password     String? // encrypted app password or legacy demo token
+  smtpHost     String?
+  smtpPort     Int?
+  smtpTls      Boolean? @default(true)
+  smtpUsername String?
+
+  oauthProvider     String?
+  oauthAccessToken  String?
+  oauthRefreshToken String?
+  oauthExpiresAt    DateTime?
+  oauthScopes       String?
+  oauthRedirectUri  String?
+
+  syncEnabled Boolean   @default(true)
+  idleEnabled Boolean   @default(true)
+  lastSyncAt  DateTime?
+
+  isAgentDedicated  Boolean @default(false)
+  defaultAgentAppId String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  emails    EmailIndex[]
+  emails           Email[]
+  syncLogs         SyncLog[]
+  syncCursors      SyncCursor[]
+  sentMessages     SentMessage[]
+  draftMessages    DraftMessage[]
+  userPermissions  UserMailboxPermission[]
+  groupPermissions UserGroupMailboxPermission[]
+  agentPermissions AgentMailboxPermission[]
+  attachments      MailAttachment[]
+  mailSignatures   MailSignature[]
+
+  @@index([isAgentDedicated])
+  @@index([defaultAgentAppId])
 }
 
-model EmailIndex {
-  id            String   @id @default(uuid())
-  accountId     String
-  messageId     String   // Message-ID header from email
-  uid           Int      // IMAP UID
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  displayName  String?
+  passwordHash String
+  role         String   @default("user") // admin, user
+  status       String   @default("active") // active, disabled
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  subject       String?
-  fromName      String?
-  fromAddress   String?
-  to            String?
-  cc            String?
+  sessions               Session[]
+  mailboxPermissions     UserMailboxPermission[]
+  groupMemberships       UserGroupMember[]
+  remoteImagePreferences RemoteImagePreference[]
+  agentApps              AgentApp[]
+  contacts               Contact[]
+  mailSignatures         MailSignature[]
+  mailTemplates          MailTemplate[]
+  mailRules              MailRule[]
+  notificationRules      NotificationRule[]
 
-  date          DateTime // Internal Date or Header Date
-  isRead        Boolean  @default(false)
-  isFlagged     Boolean  @default(false)
-  isDeleted     Boolean  @default(false)
+  @@index([role])
+  @@index([status])
+}
 
-  labels        String[] // E.g., ['Inbox', 'Important']
-  hasAttachment Boolean  @default(false)
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorType    String   @default("user") // user, agent, system
+  actorId      String?
+  actorEmail   String?
+  action       String
+  targetType   String?
+  targetId     String?
+  accountId    String?
+  requestId    String?
+  ip           String?
+  userAgent    String?
+  status       String   @default("success") // success, failure
+  errorSummary String?
+  metadataJson String   @default("{}")
+  createdAt    DateTime @default(now())
 
-  snippet       String?  // Brief preview of email body
+  @@index([actorType, actorId, createdAt(sort: Desc)])
+  @@index([action, createdAt(sort: Desc)])
+  @@index([targetType, targetId])
+  @@index([accountId, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
+}
 
+model AgentApp {
+  id                            String   @id @default(cuid())
+  name                          String
+  description                   String?
+  status                        String   @default("active") // active, disabled
+  createdByUserId               String?
+  callbackUrl                   String?
+  requireWriteConfirmation      Boolean  @default(true)
+  allowWriteWithoutConfirmation Boolean  @default(false)
+  createdAt                     DateTime @default(now())
+  updatedAt                     DateTime @updatedAt
+
+  createdBy            User?                      @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+  credentials          AgentCredential[]
+  deviceAuthorizations AgentDeviceAuthorization[]
+  permissions          AgentMailboxPermission[]
+  operations           AgentOperation[]
+
+  @@index([status])
+  @@index([createdByUserId])
+}
+
+model AgentCredential {
+  id         String    @id @default(cuid())
+  agentAppId String
+  name       String?
+  tokenHash  String    @unique
+  type       String    @default("api_key") // api_key, cli_device, mcp
+  deviceName String?
+  status     String    @default("active") // active, revoked
+  expiresAt  DateTime?
+  lastUsedAt DateTime?
+  lastUsedIp String?
+  createdAt  DateTime  @default(now())
+  revokedAt  DateTime?
+
+  agentApp AgentApp @relation(fields: [agentAppId], references: [id], onDelete: Cascade)
+
+  @@index([agentAppId, status])
+  @@index([type])
+  @@index([expiresAt])
+}
+
+model AgentDeviceAuthorization {
+  id                   String    @id @default(cuid())
+  deviceCodeHash       String    @unique
+  userCodeHash         String    @unique
+  status               String    @default("pending") // pending, approved, denied, expired
+  requestedMode        String    @default("login") // login, reauthorize
+  requestedAgentName   String
+  requestedDeviceName  String?
+  previousCredentialId String?
+  requestedByIp        String?
+  requestedUserAgent   String?
+  confirmedByUserId    String?
+  agentAppId           String?
+  credentialId         String?
+  permissionsJson      String    @default("[]")
+  expiresAt            DateTime
+  createdAt            DateTime  @default(now())
+  confirmedAt          DateTime?
+  deniedAt             DateTime?
+
+  agentApp AgentApp? @relation(fields: [agentAppId], references: [id], onDelete: SetNull)
+
+  @@index([status, expiresAt])
+  @@index([confirmedByUserId])
+  @@index([agentAppId])
+  @@index([credentialId])
+  @@index([previousCredentialId])
+}
+
+model AgentMailboxPermission {
+  id                     String   @id @default(cuid())
+  agentAppId             String
+  accountId              String
+  canRead                Boolean  @default(true)
+  canWrite               Boolean  @default(false)
+  canSend                Boolean  @default(false)
+  canDelete              Boolean  @default(false)
+  canDownloadAttachments Boolean  @default(false)
+  isDefaultSender        Boolean  @default(false)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  agentApp AgentApp @relation(fields: [agentAppId], references: [id], onDelete: Cascade)
+  account  Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([agentAppId, accountId])
+  @@index([accountId])
+  @@index([agentAppId, isDefaultSender])
+}
+
+model AgentOperation {
+  id                String    @id @default(cuid())
+  agentAppId        String
+  type              String
+  status            String    @default("pending") // pending, confirmed, cancelled, expired, executed, failed
+  accountId         String?
+  targetType        String?
+  targetId          String?
+  payloadJson       String    @default("{}")
+  summaryJson       String    @default("{}")
+  riskLevel         String    @default("medium")
+  requestedAt       DateTime  @default(now())
+  expiresAt         DateTime?
+  confirmedByUserId String?
+  confirmedAt       DateTime?
+  executedAt        DateTime?
+  errorSummary      String?
+
+  agentApp AgentApp @relation(fields: [agentAppId], references: [id], onDelete: Cascade)
+
+  @@index([agentAppId, status, requestedAt(sort: Desc)])
+  @@index([accountId, requestedAt(sort: Desc)])
+}
+
+model RetryJob {
+  id           String    @id @default(cuid())
+  type         String
+  status       String    @default("pending") // pending, running, success, failed, cancelled
+  dedupeKey    String?   @unique
+  accountId    String?
+  targetType   String?
+  targetId     String?
+  payloadJson  String    @default("{}")
+  summaryJson  String    @default("{}")
+  attemptCount Int       @default(0)
+  maxAttempts  Int       @default(5)
+  nextRunAt    DateTime  @default(now())
+  lastError    String?
+  lockedAt     DateTime?
+  startedAt    DateTime?
+  finishedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([status, nextRunAt])
+  @@index([type, createdAt(sort: Desc)])
+  @@index([accountId, createdAt(sort: Desc)])
+  @@index([targetType, targetId])
+}
+
+model SystemSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  @@index([updatedAt])
+}
+
+model Session {
+  id         String    @id @default(cuid())
+  userId     String
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  ip         String?
+  userAgent  String?
+  lastSeenAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([revokedAt])
+}
+
+model LoginAttempt {
+  id            String   @id @default(cuid())
+  email         String?
+  emailHash     String?
+  ip            String?
+  ipHash        String?
+  status        String // success, failure, locked
+  failureReason String?
   createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
 
-  account       Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  @@index([emailHash, createdAt(sort: Desc)])
+  @@index([ipHash, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+}
 
-  @@unique([accountId, uid])
+model UserMailboxPermission {
+  id        String   @id @default(cuid())
+  userId    String
+  accountId String
+  canRead   Boolean  @default(true)
+  canWrite  Boolean  @default(true)
+  canSend   Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, accountId])
+  @@index([accountId])
+}
+
+model UserGroup {
+  id           String   @id @default(cuid())
+  name         String   @unique
+  description  String?
+  roleTemplate String?
+  status       String   @default("active") // active, disabled
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  members     UserGroupMember[]
+  permissions UserGroupMailboxPermission[]
+
+  @@index([status])
+}
+
+model UserGroupMember {
+  id        String   @id @default(cuid())
+  groupId   String
+  userId    String
+  createdAt DateTime @default(now())
+
+  group UserGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, userId])
+  @@index([userId])
+}
+
+model UserGroupMailboxPermission {
+  id        String   @id @default(cuid())
+  groupId   String
+  accountId String
+  canRead   Boolean  @default(true)
+  canWrite  Boolean  @default(false)
+  canSend   Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  group   UserGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  account Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, accountId])
+  @@index([accountId])
+}
+
+model RemoteImagePreference {
+  id          String   @id @default(cuid())
+  userId      String
+  accountId   String?
+  senderEmail String?
+  scope       String // sender, account
+  key         String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key])
+  @@index([userId])
+  @@index([accountId])
+  @@index([senderEmail])
+}
+
+model Contact {
+  id          String    @id @default(cuid())
+  ownerUserId String?
+  scope       String    @default("personal") // personal, shared
+  email       String
+  displayName String?
+  company     String?
+  notes       String?
+  labelsJson  String    @default("[]")
+  source      String    @default("manual") // manual, history
+  lastSeenAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  owner User? @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+
+  @@unique([ownerUserId, email, scope])
+  @@index([scope, email])
+  @@index([ownerUserId, updatedAt(sort: Desc)])
+  @@index([lastSeenAt])
+}
+
+model MailSignature {
+  id          String   @id @default(cuid())
+  userId      String
+  accountId   String?
+  name        String
+  contentText String
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account Account? @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([userId, accountId])
+  @@index([userId, isDefault])
+}
+
+model MailTemplate {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  category  String?
+  subject   String?
+  bodyText  String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, updatedAt(sort: Desc)])
+  @@index([userId, category])
+}
+
+model MailRule {
+  id                     String   @id @default(cuid())
+  userId                 String
+  name                   String
+  status                 String   @default("active") // active, disabled
+  fromContains           String?
+  toContains             String?
+  subjectContains        String?
+  hasAttachment          Boolean?
+  addLabelsJson          String   @default("[]")
+  archive                Boolean  @default(false)
+  markRead               Boolean  @default(false)
+  flag                   Boolean  @default(false)
+  assignToAgentAccountId String?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  user       User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  executions MailRuleExecution[]
+
+  @@index([userId, status])
+  @@index([assignToAgentAccountId])
+}
+
+model MailRuleExecution {
+  id          String   @id @default(cuid())
+  ruleId      String
+  emailId     String
+  accountId   String
+  actionsJson String   @default("[]")
+  matchedAt   DateTime @default(now())
+
+  rule  MailRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  email Email    @relation(fields: [emailId], references: [id], onDelete: Cascade)
+
+  @@unique([ruleId, emailId])
+  @@index([accountId, matchedAt(sort: Desc)])
+  @@index([emailId])
+}
+
+model NotificationRule {
+  id              String   @id @default(cuid())
+  userId          String
+  name            String
+  status          String   @default("active") // active, disabled
+  accountId       String?
+  fromContains    String?
+  subjectContains String?
+  keyword         String?
+  browserEnabled  Boolean  @default(true)
+  webhookUrl      String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  logs NotificationLog[]
+
+  @@index([userId, status])
+  @@index([accountId])
+}
+
+model NotificationLog {
+  id           String   @id @default(cuid())
+  ruleId       String
+  userId       String
+  emailId      String
+  accountId    String
+  channel      String // browser, webhook
+  status       String // matched, sent, failed
+  errorSummary String?
+  createdAt    DateTime @default(now())
+
+  rule  NotificationRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  email Email            @relation(fields: [emailId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([accountId, createdAt(sort: Desc)])
+  @@index([emailId])
+}
+
+model Email {
+  id             String  @id @default(cuid())
+  accountId      String
+  messageId      String
+  inReplyTo      String?
+  referencesJson String  @default("[]")
+  uid            Int
+  folder         String  @default("inbox")
+
+  subject     String
+  fromName    String?
+  fromAddress String
+  to          String
+  cc          String?
+
+  date      DateTime
+  isRead    Boolean  @default(false)
+  isNew     Boolean  @default(true)
+  isFlagged Boolean  @default(false)
+  isDeleted Boolean  @default(false)
+
+  labelsJson       String  @default("[]")
+  hasAttachment    Boolean @default(false)
+  attachmentsJson  String  @default("[]")
+  remoteImagesJson String  @default("[]")
+  cidImagesJson    String  @default("[]")
+
+  snippet  String?
+  bodyText String?
+  bodyHtml String?
+
+  agentTicketStatus       String?
+  agentTicketAssignee     String?
+  agentTicketNote         String?
+  agentTicketClosedReason String?
+  agentTicketSlaAt        DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  account          Account             @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  attachments      MailAttachment[]
+  ruleExecutions   MailRuleExecution[]
+  notificationLogs NotificationLog[]
+
+  @@unique([accountId, folder, uid])
   @@index([accountId, date(sort: Desc)])
+  @@index([isNew, date(sort: Desc)])
+  @@index([accountId, isDeleted, isRead, date(sort: Desc)])
+  @@index([accountId, agentTicketStatus])
+  @@index([agentTicketSlaAt])
   @@index([messageId])
+  @@index([inReplyTo])
+}
+
+model SyncLog {
+  id        String    @id @default(cuid())
+  accountId String
+  status    String
+  mode      String // manual, scheduled, idle, test
+  message   String?
+  newCount  Int       @default(0)
+  startedAt DateTime  @default(now())
+  endedAt   DateTime?
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId, startedAt(sort: Desc)])
+}
+
+model SyncCursor {
+  id           String    @id @default(cuid())
+  accountId    String
+  folder       String
+  uidValidity  String?
+  lastUid      Int       @default(0)
+  lastSyncedAt DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, folder])
+  @@index([accountId, updatedAt(sort: Desc)])
+}
+
+model SentMessage {
+  id        String   @id @default(cuid())
+  accountId String
+  to        String
+  cc        String?
+  bcc       String?
+  subject   String
+  bodyText  String?
+  bodyHtml  String?
+  messageId String?
+  status    String   @default("sent")
+  error     String?
+  sentAt    DateTime @default(now())
+
+  account     Account          @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  attachments MailAttachment[]
+
+  @@index([accountId, sentAt(sort: Desc)])
+}
+
+model DraftMessage {
+  id        String   @id @default(cuid())
+  accountId String
+  to        String?
+  cc        String?
+  bcc       String?
+  subject   String?
+  bodyText  String?
+  bodyHtml  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  account     Account          @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  attachments MailAttachment[]
+
+  @@index([accountId, updatedAt(sort: Desc)])
+}
+
+model MailAttachment {
+  id             String   @id @default(cuid())
+  accountId      String
+  emailId        String?
+  sentMessageId  String?
+  draftMessageId String?
+  source         String   @default("incoming") // incoming, outgoing, draft
+  filename       String
+  contentType    String
+  size           Int
+  content        Bytes?
+  contentHash    String?
+  scanStatus     String   @default("pending") // pending, clean, infected, skipped
+  scanVerdict    String?
+  scanDetail     String?
+  scannedAt      DateTime?
+  contentId      String?
+  disposition    String?
+  createdAt      DateTime @default(now())
+
+  account      Account       @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  email        Email?        @relation(fields: [emailId], references: [id], onDelete: Cascade)
+  sentMessage  SentMessage?  @relation(fields: [sentMessageId], references: [id], onDelete: Cascade)
+  draftMessage DraftMessage? @relation(fields: [draftMessageId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+  @@index([emailId])
+  @@index([sentMessageId])
+  @@index([draftMessageId])
+  @@index([accountId, source, contentHash])
+  @@index([scanStatus])
 }

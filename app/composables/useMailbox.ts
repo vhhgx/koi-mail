@@ -1,0 +1,841 @@
+import { useDebounceFn, useIntervalFn } from '@vueuse/core'
+import { computed, ref, watch } from 'vue'
+import { escapeHtml, getErrorMessage } from '~/composables/useMailFormatters'
+import type {
+  AccountsResponse,
+  EmailDetail,
+  EmailDetailResponse,
+  EmailListItem,
+  EmailsResponse,
+  FoldersResponse,
+  NotificationRulesResponse,
+  TicketHistoryResponse,
+} from '~/types/mail'
+
+type MailboxView = 'new' | 'all' | 'history' | 'starred'
+
+const MAILBOX_STATE_KEY = 'lumina-mailbox-state'
+
+function normalizeMailboxView(value: unknown): MailboxView | null {
+  return value === 'new' || value === 'all' || value === 'history' || value === 'starred'
+    ? value
+    : null
+}
+
+function readStoredMailboxState() {
+  if (!import.meta.client) {
+    return null
+  }
+
+  try {
+    const parsed = JSON.parse(localStorage.getItem(MAILBOX_STATE_KEY) || '{}')
+    return {
+      view: normalizeMailboxView(parsed.view),
+      accountId: typeof parsed.accountId === 'string' && parsed.accountId ? parsed.accountId : null,
+      emailId: typeof parsed.emailId === 'string' && parsed.emailId ? parsed.emailId : null,
+      folder: typeof parsed.folder === 'string' && parsed.folder ? parsed.folder : 'all',
+    }
+  } catch {
+    return null
+  }
+}
+
+export function useMailbox() {
+  const route = useRoute()
+  const router = useRouter()
+  const storedState = readStoredMailboxState()
+  const initialView = normalizeMailboxView(route.query.view) ?? storedState?.view ?? 'new'
+  const initialAccountId = typeof route.query.accountId === 'string'
+    ? route.query.accountId
+    : storedState?.accountId ?? null
+  const initialEmailId = typeof route.query.emailId === 'string'
+    ? route.query.emailId
+    : storedState?.emailId ?? null
+  const initialFolder = typeof route.query.folder === 'string'
+    ? route.query.folder
+    : storedState?.folder ?? 'all'
+
+  const searchInput = ref('')
+  const searchQuery = ref('')
+  const advancedFilters = ref({
+    accountId: 'all',
+    from: '',
+    to: '',
+    subject: '',
+    dateFrom: '',
+    dateTo: '',
+    hasAttachment: 'all',
+  })
+  const agentQueueFilters = ref({
+    status: 'all' as 'all' | 'open' | 'in_progress' | 'waiting' | 'closed',
+    assignee: '',
+    assignedOnly: false,
+    sort: 'date_desc' as 'date_desc' | 'sla_asc' | 'sla_desc',
+  })
+  const mailboxView = ref<MailboxView>(initialView)
+  const selectedAccountId = ref<string | null>(initialAccountId)
+  const selectedEmailId = ref<string | null>(initialEmailId)
+  const selectedBatchEmailIds = ref<Set<string>>(new Set())
+  const selectedFolder = ref(initialFolder)
+  const showSettingsOverlay = ref(false)
+  const isSyncing = ref(false)
+  const isLiveRefreshing = ref(false)
+  const operationNotice = ref('')
+  const knownNewEmailIds = ref<Set<string>>(new Set())
+  const hasInitializedNewMailMonitor = ref(false)
+  const remoteImagesEnabledEmailIds = ref<Set<string>>(new Set())
+  const remoteImagesRefreshKey = ref(0)
+  const notificationRules = ref<NotificationRulesResponse['rules']>([])
+
+  watch(() => route.query, (query) => {
+    const oauth = typeof query.oauth === 'string' ? query.oauth : ''
+    if (oauth !== 'success' && oauth !== 'error') {
+      return
+    }
+
+    const provider = typeof query.provider === 'string' ? query.provider : 'OAuth'
+    const message = typeof query.message === 'string' ? query.message : ''
+    operationNotice.value = oauth === 'success'
+      ? `${provider} 已连接${message ? `：${message}` : ''}`
+      : `${provider} OAuth 失败${message ? `：${message}` : ''}`
+
+    const { oauth: _oauth, provider: _provider, message: _message, ...restQuery } = query
+    void router.replace({ query: restQuery })
+  }, { immediate: true })
+
+  const applySearch = useDebounceFn((value: string) => {
+    searchQuery.value = value.trim()
+  }, 220)
+
+  watch(searchInput, (value) => applySearch(value))
+
+  watch(() => route.query, (query) => {
+    const nextView = normalizeMailboxView(query.view)
+    if (nextView && nextView !== mailboxView.value) {
+      mailboxView.value = nextView
+    }
+    if (typeof query.accountId === 'string' && query.accountId !== selectedAccountId.value) {
+      selectedAccountId.value = query.accountId
+    }
+    if (typeof query.emailId === 'string' && query.emailId !== selectedEmailId.value) {
+      selectedEmailId.value = query.emailId
+    }
+    if (typeof query.folder === 'string' && query.folder !== selectedFolder.value) {
+      selectedFolder.value = query.folder
+    }
+  })
+
+  watch([mailboxView, selectedAccountId, selectedEmailId, selectedFolder], () => {
+    const state = {
+      view: mailboxView.value,
+      accountId: selectedAccountId.value,
+      emailId: selectedEmailId.value,
+      folder: selectedFolder.value,
+    }
+
+    if (import.meta.client) {
+      localStorage.setItem(MAILBOX_STATE_KEY, JSON.stringify(state))
+    }
+
+    const nextQuery = { ...route.query }
+    nextQuery.view = mailboxView.value
+
+    if (mailboxView.value === 'history' && selectedAccountId.value) {
+      nextQuery.accountId = selectedAccountId.value
+    } else {
+      delete nextQuery.accountId
+    }
+
+    if (selectedEmailId.value) {
+      nextQuery.emailId = selectedEmailId.value
+    } else {
+      delete nextQuery.emailId
+    }
+
+    if (selectedFolder.value !== 'all') {
+      nextQuery.folder = selectedFolder.value
+    } else {
+      delete nextQuery.folder
+    }
+
+    if (
+      nextQuery.view !== route.query.view
+      || nextQuery.accountId !== route.query.accountId
+      || nextQuery.emailId !== route.query.emailId
+      || nextQuery.folder !== route.query.folder
+    ) {
+      void router.replace({ query: nextQuery })
+    }
+  })
+
+  const folderAccountId = computed(() => mailboxView.value === 'history'
+    ? selectedAccountId.value
+    : advancedFilters.value.accountId !== 'all'
+      ? advancedFilters.value.accountId
+      : null)
+
+  const accountsFetch = useFetch<AccountsResponse>('/api/accounts', {
+    default: () => ({ accounts: [] }),
+  })
+
+  const emailsFetch = useFetch<EmailsResponse>('/api/emails', {
+    query: computed(() => ({
+      view: mailboxView.value,
+      accountId: mailboxView.value === 'history'
+        ? selectedAccountId.value ?? undefined
+        : advancedFilters.value.accountId !== 'all'
+          ? advancedFilters.value.accountId
+          : undefined,
+      folder: selectedFolder.value !== 'all' ? selectedFolder.value : undefined,
+      q: searchQuery.value || undefined,
+      from: advancedFilters.value.from || undefined,
+      to: advancedFilters.value.to || undefined,
+      subject: advancedFilters.value.subject || undefined,
+      dateFrom: advancedFilters.value.dateFrom || undefined,
+      dateTo: advancedFilters.value.dateTo || undefined,
+      hasAttachment: advancedFilters.value.hasAttachment !== 'all' ? advancedFilters.value.hasAttachment : undefined,
+      agentTicketStatus: agentQueueFilters.value.status !== 'all' ? agentQueueFilters.value.status : undefined,
+      agentTicketAssignee: agentQueueFilters.value.assignee || undefined,
+      assignedOnly: agentQueueFilters.value.assignedOnly ? 'true' : undefined,
+      sort: agentQueueFilters.value.sort !== 'date_desc' ? agentQueueFilters.value.sort : undefined,
+    })),
+    watch: [mailboxView, selectedAccountId, selectedFolder, searchQuery, advancedFilters, agentQueueFilters],
+    default: () => ({ emails: [] }),
+  })
+
+  const selectedEmailFetch = useAsyncData<EmailDetailResponse | null>(
+    'selected-email',
+    async () => {
+      if (!selectedEmailId.value) {
+        return null
+      }
+
+      return await $fetch<EmailDetailResponse>(`/api/emails/${selectedEmailId.value}`, {
+        query: remoteImagesEnabledEmailIds.value.has(selectedEmailId.value)
+          ? { loadImages: 'true' }
+          : undefined,
+      })
+    },
+    {
+      watch: [selectedEmailId, remoteImagesRefreshKey],
+      default: () => null,
+    },
+  )
+
+  const ticketHistoryFetch = useAsyncData<TicketHistoryResponse>(
+    'selected-email-ticket-history',
+    async () => {
+      if (!selectedEmailId.value) {
+        return { history: [] }
+      }
+
+      return await $fetch<TicketHistoryResponse>(`/api/emails/${selectedEmailId.value}/ticket/history`).catch(() => ({ history: [] }))
+    },
+    {
+      watch: [selectedEmailId],
+      default: () => ({ history: [] }),
+    },
+  )
+
+  const foldersFetch = useAsyncData<FoldersResponse>(
+    'mailbox-folders',
+    async () => {
+      try {
+        return await $fetch<FoldersResponse>('/api/folders', {
+          query: folderAccountId.value ? { accountId: folderAccountId.value } : undefined,
+        })
+      } catch {
+        return { folders: [] }
+      }
+    },
+    {
+      watch: [folderAccountId],
+      default: () => ({ folders: [] }),
+    },
+  )
+
+  const [
+    { data: accountsData, pending: accountsPending, refresh: refreshAccounts },
+    { data: emailsData, pending: emailsPending, refresh: refreshEmails },
+    { data: selectedEmailData, pending: detailPending, refresh: refreshDetail },
+    { data: ticketHistoryData, refresh: refreshTicketHistory },
+    { data: foldersData, refresh: refreshFolders },
+  ] = [accountsFetch, emailsFetch, selectedEmailFetch, ticketHistoryFetch, foldersFetch]
+
+  if (import.meta.client) {
+    $fetch<NotificationRulesResponse>('/api/notifications/rules')
+      .then((response) => {
+        notificationRules.value = response.rules
+      })
+      .catch(() => undefined)
+  }
+
+  const accounts = computed(() => accountsData.value?.accounts ?? [])
+
+  watch(
+    accounts,
+    (list) => {
+      if (!list.length) {
+        return
+      }
+
+      if (!selectedAccountId.value || !list.some((account) => account.id === selectedAccountId.value)) {
+        selectedAccountId.value = list[0].id
+      }
+    },
+    { immediate: true },
+  )
+
+  const emails = computed(() => emailsData.value?.emails ?? [])
+
+  watch(
+    emails,
+    (list) => {
+      const visibleIds = new Set(list.map((email) => email.id))
+      selectedBatchEmailIds.value = new Set([...selectedBatchEmailIds.value].filter((id) => visibleIds.has(id)))
+      if (!list.length) {
+        return
+      }
+
+      if (!selectedEmailId.value || !list.some((email) => email.id === selectedEmailId.value)) {
+        selectedEmailId.value = list[0].id
+      }
+    },
+    { immediate: true },
+  )
+
+  const selectedAccount = computed(() => accounts.value.find((account) => account.id === selectedAccountId.value) ?? null)
+  const dedicatedAgentAccounts = computed(() => accounts.value.filter((account) => account.isAgentDedicated))
+  const selectedEmail = computed(() => selectedEmailData.value?.email ?? emails.value.find((email) => email.id === selectedEmailId.value) ?? null)
+  const selectedTicketHistory = computed(() => ticketHistoryData.value?.history ?? [])
+  const folders = computed(() => foldersData.value?.folders ?? [])
+  const selectedEmailHasRemoteImages = computed(() => Boolean(selectedEmail.value?.remoteImages?.length))
+  const selectedEmailLoadsRemoteImages = computed(() => Boolean(
+    selectedEmail.value && (remoteImagesEnabledEmailIds.value.has(selectedEmail.value.id) || selectedEmail.value.remoteImagesAutoLoaded),
+  ))
+  const emailBodyHtml = computed(() => {
+    const email = selectedEmail.value
+    if (!email) {
+      return ''
+    }
+
+    return email.bodyHtml?.trim()
+      ? email.bodyHtml
+      : `<p>${escapeHtml(email.bodyText ?? email.snippet ?? '暂无内容。')}</p>`
+  })
+  const totalUnread = computed(() => accounts.value.reduce((sum, account) => sum + account.unreadCount, 0))
+  const starredCount = computed(() => emails.value.filter((email) => email.isFlagged).length)
+  const viewTitle = computed(() => {
+    if (mailboxView.value === 'new') return '新邮件'
+    if (mailboxView.value === 'all') return '全部邮件'
+    if (mailboxView.value === 'starred') return '星标邮件'
+    return selectedAccount.value?.email ?? '邮箱'
+  })
+  const visibleEmails = computed(() => emails.value.filter((email) => !email.isDeleted))
+
+  function updateNewMailMonitor(list: EmailListItem[], notify = true) {
+    const ids = new Set(list.map((email) => email.id))
+
+    if (!hasInitializedNewMailMonitor.value) {
+      knownNewEmailIds.value = ids
+      hasInitializedNewMailMonitor.value = true
+      return
+    }
+
+    const incoming = list.filter((email) => !knownNewEmailIds.value.has(email.id))
+    knownNewEmailIds.value = ids
+
+    if (notify && incoming.length) {
+      const accountCount = new Set(incoming.map((email) => email.accountId)).size
+      operationNotice.value = `${accountCount} 个邮箱收到 ${incoming.length} 封新邮件`
+      notifyBrowser(incoming)
+    }
+  }
+
+  function notifyBrowser(incoming: EmailListItem[]) {
+    if (!import.meta.client || !('Notification' in window)) return
+    const matched = incoming.filter((email) => notificationRules.value.some((rule) => matchesNotificationRule(rule, email)))
+    if (!matched.length) return
+
+    const send = () => {
+      for (const email of matched.slice(0, 5)) {
+        new Notification(email.subject || '新邮件', {
+          body: `${email.fromName ?? email.fromAddress}\n${email.snippet ?? email.account.email}`,
+          tag: `mail-${email.id}`,
+        })
+      }
+    }
+
+    if (Notification.permission === 'granted') {
+      send()
+    } else if (Notification.permission === 'default') {
+      Notification.requestPermission().then((permission) => {
+        if (permission === 'granted') send()
+      }).catch(() => undefined)
+    }
+  }
+
+  function matchesNotificationRule(rule: NotificationRulesResponse['rules'][number], email: EmailListItem) {
+    if (rule.status !== 'active' || !rule.browserEnabled) return false
+    if (rule.accountId && rule.accountId !== email.accountId) return false
+    if (rule.fromContains && !contains(`${email.fromName ?? ''} ${email.fromAddress}`, rule.fromContains)) return false
+    if (rule.subjectContains && !contains(email.subject, rule.subjectContains)) return false
+    if (rule.keyword && !contains(`${email.subject} ${email.snippet ?? ''}`, rule.keyword)) return false
+    return true
+  }
+
+  function contains(value: string, query: string) {
+    return value.toLowerCase().includes(query.toLowerCase())
+  }
+
+  function shouldKeepEmailInCurrentList(email: EmailListItem) {
+    if (email.isDeleted) return false
+    if (mailboxView.value === 'new') return email.isNew
+    if (mailboxView.value === 'starred') return email.isFlagged
+    if (mailboxView.value === 'history' && selectedAccountId.value && email.accountId !== selectedAccountId.value) return false
+    if (selectedFolder.value !== 'all' && email.folder !== selectedFolder.value) return false
+    return true
+  }
+
+  function updateAccountUnreadCount(accountId: string, delta: number) {
+    if (!delta || !accountsData.value) return
+
+    accountsData.value = {
+      ...accountsData.value,
+      accounts: accountsData.value.accounts.map((account) => account.id === accountId
+        ? { ...account, unreadCount: Math.max(0, account.unreadCount + delta) }
+        : account),
+    }
+  }
+
+  function takeMailboxSnapshot() {
+    return {
+      accounts: accountsData.value,
+      emails: emailsData.value,
+      selectedEmail: selectedEmailData.value,
+    }
+  }
+
+  function restoreMailboxSnapshot(snapshot: ReturnType<typeof takeMailboxSnapshot>) {
+    accountsData.value = snapshot.accounts
+    emailsData.value = snapshot.emails
+    selectedEmailData.value = snapshot.selectedEmail
+  }
+
+  function patchEmailInLocalState(id: string, patch: Partial<EmailDetail>) {
+    const currentList = emailsData.value?.emails ?? []
+    const previousListEmail = currentList.find((email) => email.id === id)
+    const previousDetailEmail = selectedEmailData.value?.email?.id === id ? selectedEmailData.value.email : null
+    const previousEmail = previousListEmail ?? previousDetailEmail
+    const updatedEmail = previousEmail ? { ...previousEmail, ...patch } : null
+
+    if (previousListEmail && updatedEmail) {
+      emailsData.value = {
+        ...(emailsData.value ?? { emails: [] }),
+        emails: currentList
+          .map((email) => email.id === id ? { ...email, ...patch } : email)
+          .filter(shouldKeepEmailInCurrentList),
+      }
+    }
+
+    if (previousDetailEmail && updatedEmail && selectedEmailData.value) {
+      selectedEmailData.value = {
+        ...selectedEmailData.value,
+        email: updatedEmail,
+      }
+    }
+
+    if (previousEmail && updatedEmail && previousEmail.isRead !== updatedEmail.isRead) {
+      updateAccountUnreadCount(updatedEmail.accountId, updatedEmail.isRead ? -1 : 1)
+    }
+  }
+
+  watch(
+    [emails, mailboxView],
+    ([list, view]) => {
+      if (view === 'new') {
+        updateNewMailMonitor(list)
+      }
+    },
+    { immediate: true },
+  )
+
+  watch([selectedAccountId, mailboxView], () => {
+    selectedFolder.value = 'all'
+    if (mailboxView.value === 'history') {
+      advancedFilters.value.accountId = 'all'
+    }
+  })
+
+  watch(folders, (list) => {
+    if (selectedFolder.value !== 'all' && !list.some((folder) => folder.path === selectedFolder.value)) {
+      selectedFolder.value = 'all'
+    }
+  })
+
+  async function refreshMailboxState() {
+    await Promise.all([refreshEmails(), refreshAccounts(), refreshDetail(), refreshTicketHistory(), refreshFolders()])
+  }
+
+  async function updateSelectedEmail(payload: {
+    isRead?: boolean
+    isFlagged?: boolean
+    isDeleted?: boolean
+    isNew?: boolean
+    folder?: string
+    labels?: string[]
+  }) {
+    if (!selectedEmail.value) {
+      return
+    }
+
+    const emailId = selectedEmail.value.id
+    const snapshot = takeMailboxSnapshot()
+    patchEmailInLocalState(emailId, payload)
+
+    const response = await $fetch<{ email?: EmailDetail, remoteSync?: { ok: boolean, skipped?: boolean, error?: string } }>(`/api/emails/${emailId}`, {
+      method: 'PATCH',
+      body: payload,
+    }).catch((error) => {
+      restoreMailboxSnapshot(snapshot)
+      operationNotice.value = `更新失败：${getErrorMessage(error)}`
+      return null
+    })
+
+    if (!response) {
+      return
+    }
+
+    if (response.remoteSync?.error) {
+      operationNotice.value = `已在本地更新；远端同步失败：${response.remoteSync.error}`
+    }
+
+    patchEmailInLocalState(emailId, response.email ?? payload)
+  }
+
+  async function updateSelectedTicket(payload: {
+    status: 'open' | 'in_progress' | 'waiting' | 'closed'
+    assignee?: string | null
+    note?: string | null
+    closedReason?: string | null
+    slaAt?: string | null
+  }) {
+    if (!selectedEmail.value) {
+      return
+    }
+
+    const response = await $fetch<EmailDetailResponse>(`/api/emails/${selectedEmail.value.id}/ticket`, {
+      method: 'PATCH',
+      body: payload,
+    }).catch((error) => {
+      operationNotice.value = `处理状态更新失败：${getErrorMessage(error)}`
+      return null
+    })
+
+    if (!response) {
+      return
+    }
+
+    operationNotice.value = '处理状态已更新'
+    await refreshMailboxState()
+  }
+
+  async function selectEmail(email: EmailListItem) {
+    selectedEmailId.value = email.id
+
+    if (!email.isRead || email.isNew) {
+      const snapshot = takeMailboxSnapshot()
+      patchEmailInLocalState(email.id, { isRead: true, isNew: false })
+
+      const response = await $fetch<{ email?: EmailDetail }>(`/api/emails/${email.id}`, {
+        method: 'PATCH',
+        body: { isRead: true, isNew: false },
+      }).catch((error) => {
+        restoreMailboxSnapshot(snapshot)
+        operationNotice.value = `已读状态更新失败：${getErrorMessage(error)}`
+        return null
+      })
+
+      if (response) {
+        patchEmailInLocalState(email.id, response.email ?? { isRead: true, isNew: false })
+      }
+    }
+  }
+
+  function toggleBatchEmail(email: EmailListItem) {
+    const next = new Set(selectedBatchEmailIds.value)
+    if (next.has(email.id)) {
+      next.delete(email.id)
+    } else {
+      next.add(email.id)
+    }
+    selectedBatchEmailIds.value = next
+  }
+
+  function clearBatchSelection() {
+    selectedBatchEmailIds.value = new Set()
+  }
+
+  async function runBatchOperation(action: 'mark-read' | 'mark-unread' | 'flag' | 'unflag' | 'archive' | 'delete') {
+    const ids = [...selectedBatchEmailIds.value]
+    if (!ids.length) {
+      return
+    }
+
+    try {
+      const response = await $fetch<{ successCount: number, failureCount: number }>('/api/emails/batch', {
+        method: 'POST',
+        body: { ids, action },
+      })
+      operationNotice.value = response.failureCount
+        ? `批量操作完成：成功 ${response.successCount} 封，失败 ${response.failureCount} 封`
+        : `批量操作完成：成功 ${response.successCount} 封`
+      clearBatchSelection()
+      await refreshMailboxState()
+    } catch (error) {
+      operationNotice.value = `批量操作失败：${getErrorMessage(error)}`
+    }
+  }
+
+  async function runBatchTicketOperation(payload: {
+    status: 'open' | 'in_progress' | 'waiting' | 'closed'
+    assignee?: string | null
+    closedReason?: string | null
+    slaAt?: string | null
+  }) {
+    const ids = [...selectedBatchEmailIds.value]
+    if (!ids.length) {
+      return
+    }
+
+    try {
+      const response = await $fetch<{ successCount: number, failureCount: number }>('/api/emails/tickets/batch', {
+        method: 'POST',
+        body: { ids, ...payload },
+      })
+      operationNotice.value = response.failureCount
+        ? `批量处理状态完成：成功 ${response.successCount} 封，失败 ${response.failureCount} 封`
+        : `批量处理状态完成：成功 ${response.successCount} 封`
+      clearBatchSelection()
+      await refreshMailboxState()
+    } catch (error) {
+      operationNotice.value = `批量处理状态失败：${getErrorMessage(error)}`
+    }
+  }
+
+  async function runEmailOperation(email: EmailListItem, action: 'mark-read' | 'mark-unread' | 'flag' | 'unflag' | 'archive' | 'delete') {
+    const payload = {
+      'mark-read': { isRead: true, isNew: false },
+      'mark-unread': { isRead: false },
+      flag: { isFlagged: true },
+      unflag: { isFlagged: false },
+      archive: { folder: 'Archive', isDeleted: false, isNew: false, labels: ['Archive'] },
+      delete: { isDeleted: true },
+    }[action]
+
+    const snapshot = takeMailboxSnapshot()
+    patchEmailInLocalState(email.id, payload)
+
+    try {
+      const response = await $fetch<{ email?: EmailDetail, remoteSync?: { ok: boolean, skipped?: boolean, error?: string } }>(`/api/emails/${email.id}`, {
+        method: 'PATCH',
+        body: payload,
+      })
+      patchEmailInLocalState(email.id, response.email ?? payload)
+      if (response.remoteSync?.error) {
+        operationNotice.value = `已在本地更新；远端同步失败：${response.remoteSync.error}`
+      }
+    } catch (error) {
+      restoreMailboxSnapshot(snapshot)
+      operationNotice.value = `邮件操作失败：${getErrorMessage(error)}`
+    }
+  }
+
+  async function assignSelectedToAgentMailbox(targetAccountId: string) {
+    const ids = [...selectedBatchEmailIds.value]
+    if (!ids.length || !targetAccountId) {
+      return
+    }
+
+    try {
+      const response = await $fetch<{
+        successCount: number
+        skippedCount: number
+        failureCount: number
+        targetAccount: { email: string }
+      }>('/api/emails/assign-to-agent-mailbox', {
+        method: 'POST',
+        body: { ids, targetAccountId },
+      })
+      operationNotice.value = response.failureCount
+        ? `人工分派完成：成功 ${response.successCount} 封，跳过 ${response.skippedCount} 封，失败 ${response.failureCount} 封`
+        : `已分派 ${response.successCount} 封邮件到 ${response.targetAccount.email}${response.skippedCount ? `，跳过 ${response.skippedCount} 封重复邮件` : ''}`
+      clearBatchSelection()
+      await refreshMailboxState()
+    } catch (error) {
+      operationNotice.value = `人工分派失败：${getErrorMessage(error)}`
+    }
+  }
+
+  async function loadRemoteImagesForSelectedEmail() {
+    if (!selectedEmail.value) {
+      return
+    }
+
+    remoteImagesEnabledEmailIds.value = new Set([...remoteImagesEnabledEmailIds.value, selectedEmail.value.id])
+    remoteImagesRefreshKey.value += 1
+    await refreshDetail()
+  }
+
+  async function alwaysLoadRemoteImagesForSelectedEmail(scope: 'sender' | 'account') {
+    if (!selectedEmail.value) {
+      return
+    }
+
+    try {
+      await $fetch('/api/remote-images/preferences', {
+        method: 'POST',
+        body: {
+          emailId: selectedEmail.value.id,
+          scope,
+        },
+      })
+      operationNotice.value = scope === 'sender'
+        ? '已设置：始终显示此发件人的远程图片'
+        : '已设置：始终显示此邮箱的远程图片'
+      remoteImagesEnabledEmailIds.value = new Set([...remoteImagesEnabledEmailIds.value, selectedEmail.value.id])
+      remoteImagesRefreshKey.value += 1
+      await refreshDetail()
+    } catch (error) {
+      operationNotice.value = `保存图片偏好失败：${getErrorMessage(error)}`
+    }
+  }
+
+  const markUnread = async () => updateSelectedEmail({ isRead: false })
+  const toggleFlag = async () => updateSelectedEmail({ isFlagged: !selectedEmail.value?.isFlagged })
+  const archiveEmail = async () => updateSelectedEmail({
+    folder: 'Archive',
+    isDeleted: false,
+    isNew: false,
+    labels: ['Archive'],
+  })
+
+  async function syncAllMailboxes() {
+    isSyncing.value = true
+    operationNotice.value = ''
+    try {
+      const response = await $fetch<{ results: Array<{ ok: boolean, newCount?: number, error?: string }> }>('/api/sync', { method: 'POST' })
+      const newCount = response.results.reduce((sum, result) => sum + (result.newCount ?? 0), 0)
+      const failed = response.results.filter((result) => !result.ok)
+      operationNotice.value = failed.length
+        ? `同步完成，但有 ${failed.length} 个错误`
+        : `同步完成，新增 ${newCount} 封邮件`
+      await refreshMailboxState()
+    } catch (error) {
+      operationNotice.value = `同步失败：${getErrorMessage(error)}`
+    } finally {
+      isSyncing.value = false
+    }
+  }
+
+  function openComposeDialog() {
+    const accountId = selectedAccountId.value ?? accounts.value[0]?.id
+    void navigateTo(accountId ? `/compose?accountId=${encodeURIComponent(accountId)}` : '/compose')
+  }
+
+  function resetAdvancedFilters() {
+    advancedFilters.value = {
+      accountId: 'all',
+      from: '',
+      to: '',
+      subject: '',
+      dateFrom: '',
+      dateTo: '',
+      hasAttachment: 'all',
+    }
+  }
+
+  function replyToSelectedEmail() {
+    const email = selectedEmail.value
+    if (!email) {
+      return
+    }
+
+    void navigateTo(`/compose?replyTo=${encodeURIComponent(email.id)}`)
+  }
+
+  async function refreshLiveMailboxState() {
+    if (isLiveRefreshing.value) {
+      return
+    }
+
+    if (import.meta.client && document.visibilityState === 'hidden') {
+      return
+    }
+
+    isLiveRefreshing.value = true
+    try {
+      const [newMail] = await Promise.all([
+        $fetch<EmailsResponse>('/api/emails', { query: { view: 'new' } }),
+        refreshEmails(),
+        refreshAccounts(),
+      ])
+
+      updateNewMailMonitor(newMail.emails)
+    } finally {
+      isLiveRefreshing.value = false
+    }
+  }
+
+  useIntervalFn(refreshLiveMailboxState, 30_000, {
+    immediate: false,
+  })
+
+  return {
+    searchInput,
+    advancedFilters,
+    agentQueueFilters,
+    mailboxView,
+    selectedAccountId,
+    selectedEmailId,
+    selectedBatchEmailIds,
+    selectedFolder,
+    showSettingsOverlay,
+    isSyncing,
+    operationNotice,
+    accountsPending,
+    emailsPending,
+    detailPending,
+    accounts,
+    selectedAccount,
+    dedicatedAgentAccounts,
+    selectedEmail,
+    selectedTicketHistory,
+    folders,
+    emailBodyHtml,
+    selectedEmailHasRemoteImages,
+    selectedEmailLoadsRemoteImages,
+    totalUnread,
+    starredCount,
+    viewTitle,
+    visibleEmails,
+    selectEmail,
+    toggleBatchEmail,
+    clearBatchSelection,
+    runBatchOperation,
+    runBatchTicketOperation,
+    runEmailOperation,
+    assignSelectedToAgentMailbox,
+    markUnread,
+    toggleFlag,
+    archiveEmail,
+    updateSelectedEmail,
+    updateSelectedTicket,
+    syncAllMailboxes,
+    openComposeDialog,
+    replyToSelectedEmail,
+    loadRemoteImagesForSelectedEmail,
+    alwaysLoadRemoteImagesForSelectedEmail,
+    resetAdvancedFilters,
+  }
+}
