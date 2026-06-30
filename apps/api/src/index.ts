@@ -1776,6 +1776,200 @@ router.get('/api/agent/messages/:id', async (ctx) => {
   }
 })
 
+router.patch('/api/agent/messages/:id', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '邮件 ID 不能为空', 'EMAIL_ID_REQUIRED')
+  const { agent, accountId } = await requireAgentEmailPermission(ctx, id, 'canWrite')
+  const body = normalizeAgentEmailUpdatePayload(ctx.request.body)
+  if (body.isDeleted === true) {
+    await requireAgentEmailPermission(ctx, id, 'canDelete')
+  }
+
+  const existing = await prisma.email.findUnique({
+    where: { id },
+    select: { folder: true },
+  })
+  if (!existing) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+
+  const remotePayload = {
+    ...(typeof body.isRead === 'boolean' ? { isRead: body.isRead } : {}),
+    ...(typeof body.isFlagged === 'boolean' ? { isFlagged: body.isFlagged } : {}),
+    ...(typeof body.isDeleted === 'boolean' ? { isDeleted: body.isDeleted } : {}),
+    ...(body.folder ? { folder: body.folder, sourceFolder: existing.folder } : {}),
+  }
+  const updated = await prisma.email.update({
+    where: { id },
+    data: {
+      ...(typeof body.isRead === 'boolean' ? { isRead: body.isRead } : {}),
+      ...(typeof body.isRead === 'boolean' && body.isRead ? { isNew: false } : {}),
+      ...(typeof body.isNew === 'boolean' ? { isNew: body.isNew } : {}),
+      ...(typeof body.isFlagged === 'boolean' ? { isFlagged: body.isFlagged } : {}),
+      ...(typeof body.isDeleted === 'boolean' ? { isDeleted: body.isDeleted } : {}),
+      ...(body.folder ? { folder: body.folder } : {}),
+      ...(Array.isArray(body.labels) ? { labelsJson: JSON.stringify(body.labels) } : {}),
+    },
+    include: {
+      account: {
+        select: { id: true, email: true, provider: true, displayName: true },
+      },
+    },
+  })
+  const remoteSync = Object.keys(remotePayload).length > 0
+    ? { ok: true, skipped: true, reason: 'koa-local-update' }
+    : { ok: true, skipped: true, reason: 'no-remote-state-change' }
+
+  await auditAgentSuccessLocal(ctx, agent, {
+    action: 'agent.message.update',
+    targetType: 'email',
+    targetId: id,
+    accountId,
+    metadata: { fields: Object.keys(body), remoteSync },
+  })
+
+  ctx.body = {
+    message: {
+      ...mapEmailRecord(updated),
+      bodyHtml: undefined,
+      bodyText: undefined,
+      account: updated.account,
+      untrustedContent: true,
+    },
+    remoteSync,
+  }
+})
+
+router.delete('/api/agent/messages/:id', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '邮件 ID 不能为空', 'EMAIL_ID_REQUIRED')
+  const { agent, accountId } = await requireAgentEmailPermission(ctx, id, 'canDelete')
+  const existing = await prisma.email.findUnique({
+    where: { id },
+    select: { id: true, accountId: true, subject: true, fromAddress: true, isDeleted: true },
+  })
+  if (!existing || existing.isDeleted) {
+    throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+  }
+
+  const operationId = normalizeOptionalQueryString(ctx.query.operationId, 120)
+  const confirmed = await assertConfirmedAgentDeleteMessageLocal(operationId, agent, existing)
+  if (!confirmed) {
+    const operation = await createAgentDeleteMessageOperationLocal(ctx, agent, existing)
+    ctx.body = { ok: false, requiresConfirmation: true, operation }
+    return
+  }
+
+  const updated = await prisma.email.update({
+    where: { id },
+    data: { isDeleted: true, isNew: false },
+    include: {
+      account: {
+        select: { id: true, email: true, provider: true, displayName: true },
+      },
+    },
+  })
+  const remoteSync = { ok: true, skipped: true, reason: 'koa-local-update' }
+
+  await auditAgentSuccessLocal(ctx, agent, {
+    action: 'agent.message.delete',
+    targetType: 'email',
+    targetId: id,
+    accountId,
+    metadata: { remoteSync },
+  })
+
+  ctx.body = {
+    message: {
+      ...mapEmailRecord(updated),
+      bodyHtml: undefined,
+      bodyText: undefined,
+      account: updated.account,
+      untrustedContent: true,
+    },
+    remoteSync,
+  }
+})
+
+router.post('/api/agent/messages/batch', async (ctx) => {
+  const agent = await requireAgent(ctx)
+  const body = asRecord(ctx.request.body)
+  const ids = normalizeBatchEmailIds(body.ids)
+  const action = normalizeBatchEmailAction(body.action)
+  const operationId = typeof body.operationId === 'string' ? body.operationId : null
+  const { accountId, emails } = await loadAgentBatchEmailsLocal(ids)
+
+  await assertAgentAccountPermissionLocal(ctx, agent, accountId, 'canWrite')
+  if (action === 'delete') {
+    await assertAgentAccountPermissionLocal(ctx, agent, accountId, 'canDelete')
+  }
+
+  const confirmed = await assertConfirmedAgentBatchMessagesLocal(operationId, agent, accountId, ids, action)
+  if (!confirmed) {
+    const operation = await createAgentBatchMessagesOperationLocal(ctx, agent, accountId, emails, action)
+    ctx.body = { ok: false, requiresConfirmation: true, operation }
+    return
+  }
+
+  const response = await applyBatchEmailOperationLocal(ids, action)
+  await markAgentOperationExecutedLocal(operationId)
+  await auditAgentSuccessLocal(ctx, agent, {
+    action: 'agent.messages.batch',
+    targetType: 'email',
+    accountId,
+    metadata: {
+      action,
+      requestedCount: ids.length,
+      successCount: response.successCount,
+      failureCount: response.failureCount,
+    },
+  })
+
+  ctx.body = response
+})
+
+router.post('/api/agent/drafts', async (ctx) => {
+  const agent = await requireAgent(ctx)
+  const body = asRecord(ctx.request.body)
+  const input = normalizeAgentDraftPayloadLocal(body)
+  const accountResolution = await resolveAgentAccountForActionLocal(ctx, agent, input.accountId, 'canSend')
+  await assertWritableAccount(accountResolution.accountId)
+  const payload = normalizeDraftCreatePayload({ ...input, accountId: accountResolution.accountId })
+  const attachments = normalizeOutgoingAttachmentsLocal(body.attachments)
+
+  const draft = await prisma.draftMessage.create({
+    data: payload,
+    include: { attachments: true },
+  })
+  await replaceDraftAttachmentsLocal(draft.id, draft.accountId, attachments)
+  const uploadedAttachmentIds = normalizeAttachmentIdsLocal(body.draftAttachmentIds ?? [])
+  if (uploadedAttachmentIds.length) {
+    await attachDraftAttachmentIdsLocal(draft.id, draft.accountId, uploadedAttachmentIds)
+  }
+  const updatedDraft = await prisma.draftMessage.findUniqueOrThrow({
+    where: { id: draft.id },
+    include: { attachments: true },
+  })
+
+  await auditAgentSuccessLocal(ctx, agent, {
+    action: 'agent.draft.create',
+    targetType: 'draftMessage',
+    targetId: draft.id,
+    accountId: payload.accountId,
+    metadata: {
+      to: payload.to,
+      subject: payload.subject,
+      attachmentCount: attachments.length + uploadedAttachmentIds.length,
+    },
+  })
+
+  ctx.body = {
+    draft: {
+      ...updatedDraft,
+      attachments: updatedDraft.attachments.map((attachment) => mapAttachmentRecord(attachment as unknown as Record<string, unknown>)),
+    },
+    accountResolution,
+  }
+})
+
 router.get('/api/agent/attachments/:id/download', async (ctx) => {
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '附件 ID 不能为空', 'ATTACHMENT_ID_REQUIRED')
@@ -5091,6 +5285,46 @@ async function assertAgentAccountPermissionLocal(ctx: Koa.Context, agent: AgentI
   }
 }
 
+async function resolveAgentAccountForActionLocal(ctx: Koa.Context, agent: AgentIdentity, requestedAccountId: string | null | undefined, permission: AgentPermissionName) {
+  if (requestedAccountId) {
+    await assertAgentAccountPermissionLocal(ctx, agent, requestedAccountId, permission)
+    return { accountId: requestedAccountId, inferred: false, reason: 'explicit' }
+  }
+
+  const defaultSenderAccountIds = permission === 'canSend'
+    ? await getAgentDefaultSenderAccountIdsLocal(agent.id, permission)
+    : []
+  if (defaultSenderAccountIds.length === 1) {
+    return { accountId: defaultSenderAccountIds[0], inferred: true, reason: 'default_sender' }
+  }
+  if (defaultSenderAccountIds.length > 1) {
+    throw createHttpError(400, 'Agent 默认发件邮箱配置不唯一，请在设置中心修正', 'AGENT_DEFAULT_SENDER_AMBIGUOUS', {
+      accountIds: defaultSenderAccountIds,
+      permission,
+    })
+  }
+
+  const dedicatedDefaultAccountIds = permission === 'canSend'
+    ? await getAgentDefaultAccountIdsLocal(agent.id, permission)
+    : []
+  if (dedicatedDefaultAccountIds.length === 1) {
+    return { accountId: dedicatedDefaultAccountIds[0], inferred: true, reason: 'dedicated_default' }
+  }
+
+  const authorizedAccountIds = await getAgentAuthorizedAccountIdsLocal(agent.id, permission)
+  if (!authorizedAccountIds.length) {
+    throw createHttpError(403, 'Agent 没有可用的邮箱操作权限', 'AGENT_MAILBOX_PERMISSION_REQUIRED', { permission })
+  }
+  if (authorizedAccountIds.length === 1) {
+    return { accountId: authorizedAccountIds[0], inferred: true, reason: 'single_authorized' }
+  }
+
+  throw createHttpError(400, 'Agent 已授权多个邮箱，请指定 accountId 或设置默认发件邮箱', 'AGENT_ACCOUNT_REQUIRED', {
+    permission,
+    accountIds: authorizedAccountIds,
+  })
+}
+
 async function requireAgentEmailPermission(ctx: Koa.Context, emailId: string, permission: AgentPermissionName = 'canRead') {
   const email = await prisma.email.findUnique({
     where: { id: emailId },
@@ -5153,6 +5387,124 @@ function normalizeQueryBoolean(value: unknown) {
   if (item === 'true') return true
   if (item === 'false') return false
   return null
+}
+
+function normalizeAgentDraftPayloadLocal(input: Record<string, unknown>) {
+  return {
+    ...input,
+    accountId: typeof input.accountId === 'undefined' || input.accountId === null || input.accountId === ''
+      ? null
+      : normalizeRequiredString(input.accountId, 'accountId', 80),
+  }
+}
+
+function normalizeAgentEmailUpdatePayload(input: unknown) {
+  const body = asRecord(input)
+  const payload: {
+    isRead?: boolean
+    isNew?: boolean
+    isFlagged?: boolean
+    isDeleted?: boolean
+    folder?: string
+    labels?: string[]
+  } = {}
+  if (typeof body.isRead !== 'undefined') payload.isRead = normalizeStrictBoolean(body.isRead, 'isRead')
+  if (typeof body.isNew !== 'undefined') payload.isNew = normalizeStrictBoolean(body.isNew, 'isNew')
+  if (typeof body.isFlagged !== 'undefined') payload.isFlagged = normalizeStrictBoolean(body.isFlagged, 'isFlagged')
+  if (typeof body.isDeleted !== 'undefined') payload.isDeleted = normalizeStrictBoolean(body.isDeleted, 'isDeleted')
+  if (typeof body.folder !== 'undefined') payload.folder = normalizeAgentMailboxFolder(body.folder)
+  if (typeof body.labels !== 'undefined') payload.labels = normalizeAgentLabels(body.labels)
+  return payload
+}
+
+function normalizeStrictBoolean(value: unknown, field: string) {
+  if (typeof value !== 'boolean') {
+    throw createHttpError(400, `${field} 必须是布尔值`, 'BOOLEAN_INVALID', { field })
+  }
+  return value
+}
+
+function normalizeAgentMailboxFolder(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw createHttpError(400, '邮件文件夹不能为空', 'EMAIL_FOLDER_REQUIRED')
+  }
+  const folder = value.trim()
+  if (folder.length > 255 || /[\u0000-\u001f]/.test(folder)) {
+    throw createHttpError(400, '邮件文件夹格式不正确', 'EMAIL_FOLDER_INVALID')
+  }
+  return folder
+}
+
+function normalizeAgentLabels(value: unknown) {
+  if (!Array.isArray(value)) {
+    throw createHttpError(400, '标签必须是数组', 'LABELS_INVALID')
+  }
+  if (value.length > 20) {
+    throw createHttpError(400, '标签数量不能超过 20 个', 'LABELS_INVALID', { max: 20 })
+  }
+  return value.map((label) => {
+    if (typeof label !== 'string' || !label.trim()) {
+      throw createHttpError(400, '标签不能为空', 'LABEL_INVALID')
+    }
+    const normalized = label.trim()
+    if (normalized.length > 80 || /[\u0000-\u001f]/.test(normalized)) {
+      throw createHttpError(400, '标签格式不正确', 'LABEL_INVALID')
+    }
+    return normalized
+  })
+}
+
+function normalizeAttachmentIdsLocal(ids: unknown) {
+  if (!Array.isArray(ids)) {
+    throw createHttpError(400, '附件 ID 必须是数组', 'ATTACHMENT_IDS_INVALID')
+  }
+  if (ids.length > MAX_ATTACHMENT_COUNT) {
+    throw createHttpError(400, `附件数量不能超过 ${MAX_ATTACHMENT_COUNT} 个`, 'ATTACHMENTS_TOO_MANY', { max: MAX_ATTACHMENT_COUNT })
+  }
+  return [...new Set(ids.map((id) => typeof id === 'string' ? id.trim() : '').filter(Boolean))]
+}
+
+async function replaceDraftAttachmentsLocal(draftMessageId: string, accountId: string, attachments: OutgoingAttachment[]) {
+  await prisma.mailAttachment.deleteMany({ where: { draftMessageId } })
+  for (const attachment of attachments) {
+    const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content)
+    await prisma.mailAttachment.create({
+      data: {
+        accountId,
+        draftMessageId,
+        source: 'draft',
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        size: attachment.size,
+        content: new Uint8Array(attachment.content),
+        contentHash: getAttachmentContentHashLocal(attachment.content),
+        ...scan,
+      },
+    })
+  }
+}
+
+async function attachDraftAttachmentIdsLocal(draftMessageId: string, accountId: string, ids: string[]) {
+  const normalizedIds = normalizeAttachmentIdsLocal(ids)
+  if (!normalizedIds.length) return []
+  const records = await prisma.mailAttachment.findMany({
+    where: {
+      id: { in: normalizedIds },
+      accountId,
+      source: 'draft',
+      OR: [{ draftMessageId }, { draftMessageId: null }],
+    },
+  })
+  const found = new Set(records.map((record) => record.id))
+  const missing = normalizedIds.filter((id) => !found.has(id))
+  if (missing.length) {
+    throw createHttpError(400, '附件不存在、无权使用或不属于当前发件邮箱', 'ATTACHMENT_REFERENCE_INVALID', { ids: missing })
+  }
+  await prisma.mailAttachment.updateMany({
+    where: { id: { in: normalizedIds }, accountId, source: 'draft' },
+    data: { draftMessageId },
+  })
+  return records
 }
 
 async function assertConfirmedAgentAttachmentDownloadLocal(operationId: string | null | undefined, agent: AgentIdentity, attachment: {
@@ -5268,6 +5620,174 @@ function createAttachmentConfirmationStatusErrorLocal(status: string) {
     reason: 'not_confirmed',
     retryable: true,
   })
+}
+
+async function assertConfirmedAgentDeleteMessageLocal(operationId: string | null | undefined, agent: AgentIdentity, email: {
+  id: string
+  accountId: string
+}) {
+  if (!operationId) return false
+  const operation = await prisma.agentOperation.findUnique({ where: { id: operationId } })
+  if (!operation || operation.agentAppId !== agent.id || operation.type !== 'delete_message' || operation.targetId !== email.id || operation.accountId !== email.accountId) {
+    throw createHttpError(403, '删除确认操作不匹配', 'AGENT_DELETE_CONFIRMATION_MISMATCH')
+  }
+  await assertConfirmedAgentOperationStatusLocal(operation, 'delete')
+  return true
+}
+
+async function createAgentDeleteMessageOperationLocal(ctx: Koa.Context, agent: AgentIdentity, email: {
+  id: string
+  accountId: string
+  subject: string
+  fromAddress: string
+}) {
+  const operation = await prisma.agentOperation.create({
+    data: {
+      agentAppId: agent.id,
+      type: 'delete_message',
+      status: 'pending',
+      accountId: email.accountId,
+      targetType: 'email',
+      targetId: email.id,
+      payloadJson: JSON.stringify({ emailId: email.id, source: 'agent-api' }),
+      summaryJson: JSON.stringify({
+        agentName: agent.name,
+        accountId: email.accountId,
+        emailId: email.id,
+        subject: email.subject,
+        fromAddress: email.fromAddress,
+        risks: ['Agent 将删除邮件，请确认邮件来源和业务必要性。'],
+      }),
+      riskLevel: 'high',
+      expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+    },
+  })
+  await auditAgentSuccessLocal(ctx, agent, {
+    action: 'agent.message.delete.pending',
+    targetType: 'agentOperation',
+    targetId: operation.id,
+    accountId: email.accountId,
+    metadata: { emailId: email.id, subject: email.subject },
+  })
+  return serializeAgentOperation(operation)
+}
+
+async function loadAgentBatchEmailsLocal(ids: string[]) {
+  const emails = await prisma.email.findMany({
+    where: { id: { in: ids }, isDeleted: false },
+    select: { id: true, accountId: true, subject: true, fromAddress: true },
+  })
+  if (emails.length !== ids.length) {
+    throw createHttpError(404, '部分邮件不存在', 'EMAIL_NOT_FOUND')
+  }
+  const accountIds = [...new Set(emails.map((email) => email.accountId))]
+  if (accountIds.length !== 1) {
+    throw createHttpError(400, 'Agent 批量操作一次只能处理同一个邮箱账号下的邮件', 'AGENT_BATCH_SINGLE_ACCOUNT_REQUIRED')
+  }
+  return { accountId: accountIds[0], emails }
+}
+
+async function assertConfirmedAgentBatchMessagesLocal(operationId: string | null | undefined, agent: AgentIdentity, accountId: string, ids: string[], action: ReturnType<typeof normalizeBatchEmailAction>) {
+  if (!operationId) return false
+  const operation = await prisma.agentOperation.findUnique({ where: { id: operationId } })
+  const payload = parseAgentBatchPayload(operation?.payloadJson)
+  if (!operation || operation.agentAppId !== agent.id || operation.type !== 'batch_messages' || operation.accountId !== accountId || payload.action !== action || !sameIds(payload.ids, ids)) {
+    throw createHttpError(403, '批量操作确认不匹配', 'AGENT_BATCH_CONFIRMATION_MISMATCH')
+  }
+  await assertConfirmedAgentOperationStatusLocal(operation, 'batch')
+  return true
+}
+
+async function createAgentBatchMessagesOperationLocal(ctx: Koa.Context, agent: AgentIdentity, accountId: string, emails: Array<{ id: string, subject: string, fromAddress: string }>, action: ReturnType<typeof normalizeBatchEmailAction>) {
+  const operation = await prisma.agentOperation.create({
+    data: {
+      agentAppId: agent.id,
+      type: 'batch_messages',
+      status: 'pending',
+      accountId,
+      targetType: 'email',
+      targetId: null,
+      payloadJson: JSON.stringify({ ids: emails.map((email) => email.id), action, source: 'agent-api' }),
+      summaryJson: JSON.stringify({
+        agentName: agent.name,
+        accountId,
+        action,
+        count: emails.length,
+        samples: emails.slice(0, 10).map((email) => ({ id: email.id, subject: email.subject, fromAddress: email.fromAddress })),
+        risks: ['Agent 将批量修改邮件状态；请确认操作范围和动作类型。'],
+      }),
+      riskLevel: action === 'delete' ? 'high' : 'medium',
+      expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+    },
+  })
+  await auditAgentSuccessLocal(ctx, agent, {
+    action: 'agent.messages.batch.pending',
+    targetType: 'agentOperation',
+    targetId: operation.id,
+    accountId,
+    metadata: { action, count: emails.length },
+  })
+  return serializeAgentOperation(operation)
+}
+
+async function assertConfirmedAgentOperationStatusLocal(operation: { id: string, status: string, expiresAt: Date | null }, kind: 'delete' | 'batch') {
+  if (operation.status === 'cancelled' || operation.status === 'expired') {
+    throw createAgentConfirmationStatusErrorLocal(operation.status, kind)
+  }
+  if (operation.status !== 'confirmed' && operation.expiresAt && operation.expiresAt <= new Date()) {
+    await prisma.agentOperation.update({ where: { id: operation.id }, data: { status: 'expired' } })
+    throw createAgentConfirmationStatusErrorLocal('expired', kind)
+  }
+  if (operation.status !== 'confirmed') {
+    throw createAgentConfirmationStatusErrorLocal(operation.status, kind)
+  }
+  if (operation.expiresAt && operation.expiresAt <= new Date()) {
+    await prisma.agentOperation.update({ where: { id: operation.id }, data: { status: 'expired' } })
+    throw createAgentConfirmationStatusErrorLocal('expired', kind)
+  }
+  await prisma.agentOperation.update({
+    where: { id: operation.id },
+    data: { status: 'executed', executedAt: new Date() },
+  })
+}
+
+function createAgentConfirmationStatusErrorLocal(status: string, kind: 'delete' | 'batch') {
+  const prefix = kind === 'delete' ? 'AGENT_DELETE' : 'AGENT_BATCH'
+  const label = kind === 'delete' ? '删除' : '批量操作'
+  if (status === 'cancelled') {
+    return createHttpError(409, `用户已拒绝${label}确认，请重新发起请求`, `${prefix}_CONFIRMATION_CANCELLED`, { operationStatus: status, reason: 'user_cancelled', retryable: false })
+  }
+  if (status === 'expired') {
+    return createHttpError(410, `${label}确认已过期，请重新发起请求`, `${prefix}_CONFIRMATION_EXPIRED`, { operationStatus: status, reason: 'expired', retryable: true })
+  }
+  return createHttpError(400, `${label}尚未确认，请等待用户确认后带 operationId 重试`, `${prefix}_NOT_CONFIRMED`, { operationStatus: status, reason: 'not_confirmed', retryable: true })
+}
+
+async function markAgentOperationExecutedLocal(operationId: string | null | undefined) {
+  if (!operationId) return
+  await prisma.agentOperation.update({
+    where: { id: operationId },
+    data: { status: 'executed', executedAt: new Date() },
+  })
+}
+
+function parseAgentBatchPayload(value: string | null | undefined): { ids: string[], action?: string } {
+  if (!value) return { ids: [] }
+  try {
+    const parsed = JSON.parse(value)
+    return {
+      ids: Array.isArray(parsed?.ids) ? parsed.ids.filter((item: unknown): item is string => typeof item === 'string') : [],
+      action: typeof parsed?.action === 'string' ? parsed.action : undefined,
+    }
+  } catch {
+    return { ids: [] }
+  }
+}
+
+function sameIds(left: string[], right: string[]) {
+  if (left.length !== right.length) return false
+  const rightSet = new Set(right)
+  return left.every((id) => rightSet.has(id))
 }
 
 function createAgentDeviceCodesLocal() {
