@@ -10,9 +10,10 @@ import cors from '@koa/cors'
 import serve from 'koa-static'
 import send from 'koa-send'
 import { prisma } from '../../../server/utils/prisma.js'
-import { encryptSecret } from '../../../server/utils/crypto.js'
+import { encryptSecret, isMailSecretConfigured } from '../../../server/utils/crypto.js'
 import { sanitizeEmailHtml } from '../../../server/utils/html-sanitizer.js'
-import { providerDefaults } from '../../../server/utils/providers.js'
+import { getOAuthRedirectUri, providerDefaults } from '../../../server/utils/providers.js'
+import { getAccountSyncRun, listSyncRuns } from '../../../server/utils/sync-registry.js'
 
 const SESSION_COOKIE = 'lumina_session'
 const SESSION_TTL_DAYS = 7
@@ -274,6 +275,73 @@ router.delete('/api/accounts/:id', async (ctx) => {
   })
 
   ctx.body = { ok: true }
+})
+
+router.get('/api/accounts/:id/diagnostics', async (ctx) => {
+  await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+
+  const account = await prisma.account.findUnique({
+    where: { id },
+    include: {
+      syncLogs: {
+        orderBy: { startedAt: 'desc' },
+        take: 1,
+      },
+      syncCursors: {
+        orderBy: { updatedAt: 'desc' },
+        take: 8,
+      },
+    },
+  })
+  if (!account) throw createHttpError(404, '邮箱账号不存在', 'ACCOUNT_NOT_FOUND')
+
+  ctx.body = buildAccountDiagnostics(ctx, account)
+})
+
+router.post('/api/accounts/:id/test', async (ctx) => {
+  await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  ctx.body = await runAccountOpsBridge('test', id)
+})
+
+router.post('/api/accounts/:id/smtp-test', async (ctx) => {
+  await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  ctx.body = await runAccountOpsBridge('smtp-test', id)
+})
+
+router.get('/api/accounts/:id/folders', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  await requireAccountPermission(ctx, id, 'canRead')
+  ctx.body = { folders: await runAccountOpsBridge('folders', id) }
+})
+
+router.get('/api/accounts/:id/logs', async (ctx) => {
+  await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  const account = await prisma.account.findUnique({ where: { id }, select: { id: true } })
+  if (!account) throw createHttpError(404, '邮箱账号不存在', 'ACCOUNT_NOT_FOUND')
+  ctx.body = { logs: await runAccountOpsBridge('logs', id) }
+})
+
+router.post('/api/accounts/:id/watcher/start', async (ctx) => {
+  await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  ctx.body = { watcher: localWatcherStatus(id, 'stopped', 'koa-idle-watcher-not-started') }
+})
+
+router.post('/api/accounts/:id/watcher/stop', async (ctx) => {
+  await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  ctx.body = { watcher: localWatcherStatus(id, 'stopped') }
 })
 
 router.get('/api/admin/users', async (ctx) => {
@@ -566,6 +634,50 @@ router.get('/api/admin/authorizations', async (ctx) => {
   })
 
   ctx.body = buildAuthorizationOverview(users, accounts, groups)
+})
+
+router.get('/api/folders', async (ctx) => {
+  const user = await requireUser(ctx)
+  const accountId = normalizeOptionalId(ctx.query.accountId, 'accountId')
+  if (accountId) {
+    await requireAccountPermission(ctx, accountId, 'canRead')
+  }
+
+  const authorizedAccountIds = accountId
+    ? null
+    : await getAuthorizedAccountIds(user, 'canRead')
+
+  if (authorizedAccountIds && !authorizedAccountIds.length) {
+    ctx.body = { folders: [] }
+    return
+  }
+
+  const folders = await prisma.email.findMany({
+    where: {
+      ...(accountId
+        ? { accountId }
+        : authorizedAccountIds
+          ? { accountId: { in: authorizedAccountIds } }
+          : {}),
+      isDeleted: false,
+    },
+    distinct: ['folder'],
+    orderBy: { folder: 'asc' },
+    select: { folder: true },
+  })
+
+  ctx.body = { folders: folders.map(toFolderItem) }
+})
+
+router.get('/api/watchers', async (ctx) => {
+  await requireAdmin(ctx)
+  ctx.body = { watchers: [] }
+})
+
+router.get('/api/sync-runs', async (ctx) => {
+  await requireAdmin(ctx)
+  const accountId = normalizeOptionalId(ctx.query.accountId, 'accountId')
+  ctx.body = { runs: listSyncRuns(accountId) }
 })
 
 router.post('/api/sync', async (ctx) => {
@@ -2113,6 +2225,170 @@ function serializeTemplate(template: {
   }
 }
 
+function buildAccountDiagnostics(ctx: Koa.Context, account: any) {
+  const requestOrigin = ctx.origin
+  const oauthProvider = account.oauthProvider || account.provider
+  const gmailOAuthConfigured = hasValue(process.env.GMAIL_CLIENT_ID) && hasValue(process.env.GMAIL_CLIENT_SECRET)
+  const outlookOAuthConfigured = hasValue(process.env.OUTLOOK_CLIENT_ID) && hasValue(process.env.OUTLOOK_CLIENT_SECRET)
+  const oauthEnvConfigured = oauthProvider === 'gmail'
+    ? gmailOAuthConfigured
+    : oauthProvider === 'outlook'
+      ? outlookOAuthConfigured
+      : true
+
+  const usesOAuth = account.authType === 'oauth'
+  const authConfigured = usesOAuth ? hasValue(account.oauthRefreshToken) : hasValue(account.password)
+  const imapConfigured = hasValue(account.host) && hasValue(account.port) && hasValue(account.username) && authConfigured
+  const smtpConfigured = hasValue(account.smtpHost) && hasValue(account.smtpPort) && hasValue(account.smtpUsername || account.username) && authConfigured
+  const schedulerDisabled = process.env.DISABLE_MAIL_SCHEDULER === 'true'
+  const idleWatchersDisabled = process.env.DISABLE_MAIL_IDLE_WATCHERS === 'true'
+  const schedulerState = getLocalSchedulerState()
+  const mailSecretConfigured = isMailSecretConfigured()
+  const activeSync = getAccountSyncRun(account.id)
+  const demoAccount = isLocalDemoAccount(account)
+  const disabledAccount = account.status === 'disabled'
+  const currentOAuthRedirectUri = usesOAuth && (oauthProvider === 'gmail' || oauthProvider === 'outlook')
+    ? getOAuthRedirectUri(oauthProvider, requestOrigin)
+    : null
+  const oauthRedirectUriMismatch = usesOAuth
+    && Boolean(account.oauthRedirectUri)
+    && Boolean(currentOAuthRedirectUri)
+    && account.oauthRedirectUri !== currentOAuthRedirectUri
+  const oauthNeedsReconnect = usesOAuth && (
+    !authConfigured
+    || /oauth reconnect required|invalid_grant|revoked|refresh token/i.test(account.lastError || '')
+  )
+  const remoteAuthReady = (!usesOAuth || oauthEnvConfigured) && !oauthNeedsReconnect
+  const canSync = imapConfigured && remoteAuthReady && account.syncEnabled && !demoAccount && !disabledAccount
+  const canSend = smtpConfigured && remoteAuthReady && !demoAccount && !disabledAccount
+  const issues = new Set<string>()
+
+  if (demoAccount) issues.add('Demo account does not connect to remote mail servers')
+  if (disabledAccount) issues.add('Account is disabled')
+  if (!account.syncEnabled) issues.add('Sync is disabled for this account')
+  if (!hasValue(account.host)) issues.add('IMAP host is missing')
+  if (!hasValue(account.port)) issues.add('IMAP port is missing')
+  if (!hasValue(account.username)) issues.add('IMAP username is missing')
+  if (!authConfigured) issues.add(usesOAuth ? 'OAuth refresh token is missing' : 'Password or app password is missing')
+  if (!hasValue(account.smtpHost)) issues.add('SMTP host is missing')
+  if (!hasValue(account.smtpPort)) issues.add('SMTP port is missing')
+  if (!hasValue(account.smtpUsername || account.username)) issues.add('SMTP username is missing')
+  if (usesOAuth && !oauthEnvConfigured) issues.add(`${oauthProvider} OAuth client id/secret is missing`)
+  if (oauthRedirectUriMismatch) issues.add(`OAuth redirect URI changed since authorization: ${account.oauthRedirectUri}`)
+  if (usesOAuth && account.oauthExpiresAt && account.oauthExpiresAt.getTime() <= Date.now()) issues.add('OAuth access token is expired')
+  if (oauthNeedsReconnect) issues.add('OAuth reconnect is required')
+  if (schedulerDisabled && account.syncEnabled) issues.add('Scheduled sync is disabled by environment')
+  if (idleWatchersDisabled && account.idleEnabled) issues.add('IDLE watchers are disabled by environment')
+  if (!mailSecretConfigured) issues.add('MAIL_SECRET is using a development or placeholder value')
+  if (account.status === 'error' && account.lastError) issues.add(account.lastError)
+
+  return {
+    accountId: account.id,
+    status: account.status,
+    authType: account.authType,
+    provider: account.provider,
+    imapConfigured,
+    smtpConfigured,
+    authConfigured,
+    canSync,
+    canSend,
+    syncEnabled: account.syncEnabled,
+    idleEnabled: account.idleEnabled,
+    lastSyncAt: account.lastSyncAt,
+    activeSync,
+    lastError: account.lastError,
+    lastLog: account.syncLogs[0] ?? null,
+    syncCursors: account.syncCursors.map((cursor: any) => ({
+      folder: cursor.folder,
+      uidValidity: cursor.uidValidity,
+      lastUid: cursor.lastUid,
+      lastSyncedAt: cursor.lastSyncedAt,
+    })),
+    runtime: {
+      schedulerDisabled,
+      scheduler: schedulerState,
+      idleWatchersDisabled,
+      syncIntervalMs: schedulerState.intervalMs,
+      mailSecretConfigured,
+      canRunIdleWatcher: canSync && account.idleEnabled && !idleWatchersDisabled,
+    },
+    oauth: {
+      provider: usesOAuth ? oauthProvider : null,
+      gmailConfigured: gmailOAuthConfigured,
+      outlookConfigured: outlookOAuthConfigured,
+      requiredConfigured: usesOAuth ? oauthEnvConfigured : true,
+      needsReconnect: oauthNeedsReconnect,
+      reconnectUrl: usesOAuth ? `/api/oauth/${oauthProvider}/start?accountId=${encodeURIComponent(account.id)}` : null,
+      accessTokenExpiresAt: usesOAuth ? account.oauthExpiresAt : null,
+      accessTokenExpired: usesOAuth && account.oauthExpiresAt ? account.oauthExpiresAt.getTime() <= Date.now() : false,
+      savedRedirectUri: usesOAuth ? account.oauthRedirectUri : null,
+      currentRedirectUri: currentOAuthRedirectUri,
+      redirectUriMismatch: oauthRedirectUriMismatch,
+      gmailRedirectUri: getOAuthRedirectUri('gmail', requestOrigin),
+      outlookRedirectUri: getOAuthRedirectUri('outlook', requestOrigin),
+    },
+    issues: Array.from(issues),
+  }
+}
+
+function hasValue(value: unknown) {
+  return typeof value === 'string' ? Boolean(value.trim()) : Boolean(value)
+}
+
+function isLocalDemoAccount(account: { status: string, password: string | null }) {
+  return account.status === 'demo' || account.password === 'encrypted-demo-token'
+}
+
+function getLocalSchedulerState() {
+  return {
+    enabled: false,
+    intervalMs: getConfiguredSyncIntervalMs(),
+    running: false,
+    skippedOverlaps: 0,
+  }
+}
+
+function getConfiguredSyncIntervalMs() {
+  const raw = Number(process.env.MAIL_SYNC_INTERVAL_MS ?? process.env.SYNC_INTERVAL_MS)
+  if (Number.isFinite(raw) && raw >= 30_000) {
+    return Math.floor(raw)
+  }
+  return 5 * 60 * 1000
+}
+
+function localWatcherStatus(accountId: string, status: 'stopped', reason?: string) {
+  return {
+    accountId,
+    status,
+    ...(reason ? { skipped: true, reason } : {}),
+  }
+}
+
+function inferFolderRole(folder: string) {
+  const normalized = folder.toLowerCase()
+  if (normalized === 'inbox' || normalized.endsWith('/inbox') || normalized.endsWith('\\inbox')) return 'inbox'
+  if (['sent', 'sent mail', 'sent messages', 'sent items'].some((name) => normalized === name || normalized.endsWith(`/${name}`) || normalized.endsWith(`\\${name}`))) return 'sent'
+  if (['archive', 'archives'].some((name) => normalized === name || normalized.endsWith(`/${name}`) || normalized.endsWith(`\\${name}`))) return 'archive'
+  if (normalized === 'all mail' || normalized.endsWith('/all mail') || normalized.endsWith('\\all mail')) return 'all'
+  if (normalized === 'drafts' || normalized.endsWith('/drafts')) return 'drafts'
+  if (['trash', 'deleted items', 'deleted messages'].some((name) => normalized === name || normalized.endsWith(`/${name}`) || normalized.endsWith(`\\${name}`))) return 'trash'
+  if (['spam', 'junk', 'junk email'].some((name) => normalized === name || normalized.endsWith(`/${name}`) || normalized.endsWith(`\\${name}`))) return 'junk'
+  return 'folder'
+}
+
+function toFolderItem({ folder }: { folder: string }) {
+  const role = inferFolderRole(folder)
+  return {
+    path: folder,
+    name: folder,
+    delimiter: '/',
+    flags: [],
+    specialUse: role === 'inbox' ? '\\Inbox' : null,
+    role,
+    source: 'local',
+  }
+}
+
 function managedUserInclude() {
   return {
     mailboxPermissions: {
@@ -3011,6 +3287,26 @@ async function runRulesBridge(userId: string) {
   const output = stdout.trim().split('\n').at(-1)
   if (!output) {
     throw createHttpError(500, '规则运行没有返回结果', 'RULE_RUN_EMPTY_RESULT')
+  }
+
+  return JSON.parse(output) as unknown
+}
+
+async function runAccountOpsBridge(operation: string, accountId: string) {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    ['node_modules/.bin/tsx', 'scripts/koa-account-ops-bridge.ts', operation, accountId],
+    {
+      cwd: process.cwd(),
+      env: process.env,
+      maxBuffer: 1024 * 1024 * 20,
+      timeout: 1000 * 60 * 5,
+    },
+  )
+
+  const output = stdout.trim().split('\n').at(-1)
+  if (!output) {
+    throw createHttpError(500, '账号操作没有返回结果', 'ACCOUNT_OP_EMPTY_RESULT')
   }
 
   return JSON.parse(output) as unknown

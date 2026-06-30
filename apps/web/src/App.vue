@@ -56,6 +56,44 @@ type AccountForm = {
   idleEnabled: boolean
 }
 
+type AccountDiagnostics = {
+  accountId: string
+  status: string
+  imapConfigured: boolean
+  smtpConfigured: boolean
+  authConfigured: boolean
+  canSync: boolean
+  canSend: boolean
+  lastSyncAt: string | null
+  lastError: string | null
+  issues: string[]
+  runtime: {
+    schedulerDisabled: boolean
+    idleWatchersDisabled: boolean
+    mailSecretConfigured: boolean
+    canRunIdleWatcher: boolean
+    syncIntervalMs: number
+  }
+}
+
+type AccountFolder = {
+  path: string
+  name: string
+  role: string
+  source: string
+}
+
+type SyncLog = {
+  id: string
+  accountId: string
+  status: string
+  mode: string
+  message: string | null
+  newCount: number
+  startedAt: string
+  endedAt: string | null
+}
+
 type EmailListItem = {
   id: string
   accountId: string
@@ -289,6 +327,7 @@ const isSavingDraft = ref(false)
 const isSavingAccount = ref(false)
 const isSavingAutomation = ref(false)
 const isSavingAdmin = ref(false)
+const isTestingAccount = ref(false)
 const showCompose = ref(false)
 const showAccountSettings = ref(false)
 const showAutomationSettings = ref(false)
@@ -317,6 +356,9 @@ const notificationRules = ref<NotificationRule[]>([])
 const notificationLogs = ref<NotificationLog[]>([])
 const managedUsers = ref<ManagedUser[]>([])
 const userGroups = ref<UserGroup[]>([])
+const accountDiagnostics = ref<AccountDiagnostics | null>(null)
+const accountFolders = ref<AccountFolder[]>([])
+const accountLogs = ref<SyncLog[]>([])
 const selectedEmail = ref<EmailDetail | null>(null)
 
 const loginForm = ref({
@@ -625,12 +667,18 @@ function createEmptyUserGroupForm() {
 
 function openNewAccountForm() {
   accountNotice.value = ''
+  accountDiagnostics.value = null
+  accountFolders.value = []
+  accountLogs.value = []
   accountForm.value = createEmptyAccountForm()
   showAccountSettings.value = true
 }
 
 function openEditAccountForm(account: Account) {
   accountNotice.value = ''
+  accountDiagnostics.value = null
+  accountFolders.value = []
+  accountLogs.value = []
   accountForm.value = {
     id: account.id,
     email: account.email,
@@ -649,6 +697,7 @@ function openEditAccountForm(account: Account) {
     idleEnabled: account.idleEnabled,
   }
   showAccountSettings.value = true
+  void loadAccountDiagnostics(account.id)
 }
 
 function applyAccountProviderPreset() {
@@ -725,6 +774,58 @@ async function deleteAccount(account: Account) {
     errorMessage.value = getErrorMessage(error)
   } finally {
     isSavingAccount.value = false
+  }
+}
+
+async function loadAccountDiagnostics(accountId = accountForm.value.id) {
+  if (!accountId) return
+  isTestingAccount.value = true
+  errorMessage.value = ''
+  try {
+    const [diagnosticsResponse, foldersResponse, logsResponse] = await Promise.all([
+      api<AccountDiagnostics>(`/api/accounts/${encodeURIComponent(accountId)}/diagnostics`),
+      api<{ folders: AccountFolder[] }>(`/api/accounts/${encodeURIComponent(accountId)}/folders`),
+      api<{ logs: SyncLog[] }>(`/api/accounts/${encodeURIComponent(accountId)}/logs`),
+    ])
+    accountDiagnostics.value = diagnosticsResponse
+    accountFolders.value = foldersResponse.folders
+    accountLogs.value = logsResponse.logs
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isTestingAccount.value = false
+  }
+}
+
+async function testImapAccount() {
+  if (!accountForm.value.id) return
+  isTestingAccount.value = true
+  accountNotice.value = ''
+  errorMessage.value = ''
+  try {
+    const result = await api<{ ok?: boolean, message?: string }>(`/api/accounts/${encodeURIComponent(accountForm.value.id)}/test`, { method: 'POST' })
+    accountNotice.value = result.message || 'IMAP 测试完成'
+    await loadAccountDiagnostics(accountForm.value.id)
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isTestingAccount.value = false
+  }
+}
+
+async function testSmtpAccount() {
+  if (!accountForm.value.id) return
+  isTestingAccount.value = true
+  accountNotice.value = ''
+  errorMessage.value = ''
+  try {
+    const result = await api<{ ok?: boolean, message?: string }>(`/api/accounts/${encodeURIComponent(accountForm.value.id)}/smtp-test`, { method: 'POST' })
+    accountNotice.value = result.message || 'SMTP 测试完成'
+    await loadAccountDiagnostics(accountForm.value.id)
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isTestingAccount.value = false
   }
 }
 
@@ -2201,6 +2302,74 @@ function attachmentScanClass(status: string) {
                   <input v-model="accountForm.idleEnabled" type="checkbox">
                   允许实时监听
                 </label>
+              </section>
+
+              <section v-if="accountForm.id" class="space-y-3 rounded-lg border border-border p-3">
+                <div class="flex items-center justify-between gap-3">
+                  <div class="text-sm font-semibold">账号诊断</div>
+                  <div class="flex items-center gap-2">
+                    <button class="h-8 rounded-md border border-border px-2 text-xs hover:bg-slate-100 disabled:opacity-60 dark:hover:bg-white/10" type="button" :disabled="isTestingAccount" @click="loadAccountDiagnostics()">
+                      {{ isTestingAccount ? '检查中' : '刷新' }}
+                    </button>
+                    <button class="h-8 rounded-md border border-border px-2 text-xs hover:bg-slate-100 disabled:opacity-60 dark:hover:bg-white/10" type="button" :disabled="isTestingAccount" @click="testImapAccount">
+                      IMAP 测试
+                    </button>
+                    <button class="h-8 rounded-md border border-border px-2 text-xs hover:bg-slate-100 disabled:opacity-60 dark:hover:bg-white/10" type="button" :disabled="isTestingAccount" @click="testSmtpAccount">
+                      SMTP 测试
+                    </button>
+                  </div>
+                </div>
+
+                <div v-if="accountDiagnostics" class="grid grid-cols-4 gap-2">
+                  <div class="rounded-md border border-border px-3 py-2">
+                    <div class="text-xs text-muted-foreground">IMAP</div>
+                    <div class="mt-1 text-sm font-medium" :class="accountDiagnostics.imapConfigured ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'">{{ accountDiagnostics.imapConfigured ? '已配置' : '缺失' }}</div>
+                  </div>
+                  <div class="rounded-md border border-border px-3 py-2">
+                    <div class="text-xs text-muted-foreground">SMTP</div>
+                    <div class="mt-1 text-sm font-medium" :class="accountDiagnostics.smtpConfigured ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'">{{ accountDiagnostics.smtpConfigured ? '已配置' : '缺失' }}</div>
+                  </div>
+                  <div class="rounded-md border border-border px-3 py-2">
+                    <div class="text-xs text-muted-foreground">同步</div>
+                    <div class="mt-1 text-sm font-medium" :class="accountDiagnostics.canSync ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'">{{ accountDiagnostics.canSync ? '可运行' : '受阻' }}</div>
+                  </div>
+                  <div class="rounded-md border border-border px-3 py-2">
+                    <div class="text-xs text-muted-foreground">发信</div>
+                    <div class="mt-1 text-sm font-medium" :class="accountDiagnostics.canSend ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'">{{ accountDiagnostics.canSend ? '可发送' : '受阻' }}</div>
+                  </div>
+                </div>
+
+                <div v-if="accountDiagnostics?.issues.length" class="space-y-1">
+                  <div v-for="issue in accountDiagnostics.issues" :key="issue" class="rounded-md bg-amber-500/10 px-2 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+                    {{ issue }}
+                  </div>
+                </div>
+
+                <div class="grid gap-3 lg:grid-cols-2">
+                  <div>
+                    <div class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">文件夹</div>
+                    <div class="max-h-36 space-y-1 overflow-y-auto rounded-md border border-border p-2">
+                      <div v-for="folder in accountFolders" :key="folder.path" class="flex items-center justify-between gap-2 text-xs">
+                        <span class="truncate">{{ folder.name || folder.path }}</span>
+                        <span class="shrink-0 text-muted-foreground">{{ folder.role }} / {{ folder.source }}</span>
+                      </div>
+                      <div v-if="!accountFolders.length" class="text-xs text-muted-foreground">暂无文件夹记录</div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">同步日志</div>
+                    <div class="max-h-36 space-y-1 overflow-y-auto rounded-md border border-border p-2">
+                      <div v-for="log in accountLogs" :key="log.id" class="text-xs">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="truncate">{{ log.mode }} / {{ log.status }} / 新增 {{ log.newCount }}</span>
+                          <span class="shrink-0 text-muted-foreground">{{ formatDate(log.startedAt) }}</span>
+                        </div>
+                        <div v-if="log.message" class="mt-0.5 truncate text-muted-foreground">{{ log.message }}</div>
+                      </div>
+                      <div v-if="!accountLogs.length" class="text-xs text-muted-foreground">暂无同步日志</div>
+                    </div>
+                  </div>
+                </div>
               </section>
 
               <div class="flex items-center justify-end gap-2 border-t border-border pt-4">
