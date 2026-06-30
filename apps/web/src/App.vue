@@ -53,6 +53,7 @@ const auth = ref<AuthResponse | null>(null)
 const isBooting = ref(true)
 const isSubmitting = ref(false)
 const isMailboxLoading = ref(false)
+const isSyncing = ref(false)
 const errorMessage = ref('')
 const route = ref(window.location.pathname)
 const mailboxView = ref<'new' | 'all' | 'starred' | 'history'>('new')
@@ -160,6 +161,23 @@ async function loadMailbox() {
     errorMessage.value = getErrorMessage(error)
   } finally {
     isMailboxLoading.value = false
+  }
+}
+
+async function syncMailbox() {
+  isSyncing.value = true
+  errorMessage.value = ''
+  try {
+    if (mailboxView.value === 'history' && selectedAccountId.value) {
+      await api(`/api/accounts/${encodeURIComponent(selectedAccountId.value)}/sync`, { method: 'POST' })
+    } else {
+      await api('/api/sync', { method: 'POST' })
+    }
+    await loadMailbox()
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSyncing.value = false
   }
 }
 
@@ -417,9 +435,14 @@ function formatDate(value: string) {
             <div class="text-sm font-semibold">
               {{ mailboxView === 'new' ? '新邮件' : mailboxView === 'all' ? '全部邮件' : mailboxView === 'starred' ? '星标邮件' : accounts.find(account => account.id === selectedAccountId)?.email || '邮箱' }}
             </div>
-            <button class="h-8 rounded-md border border-border px-2 text-xs hover:bg-slate-100 dark:hover:bg-white/10" :disabled="isMailboxLoading" @click="loadMailbox">
-              {{ isMailboxLoading ? '刷新中' : '刷新' }}
-            </button>
+            <div class="flex items-center gap-2">
+              <button class="h-8 rounded-md border border-border px-2 text-xs hover:bg-slate-100 dark:hover:bg-white/10" :disabled="isSyncing || isMailboxLoading" @click="syncMailbox">
+                {{ isSyncing ? '同步中' : '同步' }}
+              </button>
+              <button class="h-8 rounded-md border border-border px-2 text-xs hover:bg-slate-100 dark:hover:bg-white/10" :disabled="isMailboxLoading" @click="loadMailbox">
+                {{ isMailboxLoading ? '刷新中' : '刷新' }}
+              </button>
+            </div>
           </div>
 
           <div v-if="errorMessage" class="m-3 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">

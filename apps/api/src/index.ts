@@ -1,4 +1,5 @@
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto'
+import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -18,6 +19,7 @@ const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3000)
 const host = process.env.HOST ?? '0.0.0.0'
 const webRoot = resolve(process.cwd(), process.env.WEB_DIST_DIR ?? 'apps/web/dist')
 const scrypt = promisify(scryptCallback)
+const execFileAsync = promisify(execFile)
 
 const app = new Koa()
 const router = new Router()
@@ -177,6 +179,30 @@ router.get('/api/accounts', async (ctx) => {
   ctx.body = {
     accounts: accountStats,
   }
+})
+
+router.post('/api/sync', async (ctx) => {
+  await requireAdmin(ctx)
+  ctx.body = {
+    results: await runSyncBridge(['all']),
+  }
+})
+
+router.post('/api/accounts/:id/sync', async (ctx) => {
+  await requireAdmin(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) {
+    throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  }
+
+  const body = asOptionalRecord(ctx.request.body)
+  const rawFolder = typeof body.folder !== 'undefined' ? body.folder : ctx.query.folder
+  const args = ['account', id]
+  if (typeof rawFolder !== 'undefined') {
+    args.push(normalizeMailboxFolder(rawFolder))
+  }
+
+  ctx.body = await runSyncBridge(args)
 })
 
 router.get('/api/emails', async (ctx) => {
@@ -427,6 +453,16 @@ async function requireUser(ctx: Koa.Context) {
   const user = await getCurrentUser(ctx)
   if (!user) {
     ctx.throw(401, '请先登录')
+    return null as never
+  }
+
+  return user
+}
+
+async function requireAdmin(ctx: Koa.Context) {
+  const user = await requireUser(ctx)
+  if (user.role !== 'admin') {
+    ctx.throw(403, '需要管理员权限')
     return null as never
   }
 
@@ -740,6 +776,26 @@ function normalizeEmailUpdatePayload(input: unknown) {
   return payload
 }
 
+async function runSyncBridge(args: string[]) {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    ['node_modules/.bin/tsx', 'scripts/koa-mail-sync-bridge.ts', ...args],
+    {
+      cwd: process.cwd(),
+      env: process.env,
+      maxBuffer: 1024 * 1024 * 20,
+      timeout: 1000 * 60 * 15,
+    },
+  )
+
+  const output = stdout.trim().split('\n').at(-1)
+  if (!output) {
+    throw createHttpError(500, '同步没有返回结果', 'SYNC_EMPTY_RESULT')
+  }
+
+  return JSON.parse(output) as unknown
+}
+
 function normalizeBoolean(value: unknown, field: string) {
   if (typeof value !== 'boolean') {
     throw createHttpError(400, `${field} 必须是布尔值`, 'BOOLEAN_INVALID', { field })
@@ -918,6 +974,14 @@ function asRecord(value: unknown) {
   }
 
   return value as Record<string, unknown>
+}
+
+function asOptionalRecord(value: unknown) {
+  if (typeof value === 'undefined' || value === null || value === '') {
+    return {} as Record<string, unknown>
+  }
+
+  return asRecord(value)
 }
 
 function createHttpError(status: number, message: string, code?: string, details?: unknown) {

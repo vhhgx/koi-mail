@@ -24,6 +24,8 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/apps/web/dist ./apps/web/dist
 COPY --from=build /app/prisma ./prisma
+COPY --from=build /app/scripts ./scripts
+COPY --from=build /app/server ./server
 EXPOSE 3000
 VOLUME ["/data"]
 CMD ["sh", "-c", "npx prisma db push && npm run start"]
