@@ -34,6 +34,8 @@ type Account = {
   idleEnabled: boolean
   unreadCount: number
   totalCount: number
+  isAgentDedicated: boolean
+  defaultAgentAppId: string | null
 }
 
 type AccountForm = {
@@ -148,6 +150,64 @@ type MailTemplate = {
   bodyText: string
 }
 
+type MailRule = {
+  id: string
+  name: string
+  status: string
+  fromContains: string | null
+  toContains: string | null
+  subjectContains: string | null
+  hasAttachment: boolean | null
+  addLabels: string[]
+  archive: boolean
+  markRead: boolean
+  flag: boolean
+  assignToAgentAccountId: string | null
+  executionCount?: number
+  createdAt: string
+  updatedAt: string
+}
+
+type MailRuleExecution = {
+  id: string
+  ruleId: string
+  ruleName: string | null
+  emailId: string
+  emailSubject: string | null
+  emailFromAddress: string | null
+  accountId: string
+  actions: string[]
+  matchedAt: string
+}
+
+type NotificationRule = {
+  id: string
+  name: string
+  status: string
+  accountId: string | null
+  fromContains: string | null
+  subjectContains: string | null
+  keyword: string | null
+  browserEnabled: boolean
+  webhookUrl: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+type NotificationLog = {
+  id: string
+  ruleId: string
+  ruleName: string | null
+  emailId: string
+  emailSubject: string | null
+  emailFromAddress: string | null
+  accountId: string
+  channel: string
+  status: string
+  errorSummary: string | null
+  createdAt: string
+}
+
 type EmailDetail = EmailListItem & {
   to: string
   cc: string | null
@@ -155,6 +215,8 @@ type EmailDetail = EmailListItem & {
   bodyHtml: string | null
   attachments?: MailAttachment[]
 }
+
+type AutomationTab = 'rules' | 'notifications'
 
 const auth = ref<AuthResponse | null>(null)
 const isBooting = ref(true)
@@ -164,15 +226,19 @@ const isSyncing = ref(false)
 const isSending = ref(false)
 const isSavingDraft = ref(false)
 const isSavingAccount = ref(false)
+const isSavingAutomation = ref(false)
 const showCompose = ref(false)
 const showAccountSettings = ref(false)
+const showAutomationSettings = ref(false)
 const errorMessage = ref('')
 const composeNotice = ref('')
 const accountNotice = ref('')
+const automationNotice = ref('')
 const route = ref(window.location.pathname)
 const mailboxView = ref<'new' | 'all' | 'starred' | 'history' | 'sent' | 'drafts'>('new')
 const selectedAccountId = ref<string | null>(null)
 const selectedEmailId = ref<string | null>(null)
+const automationTab = ref<AutomationTab>('rules')
 const accounts = ref<Account[]>([])
 const emails = ref<EmailListItem[]>([])
 const sentMessages = ref<SentMessage[]>([])
@@ -180,6 +246,10 @@ const draftMessages = ref<DraftMessage[]>([])
 const contacts = ref<ContactItem[]>([])
 const signatures = ref<MailSignature[]>([])
 const templates = ref<MailTemplate[]>([])
+const rules = ref<MailRule[]>([])
+const ruleExecutions = ref<MailRuleExecution[]>([])
+const notificationRules = ref<NotificationRule[]>([])
+const notificationLogs = ref<NotificationLog[]>([])
 const selectedEmail = ref<EmailDetail | null>(null)
 
 const loginForm = ref({
@@ -204,6 +274,8 @@ const composeForm = ref({
 })
 
 const accountForm = ref<AccountForm>(createEmptyAccountForm())
+const ruleForm = ref(createEmptyRuleForm())
+const notificationForm = ref(createEmptyNotificationForm())
 
 const providerPresets = {
   gmail: {
@@ -233,6 +305,7 @@ const currentView = computed(() => {
 
 const canManageAccounts = computed(() => auth.value?.user?.role === 'admin')
 const currentEditingAccount = computed(() => accounts.value.find((account) => account.id === accountForm.value.id) ?? null)
+const dedicatedAgentAccounts = computed(() => accounts.value.filter((account) => account.isAgentDedicated))
 const selectedEmailHtmlDocument = computed(() => selectedEmail.value?.bodyHtml
   ? buildEmailHtmlDocument(selectedEmail.value.bodyHtml)
   : '')
@@ -426,6 +499,35 @@ function createEmptyAccountForm(): AccountForm {
   }
 }
 
+function createEmptyRuleForm() {
+  return {
+    name: '',
+    status: 'active',
+    fromContains: '',
+    toContains: '',
+    subjectContains: '',
+    hasAttachment: '',
+    addLabels: '',
+    archive: false,
+    markRead: false,
+    flag: true,
+    assignToAgentAccountId: '',
+  }
+}
+
+function createEmptyNotificationForm() {
+  return {
+    name: '',
+    status: 'active',
+    accountId: '',
+    fromContains: '',
+    subjectContains: '',
+    keyword: '',
+    browserEnabled: true,
+    webhookUrl: '',
+  }
+}
+
 function openNewAccountForm() {
   accountNotice.value = ''
   accountForm.value = createEmptyAccountForm()
@@ -528,6 +630,142 @@ async function deleteAccount(account: Account) {
     errorMessage.value = getErrorMessage(error)
   } finally {
     isSavingAccount.value = false
+  }
+}
+
+async function openAutomationSettings(tab: AutomationTab = automationTab.value) {
+  automationTab.value = tab
+  automationNotice.value = ''
+  showAutomationSettings.value = true
+  await loadAutomationSettings()
+}
+
+async function loadAutomationSettings() {
+  isSavingAutomation.value = true
+  errorMessage.value = ''
+  try {
+    const [rulesResponse, executionsResponse, notificationRulesResponse, notificationLogsResponse] = await Promise.all([
+      api<{ rules: MailRule[] }>('/api/rules'),
+      api<{ executions: MailRuleExecution[] }>('/api/rule-executions'),
+      api<{ rules: NotificationRule[] }>('/api/notifications/rules'),
+      api<{ logs: NotificationLog[] }>('/api/notifications/logs'),
+    ])
+    rules.value = rulesResponse.rules
+    ruleExecutions.value = executionsResponse.executions
+    notificationRules.value = notificationRulesResponse.rules
+    notificationLogs.value = notificationLogsResponse.logs
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAutomation.value = false
+  }
+}
+
+async function createRule() {
+  isSavingAutomation.value = true
+  automationNotice.value = ''
+  errorMessage.value = ''
+  try {
+    const response = await api<{ rule: MailRule }>('/api/rules', {
+      method: 'POST',
+      body: {
+        name: ruleForm.value.name,
+        status: ruleForm.value.status,
+        fromContains: ruleForm.value.fromContains || undefined,
+        toContains: ruleForm.value.toContains || undefined,
+        subjectContains: ruleForm.value.subjectContains || undefined,
+        hasAttachment: ruleForm.value.hasAttachment === '' ? null : ruleForm.value.hasAttachment === 'true',
+        addLabels: splitCommaList(ruleForm.value.addLabels),
+        archive: ruleForm.value.archive,
+        markRead: ruleForm.value.markRead,
+        flag: ruleForm.value.flag,
+        assignToAgentAccountId: ruleForm.value.assignToAgentAccountId || null,
+      },
+    })
+    rules.value = [...rules.value, response.rule]
+    ruleForm.value = createEmptyRuleForm()
+    automationNotice.value = '规则已创建'
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAutomation.value = false
+  }
+}
+
+async function deleteRule(rule: MailRule) {
+  if (!window.confirm(`删除规则 ${rule.name}？`)) return
+  isSavingAutomation.value = true
+  automationNotice.value = ''
+  errorMessage.value = ''
+  try {
+    await api(`/api/rules/${encodeURIComponent(rule.id)}`, { method: 'DELETE' })
+    rules.value = rules.value.filter((item) => item.id !== rule.id)
+    ruleExecutions.value = ruleExecutions.value.filter((item) => item.ruleId !== rule.id)
+    automationNotice.value = '规则已删除'
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAutomation.value = false
+  }
+}
+
+async function runRules() {
+  isSavingAutomation.value = true
+  automationNotice.value = ''
+  errorMessage.value = ''
+  try {
+    await api('/api/rules/run', { method: 'POST' })
+    await Promise.all([loadAutomationSettings(), loadMailbox()])
+    automationNotice.value = '规则已运行'
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAutomation.value = false
+  }
+}
+
+async function createNotificationRule() {
+  isSavingAutomation.value = true
+  automationNotice.value = ''
+  errorMessage.value = ''
+  try {
+    const response = await api<{ rule: NotificationRule }>('/api/notifications/rules', {
+      method: 'POST',
+      body: {
+        name: notificationForm.value.name,
+        status: notificationForm.value.status,
+        accountId: notificationForm.value.accountId || null,
+        fromContains: notificationForm.value.fromContains || undefined,
+        subjectContains: notificationForm.value.subjectContains || undefined,
+        keyword: notificationForm.value.keyword || undefined,
+        browserEnabled: notificationForm.value.browserEnabled,
+        webhookUrl: notificationForm.value.webhookUrl || null,
+      },
+    })
+    notificationRules.value = [...notificationRules.value, response.rule]
+    notificationForm.value = createEmptyNotificationForm()
+    automationNotice.value = '通知规则已创建'
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAutomation.value = false
+  }
+}
+
+async function deleteNotificationRule(rule: NotificationRule) {
+  if (!window.confirm(`删除通知规则 ${rule.name}？`)) return
+  isSavingAutomation.value = true
+  automationNotice.value = ''
+  errorMessage.value = ''
+  try {
+    await api(`/api/notifications/rules/${encodeURIComponent(rule.id)}`, { method: 'DELETE' })
+    notificationRules.value = notificationRules.value.filter((item) => item.id !== rule.id)
+    notificationLogs.value = notificationLogs.value.filter((item) => item.ruleId !== rule.id)
+    automationNotice.value = '通知规则已删除'
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSavingAutomation.value = false
   }
 }
 
@@ -820,6 +1058,54 @@ function formatDate(value: string) {
   })
 }
 
+function splitCommaList(value: string) {
+  return [...new Set(value.split(/[,，]/).map((item) => item.trim()).filter(Boolean))]
+}
+
+function formatRuleConditions(rule: MailRule) {
+  const parts = [
+    rule.fromContains ? `发件人包含 ${rule.fromContains}` : '',
+    rule.toContains ? `收件人包含 ${rule.toContains}` : '',
+    rule.subjectContains ? `主题包含 ${rule.subjectContains}` : '',
+    typeof rule.hasAttachment === 'boolean' ? (rule.hasAttachment ? '有附件' : '无附件') : '',
+  ].filter(Boolean)
+  return parts.join(' / ') || '无条件'
+}
+
+function formatRuleActions(rule: MailRule) {
+  const parts = [
+    rule.addLabels.length ? `添加标签 ${rule.addLabels.join('、')}` : '',
+    rule.archive ? '归档' : '',
+    rule.markRead ? '标为已读' : '',
+    rule.flag ? '星标' : '',
+    rule.assignToAgentAccountId ? `分配到 ${accountLabel(rule.assignToAgentAccountId)}` : '',
+  ].filter(Boolean)
+  return parts.join(' / ') || '无动作'
+}
+
+function formatNotificationConditions(rule: NotificationRule) {
+  const parts = [
+    rule.accountId ? `邮箱 ${accountLabel(rule.accountId)}` : '',
+    rule.fromContains ? `发件人包含 ${rule.fromContains}` : '',
+    rule.subjectContains ? `主题包含 ${rule.subjectContains}` : '',
+    rule.keyword ? `关键词 ${rule.keyword}` : '',
+  ].filter(Boolean)
+  return parts.join(' / ') || '全部邮件'
+}
+
+function formatNotificationChannels(rule: NotificationRule) {
+  const parts = [
+    rule.browserEnabled ? '浏览器' : '',
+    rule.webhookUrl ? 'Webhook' : '',
+  ].filter(Boolean)
+  return parts.join(' / ') || '未启用'
+}
+
+function accountLabel(accountId: string) {
+  const account = accounts.value.find((item) => item.id === accountId)
+  return account?.displayName || account?.email || accountId
+}
+
 function buildEmailHtmlDocument(bodyHtml: string) {
   return `<!doctype html>
 <html>
@@ -950,6 +1236,10 @@ function attachmentScanClass(status: string) {
 
         <button v-if="canManageAccounts" class="mb-3 h-9 w-full rounded-md border border-border px-3 text-sm hover:bg-slate-100 dark:hover:bg-white/10" @click="openNewAccountForm">
           添加邮箱账号
+        </button>
+
+        <button class="mb-3 h-9 w-full rounded-md border border-border px-3 text-sm hover:bg-slate-100 dark:hover:bg-white/10" @click="openAutomationSettings()">
+          自动化
         </button>
 
         <div class="space-y-1">
@@ -1199,6 +1489,190 @@ function attachmentScanClass(status: string) {
             </div>
           </div>
         </form>
+      </div>
+
+      <div v-if="showAutomationSettings" class="fixed inset-0 z-50 flex items-center justify-center bg-black/20 p-4">
+        <div class="flex h-[min(780px,calc(100dvh-2rem))] w-[min(1120px,calc(100vw-2rem))] flex-col overflow-hidden rounded-lg border border-border bg-white shadow-xl dark:bg-zinc-950">
+          <div class="flex h-12 items-center justify-between border-b border-border px-4">
+            <div class="flex items-center gap-3">
+              <div class="text-sm font-semibold">自动化</div>
+              <div class="flex rounded-md border border-border p-0.5">
+                <button class="h-7 rounded px-3 text-xs" :class="automationTab === 'rules' ? 'bg-indigo-600 text-white' : 'text-muted-foreground hover:bg-slate-100 dark:hover:bg-white/10'" type="button" @click="automationTab = 'rules'">
+                  邮件规则
+                </button>
+                <button class="h-7 rounded px-3 text-xs" :class="automationTab === 'notifications' ? 'bg-indigo-600 text-white' : 'text-muted-foreground hover:bg-slate-100 dark:hover:bg-white/10'" type="button" @click="automationTab = 'notifications'">
+                  通知规则
+                </button>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <button class="h-8 rounded-md border border-border px-2 text-xs hover:bg-slate-100 disabled:opacity-60 dark:hover:bg-white/10" type="button" :disabled="isSavingAutomation" @click="loadAutomationSettings">
+                {{ isSavingAutomation ? '刷新中' : '刷新' }}
+              </button>
+              <button class="h-8 rounded-md px-2 text-sm text-muted-foreground hover:bg-slate-100 dark:hover:bg-white/10" type="button" @click="showAutomationSettings = false">
+                关闭
+              </button>
+            </div>
+          </div>
+
+          <div class="min-h-0 flex-1 overflow-y-auto p-4">
+            <div v-if="automationNotice" class="mb-3 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-300">
+              {{ automationNotice }}
+            </div>
+
+            <div v-if="automationTab === 'rules'" class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+              <section class="space-y-3">
+                <div class="flex items-center justify-between gap-3">
+                  <div class="text-sm font-semibold">邮件规则</div>
+                  <button class="h-8 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60" type="button" :disabled="isSavingAutomation || !rules.length" @click="runRules">
+                    {{ isSavingAutomation ? '执行中' : '运行规则' }}
+                  </button>
+                </div>
+                <div class="space-y-2">
+                  <div v-for="rule in rules" :key="rule.id" class="rounded-lg border border-border p-3">
+                    <div class="flex items-start justify-between gap-3">
+                      <div class="min-w-0">
+                        <div class="flex min-w-0 items-center gap-2">
+                          <div class="truncate text-sm font-medium">{{ rule.name }}</div>
+                          <span class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-muted-foreground dark:bg-white/10">{{ rule.status === 'active' ? '启用' : '停用' }}</span>
+                        </div>
+                        <div class="mt-1 truncate text-xs text-muted-foreground">{{ formatRuleConditions(rule) }}</div>
+                        <div class="mt-1 truncate text-xs text-muted-foreground">{{ formatRuleActions(rule) }}</div>
+                      </div>
+                      <button class="h-7 shrink-0 rounded-md border border-red-500/30 px-2 text-xs text-red-600 hover:bg-red-50 disabled:opacity-60 dark:hover:bg-red-500/10" type="button" :disabled="isSavingAutomation" @click="deleteRule(rule)">
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                  <div v-if="!rules.length" class="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">暂无邮件规则</div>
+                </div>
+
+                <div class="pt-2">
+                  <div class="mb-2 text-sm font-semibold">最近运行记录</div>
+                  <div class="space-y-2">
+                    <div v-for="execution in ruleExecutions" :key="execution.id" class="rounded-md border border-border px-3 py-2">
+                      <div class="flex items-center justify-between gap-3">
+                        <div class="min-w-0 truncate text-sm">{{ execution.ruleName || '规则' }} / {{ execution.emailSubject || '(无主题)' }}</div>
+                        <div class="shrink-0 text-xs text-muted-foreground">{{ formatDate(execution.matchedAt) }}</div>
+                      </div>
+                      <div class="mt-1 truncate text-xs text-muted-foreground">{{ execution.emailFromAddress || '未知发件人' }} / {{ execution.actions.join('、') || '无动作' }}</div>
+                    </div>
+                    <div v-if="!ruleExecutions.length" class="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">暂无运行记录</div>
+                  </div>
+                </div>
+              </section>
+
+              <form class="space-y-3 rounded-lg border border-border p-3" @submit.prevent="createRule">
+                <div class="text-sm font-semibold">新增规则</div>
+                <input v-model="ruleForm.name" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" required placeholder="规则名称">
+                <select v-model="ruleForm.status" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+                  <option value="active">启用</option>
+                  <option value="disabled">停用</option>
+                </select>
+                <div class="grid grid-cols-2 gap-2">
+                  <input v-model="ruleForm.fromContains" class="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="发件人包含">
+                  <input v-model="ruleForm.toContains" class="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="收件人包含">
+                </div>
+                <input v-model="ruleForm.subjectContains" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="主题包含">
+                <select v-model="ruleForm.hasAttachment" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+                  <option value="">不限附件</option>
+                  <option value="true">有附件</option>
+                  <option value="false">无附件</option>
+                </select>
+                <input v-model="ruleForm.addLabels" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="添加标签，逗号分隔">
+                <select v-model="ruleForm.assignToAgentAccountId" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+                  <option value="">不分配 Agent 邮箱</option>
+                  <option v-for="account in dedicatedAgentAccounts" :key="account.id" :value="account.id">
+                    {{ account.displayName || account.email }}
+                  </option>
+                </select>
+                <div class="grid grid-cols-3 gap-2 text-sm">
+                  <label class="flex h-9 items-center gap-2 rounded-md border border-border px-2">
+                    <input v-model="ruleForm.archive" type="checkbox">
+                    归档
+                  </label>
+                  <label class="flex h-9 items-center gap-2 rounded-md border border-border px-2">
+                    <input v-model="ruleForm.markRead" type="checkbox">
+                    已读
+                  </label>
+                  <label class="flex h-9 items-center gap-2 rounded-md border border-border px-2">
+                    <input v-model="ruleForm.flag" type="checkbox">
+                    星标
+                  </label>
+                </div>
+                <button class="h-10 w-full rounded-md bg-indigo-600 px-3 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60" :disabled="isSavingAutomation">
+                  {{ isSavingAutomation ? '保存中' : '创建规则' }}
+                </button>
+              </form>
+            </div>
+
+            <div v-else class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+              <section class="space-y-3">
+                <div class="text-sm font-semibold">通知规则</div>
+                <div class="space-y-2">
+                  <div v-for="rule in notificationRules" :key="rule.id" class="rounded-lg border border-border p-3">
+                    <div class="flex items-start justify-between gap-3">
+                      <div class="min-w-0">
+                        <div class="flex min-w-0 items-center gap-2">
+                          <div class="truncate text-sm font-medium">{{ rule.name }}</div>
+                          <span class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-muted-foreground dark:bg-white/10">{{ rule.status === 'active' ? '启用' : '停用' }}</span>
+                        </div>
+                        <div class="mt-1 truncate text-xs text-muted-foreground">{{ formatNotificationConditions(rule) }}</div>
+                        <div class="mt-1 truncate text-xs text-muted-foreground">{{ formatNotificationChannels(rule) }}</div>
+                      </div>
+                      <button class="h-7 shrink-0 rounded-md border border-red-500/30 px-2 text-xs text-red-600 hover:bg-red-50 disabled:opacity-60 dark:hover:bg-red-500/10" type="button" :disabled="isSavingAutomation" @click="deleteNotificationRule(rule)">
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                  <div v-if="!notificationRules.length" class="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">暂无通知规则</div>
+                </div>
+
+                <div class="pt-2">
+                  <div class="mb-2 text-sm font-semibold">最近通知日志</div>
+                  <div class="space-y-2">
+                    <div v-for="log in notificationLogs" :key="log.id" class="rounded-md border border-border px-3 py-2">
+                      <div class="flex items-center justify-between gap-3">
+                        <div class="min-w-0 truncate text-sm">{{ log.ruleName || '通知规则' }} / {{ log.emailSubject || '(无主题)' }}</div>
+                        <div class="shrink-0 text-xs text-muted-foreground">{{ formatDate(log.createdAt) }}</div>
+                      </div>
+                      <div class="mt-1 truncate text-xs text-muted-foreground">{{ log.channel }} / {{ log.status }}{{ log.errorSummary ? ` / ${log.errorSummary}` : '' }}</div>
+                    </div>
+                    <div v-if="!notificationLogs.length" class="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">暂无通知日志</div>
+                  </div>
+                </div>
+              </section>
+
+              <form class="space-y-3 rounded-lg border border-border p-3" @submit.prevent="createNotificationRule">
+                <div class="text-sm font-semibold">新增通知</div>
+                <input v-model="notificationForm.name" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" required placeholder="通知名称">
+                <select v-model="notificationForm.status" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+                  <option value="active">启用</option>
+                  <option value="disabled">停用</option>
+                </select>
+                <select v-model="notificationForm.accountId" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+                  <option value="">全部可读邮箱</option>
+                  <option v-for="account in accounts" :key="account.id" :value="account.id">
+                    {{ account.displayName || account.email }}
+                  </option>
+                </select>
+                <div class="grid grid-cols-2 gap-2">
+                  <input v-model="notificationForm.fromContains" class="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="发件人包含">
+                  <input v-model="notificationForm.subjectContains" class="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="主题包含">
+                </div>
+                <input v-model="notificationForm.keyword" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="正文关键词">
+                <input v-model="notificationForm.webhookUrl" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="Webhook URL">
+                <label class="flex h-10 items-center gap-2 rounded-md border border-border px-3 text-sm">
+                  <input v-model="notificationForm.browserEnabled" type="checkbox">
+                  浏览器通知
+                </label>
+                <button class="h-10 w-full rounded-md bg-indigo-600 px-3 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60" :disabled="isSavingAutomation">
+                  {{ isSavingAutomation ? '保存中' : '创建通知' }}
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div v-if="showAccountSettings" class="fixed inset-0 z-50 flex items-center justify-center bg-black/20 p-4">

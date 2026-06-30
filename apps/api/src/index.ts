@@ -931,6 +931,278 @@ router.delete('/api/templates/:id', async (ctx) => {
   ctx.body = { ok: true }
 })
 
+router.get('/api/rules', async (ctx) => {
+  const user = await requireUser(ctx)
+  const rules = await prisma.mailRule.findMany({
+    where: { userId: user.id },
+    include: { executions: { select: { id: true } } },
+    orderBy: { createdAt: 'asc' },
+  })
+
+  ctx.body = { rules: rules.map(serializeRule) }
+})
+
+router.post('/api/rules', async (ctx) => {
+  const user = await requireUser(ctx)
+  const payload = normalizeRulePayload(ctx.request.body)
+  await assertDedicatedAgentAccount(ctx, payload.assignToAgentAccountId)
+
+  const rule = await prisma.mailRule.create({
+    data: {
+      userId: user.id,
+      name: payload.name,
+      status: payload.status,
+      fromContains: payload.fromContains,
+      toContains: payload.toContains,
+      subjectContains: payload.subjectContains,
+      hasAttachment: payload.hasAttachment,
+      addLabelsJson: JSON.stringify(payload.addLabels),
+      archive: payload.archive,
+      markRead: payload.markRead,
+      flag: payload.flag,
+      assignToAgentAccountId: payload.assignToAgentAccountId,
+    },
+    include: { executions: { select: { id: true } } },
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'rule.create',
+    targetType: 'mailRule',
+    targetId: rule.id,
+  })
+
+  ctx.body = { rule: serializeRule(rule) }
+})
+
+router.patch('/api/rules/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '规则 ID 不能为空', 'RULE_ID_REQUIRED')
+
+  const existing = await prisma.mailRule.findUnique({ where: { id } })
+  if (!existing) throw createHttpError(404, '规则不存在', 'RULE_NOT_FOUND')
+  if (existing.userId !== user.id) throw createHttpError(403, '没有该规则的操作权限', 'RULE_PERMISSION_REQUIRED')
+
+  const payload = normalizeRulePayload(ctx.request.body)
+  await assertDedicatedAgentAccount(ctx, payload.assignToAgentAccountId)
+  const rule = await prisma.mailRule.update({
+    where: { id },
+    data: {
+      name: payload.name,
+      status: payload.status,
+      fromContains: payload.fromContains,
+      toContains: payload.toContains,
+      subjectContains: payload.subjectContains,
+      hasAttachment: payload.hasAttachment,
+      addLabelsJson: JSON.stringify(payload.addLabels),
+      archive: payload.archive,
+      markRead: payload.markRead,
+      flag: payload.flag,
+      assignToAgentAccountId: payload.assignToAgentAccountId,
+    },
+    include: { executions: { select: { id: true } } },
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'rule.update',
+    targetType: 'mailRule',
+    targetId: rule.id,
+  })
+
+  ctx.body = { rule: serializeRule(rule) }
+})
+
+router.delete('/api/rules/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '规则 ID 不能为空', 'RULE_ID_REQUIRED')
+
+  const existing = await prisma.mailRule.findUnique({ where: { id } })
+  if (!existing) throw createHttpError(404, '规则不存在', 'RULE_NOT_FOUND')
+  if (existing.userId !== user.id) throw createHttpError(403, '没有该规则的操作权限', 'RULE_PERMISSION_REQUIRED')
+
+  await prisma.mailRule.delete({ where: { id } })
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'rule.delete',
+    targetType: 'mailRule',
+    targetId: id,
+  })
+
+  ctx.body = { ok: true }
+})
+
+router.post('/api/rules/run', async (ctx) => {
+  const user = await requireUser(ctx)
+  const result = await runRulesBridge(user.id)
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'rule.run',
+    targetType: 'mailRule',
+    metadata: result,
+  })
+
+  ctx.body = result
+})
+
+router.get('/api/rule-executions', async (ctx) => {
+  const user = await requireUser(ctx)
+  const rules = await prisma.mailRule.findMany({
+    where: { userId: user.id },
+    select: { id: true },
+  })
+  const ruleIds = rules.map((rule) => rule.id)
+  if (!ruleIds.length) {
+    ctx.body = { executions: [] }
+    return
+  }
+
+  const executions = await prisma.mailRuleExecution.findMany({
+    where: { ruleId: { in: ruleIds } },
+    orderBy: { matchedAt: 'desc' },
+    take: 100,
+    include: {
+      rule: { select: { name: true } },
+      email: { select: { subject: true, fromAddress: true } },
+    },
+  })
+
+  ctx.body = { executions: executions.map(serializeRuleExecution) }
+})
+
+router.get('/api/notifications/rules', async (ctx) => {
+  const user = await requireUser(ctx)
+  const rules = await prisma.notificationRule.findMany({
+    where: { userId: user.id },
+    orderBy: { createdAt: 'asc' },
+  })
+  ctx.body = { rules: rules.map(serializeNotificationRule) }
+})
+
+router.post('/api/notifications/rules', async (ctx) => {
+  const user = await requireUser(ctx)
+  const payload = normalizeNotificationRulePayload(ctx.request.body)
+  if (payload.accountId) {
+    await requireAccountPermission(ctx, payload.accountId, 'canRead')
+  }
+
+  const rule = await prisma.notificationRule.create({
+    data: {
+      userId: user.id,
+      name: payload.name,
+      status: payload.status,
+      accountId: payload.accountId,
+      fromContains: payload.fromContains,
+      subjectContains: payload.subjectContains,
+      keyword: payload.keyword,
+      browserEnabled: payload.browserEnabled,
+      webhookUrl: payload.webhookUrl,
+    },
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'notificationRule.create',
+    targetType: 'notificationRule',
+    targetId: rule.id,
+    accountId: rule.accountId,
+  })
+
+  ctx.body = { rule: serializeNotificationRule(rule) }
+})
+
+router.patch('/api/notifications/rules/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '通知规则 ID 不能为空', 'NOTIFICATION_RULE_ID_REQUIRED')
+
+  const existing = await prisma.notificationRule.findUnique({ where: { id } })
+  if (!existing) throw createHttpError(404, '通知规则不存在', 'NOTIFICATION_RULE_NOT_FOUND')
+  if (existing.userId !== user.id) throw createHttpError(403, '没有该通知规则的操作权限', 'NOTIFICATION_RULE_PERMISSION_REQUIRED')
+
+  const payload = normalizeNotificationRulePayload(ctx.request.body)
+  if (payload.accountId) {
+    await requireAccountPermission(ctx, payload.accountId, 'canRead')
+  }
+
+  const rule = await prisma.notificationRule.update({
+    where: { id },
+    data: payload,
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'notificationRule.update',
+    targetType: 'notificationRule',
+    targetId: rule.id,
+    accountId: rule.accountId,
+  })
+
+  ctx.body = { rule: serializeNotificationRule(rule) }
+})
+
+router.delete('/api/notifications/rules/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '通知规则 ID 不能为空', 'NOTIFICATION_RULE_ID_REQUIRED')
+
+  const existing = await prisma.notificationRule.findUnique({ where: { id } })
+  if (!existing) throw createHttpError(404, '通知规则不存在', 'NOTIFICATION_RULE_NOT_FOUND')
+  if (existing.userId !== user.id) throw createHttpError(403, '没有该通知规则的操作权限', 'NOTIFICATION_RULE_PERMISSION_REQUIRED')
+
+  await prisma.notificationRule.delete({ where: { id } })
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'notificationRule.delete',
+    targetType: 'notificationRule',
+    targetId: id,
+    accountId: existing.accountId,
+  })
+
+  ctx.body = { ok: true }
+})
+
+router.get('/api/notifications/logs', async (ctx) => {
+  const user = await requireUser(ctx)
+  const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canRead')
+  if (authorizedAccountIds && !authorizedAccountIds.length) {
+    ctx.body = { logs: [] }
+    return
+  }
+
+  const logs = await prisma.notificationLog.findMany({
+    where: {
+      userId: user.id,
+      ...(authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {}),
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 100,
+    include: {
+      rule: { select: { name: true } },
+      email: { select: { subject: true, fromAddress: true } },
+    },
+  })
+
+  ctx.body = { logs: logs.map(serializeNotificationLog) }
+})
+
 router.get('/api/attachments/:id', async (ctx) => {
   const id = String(ctx.params.id || '')
   if (!id) {
@@ -1549,6 +1821,126 @@ function serializeTemplate(template: {
   }
 }
 
+function serializeRule(rule: {
+  id: string
+  userId: string
+  name: string
+  status: string
+  fromContains: string | null
+  toContains: string | null
+  subjectContains: string | null
+  hasAttachment: boolean | null
+  addLabelsJson: string
+  archive: boolean
+  markRead: boolean
+  flag: boolean
+  assignToAgentAccountId: string | null
+  executions?: Array<{ id: string }>
+  createdAt: Date
+  updatedAt: Date
+}) {
+  return {
+    id: rule.id,
+    userId: rule.userId,
+    name: rule.name,
+    status: rule.status,
+    fromContains: rule.fromContains,
+    toContains: rule.toContains,
+    subjectContains: rule.subjectContains,
+    hasAttachment: rule.hasAttachment,
+    addLabels: deserializeStringArray(rule.addLabelsJson),
+    archive: rule.archive,
+    markRead: rule.markRead,
+    flag: rule.flag,
+    assignToAgentAccountId: rule.assignToAgentAccountId,
+    executionCount: rule.executions?.length,
+    createdAt: rule.createdAt,
+    updatedAt: rule.updatedAt,
+  }
+}
+
+function serializeRuleExecution(execution: {
+  id: string
+  ruleId: string
+  emailId: string
+  accountId: string
+  actionsJson: string
+  matchedAt: Date
+  rule?: { name: string } | null
+  email?: { subject: string, fromAddress: string } | null
+}) {
+  return {
+    id: execution.id,
+    ruleId: execution.ruleId,
+    ruleName: execution.rule?.name,
+    emailId: execution.emailId,
+    emailSubject: execution.email?.subject,
+    emailFromAddress: execution.email?.fromAddress,
+    accountId: execution.accountId,
+    actions: deserializeStringArray(execution.actionsJson),
+    matchedAt: execution.matchedAt,
+  }
+}
+
+function serializeNotificationRule(rule: {
+  id: string
+  userId: string
+  name: string
+  status: string
+  accountId: string | null
+  fromContains: string | null
+  subjectContains: string | null
+  keyword: string | null
+  browserEnabled: boolean
+  webhookUrl: string | null
+  createdAt: Date
+  updatedAt: Date
+}) {
+  return {
+    id: rule.id,
+    userId: rule.userId,
+    name: rule.name,
+    status: rule.status,
+    accountId: rule.accountId,
+    fromContains: rule.fromContains,
+    subjectContains: rule.subjectContains,
+    keyword: rule.keyword,
+    browserEnabled: rule.browserEnabled,
+    webhookUrl: rule.webhookUrl,
+    createdAt: rule.createdAt,
+    updatedAt: rule.updatedAt,
+  }
+}
+
+function serializeNotificationLog(log: {
+  id: string
+  ruleId: string
+  userId: string
+  emailId: string
+  accountId: string
+  channel: string
+  status: string
+  errorSummary: string | null
+  createdAt: Date
+  rule?: { name: string } | null
+  email?: { subject: string, fromAddress: string } | null
+}) {
+  return {
+    id: log.id,
+    ruleId: log.ruleId,
+    ruleName: log.rule?.name,
+    userId: log.userId,
+    emailId: log.emailId,
+    emailSubject: log.email?.subject,
+    emailFromAddress: log.email?.fromAddress,
+    accountId: log.accountId,
+    channel: log.channel,
+    status: log.status,
+    errorSummary: log.errorSummary,
+    createdAt: log.createdAt,
+  }
+}
+
 async function enforceDefaultSignature(userId: string, signatureId: string, accountId: string | null) {
   await prisma.mailSignature.updateMany({
     where: {
@@ -1559,6 +1951,18 @@ async function enforceDefaultSignature(userId: string, signatureId: string, acco
     },
     data: { isDefault: false },
   })
+}
+
+async function assertDedicatedAgentAccount(ctx: Koa.Context, accountId: string | null) {
+  if (!accountId) return
+  await requireAccountPermission(ctx, accountId, 'canWrite')
+  const account = await prisma.account.findUnique({
+    where: { id: accountId },
+    select: { isAgentDedicated: true },
+  })
+  if (!account?.isAgentDedicated) {
+    throw createHttpError(400, '目标邮箱不是 Agent 专属邮箱', 'AGENT_DEDICATED_ACCOUNT_REQUIRED')
+  }
 }
 
 function assertContactPermission(contact: { scope: string, ownerUserId: string | null }, user: AuthUser) {
@@ -2029,6 +2433,26 @@ async function runRetrySentBridge(id: string) {
   return await runBridgeWithJsonInput('scripts/koa-retry-sent-bridge.ts', { id })
 }
 
+async function runRulesBridge(userId: string) {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    ['node_modules/.bin/tsx', 'scripts/koa-run-rules-bridge.ts', userId],
+    {
+      cwd: process.cwd(),
+      env: process.env,
+      maxBuffer: 1024 * 1024 * 20,
+      timeout: 1000 * 60 * 10,
+    },
+  )
+
+  const output = stdout.trim().split('\n').at(-1)
+  if (!output) {
+    throw createHttpError(500, '规则运行没有返回结果', 'RULE_RUN_EMPTY_RESULT')
+  }
+
+  return JSON.parse(output) as unknown
+}
+
 async function runBridgeWithJsonInput(scriptPath: string, payload: unknown) {
   const child = spawn(process.execPath, ['node_modules/.bin/tsx', scriptPath], {
     cwd: process.cwd(),
@@ -2261,6 +2685,115 @@ function normalizeTemplatePatchPayload(input: unknown) {
   if (typeof body.bodyText !== 'undefined') result.bodyText = normalizeRequiredPlainText(body.bodyText, '模板正文', 10000)
 
   return result
+}
+
+function normalizeRulePayload(input: unknown) {
+  const body = asRecord(input)
+  const rule = {
+    name: normalizeRequiredPlainText(body.name, '规则名称', 80),
+    status: normalizeActiveStatus(body.status),
+    fromContains: normalizeOptionalPlainText(body.fromContains, '发件人条件', 120),
+    toContains: normalizeOptionalPlainText(body.toContains, '收件人条件', 120),
+    subjectContains: normalizeOptionalPlainText(body.subjectContains, '主题条件', 120),
+    hasAttachment: normalizeOptionalLooseBoolean(body.hasAttachment, 'RULE_HAS_ATTACHMENT_INVALID', '附件条件格式不正确'),
+    addLabels: normalizeRuleLabels(body.addLabels),
+    archive: normalizeLooseBoolean(body.archive),
+    markRead: normalizeLooseBoolean(body.markRead),
+    flag: normalizeLooseBoolean(body.flag),
+    assignToAgentAccountId: normalizeNullableId(body.assignToAgentAccountId, '专属 Agent 邮箱', 80),
+  }
+
+  if (!rule.fromContains && !rule.toContains && !rule.subjectContains && typeof rule.hasAttachment !== 'boolean') {
+    throw createHttpError(400, '至少需要设置一个规则条件', 'RULE_CONDITION_REQUIRED')
+  }
+  if (!rule.addLabels.length && !rule.archive && !rule.markRead && !rule.flag && !rule.assignToAgentAccountId) {
+    throw createHttpError(400, '至少需要设置一个规则动作', 'RULE_ACTION_REQUIRED')
+  }
+
+  return rule
+}
+
+function normalizeRuleLabels(value: unknown) {
+  if (typeof value === 'undefined' || value === null || value === '') return []
+  if (!Array.isArray(value)) {
+    throw createHttpError(400, '标签必须是数组', 'LABELS_INVALID')
+  }
+  return [...new Set(value.map((item) => {
+    if (typeof item !== 'string') {
+      throw createHttpError(400, '标签包含无效项', 'LABEL_INVALID')
+    }
+    const label = item.trim()
+    if (!label || label.length > 80 || /[\u0000-\u001f]/.test(label)) {
+      throw createHttpError(400, '标签包含无效项', 'LABEL_INVALID', { maxLength: 80 })
+    }
+    return label
+  }))].slice(0, 20)
+}
+
+function normalizeNotificationRulePayload(input: unknown) {
+  const body = asRecord(input)
+  const rule = {
+    name: normalizeRequiredPlainText(body.name, '规则名称', 80),
+    status: normalizeActiveStatus(body.status),
+    accountId: normalizeNullableId(body.accountId, '邮箱账号', 80),
+    fromContains: normalizeOptionalPlainText(body.fromContains, '发件人条件', 120),
+    subjectContains: normalizeOptionalPlainText(body.subjectContains, '主题条件', 120),
+    keyword: normalizeOptionalPlainText(body.keyword, '关键词', 120),
+    browserEnabled: normalizeDefaultBoolean(body.browserEnabled, true),
+    webhookUrl: normalizeWebhookUrl(body.webhookUrl),
+  }
+
+  if (!rule.accountId && !rule.fromContains && !rule.subjectContains && !rule.keyword) {
+    throw createHttpError(400, '至少需要设置一个通知条件', 'NOTIFICATION_CONDITION_REQUIRED')
+  }
+  if (!rule.browserEnabled && !rule.webhookUrl) {
+    throw createHttpError(400, '至少需要启用一个通知渠道', 'NOTIFICATION_CHANNEL_REQUIRED')
+  }
+
+  return rule
+}
+
+function normalizeActiveStatus(value: unknown) {
+  if (typeof value === 'undefined' || value === '') return 'active'
+  if (value !== 'active' && value !== 'disabled') {
+    throw createHttpError(400, '状态值不正确', 'STATUS_INVALID')
+  }
+  return value
+}
+
+function normalizeOptionalLooseBoolean(value: unknown, code: string, message: string) {
+  if (value === null || value === '' || typeof value === 'undefined') return null
+  if (typeof value === 'boolean') return value
+  if (value === 'true') return true
+  if (value === 'false') return false
+  throw createHttpError(400, message, code)
+}
+
+function normalizeDefaultBoolean(value: unknown, defaultValue: boolean) {
+  if (typeof value === 'undefined' || value === null || value === '') return defaultValue
+  if (typeof value === 'boolean') return value
+  if (value === 'true') return true
+  if (value === 'false') return false
+  throw createHttpError(400, '布尔值格式不正确', 'BOOLEAN_INVALID')
+}
+
+function normalizeWebhookUrl(value: unknown) {
+  if (value === null || value === '') return null
+  if (typeof value === 'undefined') return null
+  if (typeof value !== 'string' || value.length > 1000 || /[\u0000-\u001f]/.test(value)) {
+    throw createHttpError(400, 'Webhook URL 格式不正确', 'WEBHOOK_URL_INVALID')
+  }
+  const text = value.trim()
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    throw createHttpError(400, 'Webhook URL 格式不正确', 'WEBHOOK_URL_INVALID')
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw createHttpError(400, 'Webhook URL 必须使用 HTTP 或 HTTPS', 'WEBHOOK_URL_PROTOCOL_INVALID')
+  }
+  return text
 }
 
 function normalizeRequiredPlainText(value: unknown, field: string, maxLength: number) {
