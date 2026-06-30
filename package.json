@@ -25,7 +25,8 @@
     "inbound:smtp": "tsx scripts/lumina-inbound-smtp.ts",
     "mcp:stdio": "tsx scripts/mcp-stdio.ts",
     "preview": "nuxt preview",
-    "postinstall": "nuxt prepare && prisma generate",
+    "postinstall": "prisma generate",
+    "prepare:nuxt": "nuxt prepare",
     "start": "node dist/api/apps/api/src/index.js",
     "verify:real-mail": "node scripts/verify-real-mail.mjs",
     "verify:mail-rendering": "node scripts/verify-mail-rendering.mjs"
