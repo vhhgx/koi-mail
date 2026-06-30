@@ -1,0 +1,13 @@
+node_modules
+.nuxt
+.output
+.nitro
+.cache
+dist
+prisma/*.db
+prisma/*.db-*
+prisma/*.db.*
+logs
+*.log
+.git
+.env
