@@ -124,6 +124,30 @@ type DraftMessage = {
   }
 }
 
+type ContactItem = {
+  id: string
+  email: string
+  displayName: string | null
+  company: string | null
+  scope: string
+}
+
+type MailSignature = {
+  id: string
+  accountId: string | null
+  name: string
+  contentText: string
+  isDefault: boolean
+}
+
+type MailTemplate = {
+  id: string
+  name: string
+  category: string | null
+  subject: string | null
+  bodyText: string
+}
+
 type EmailDetail = EmailListItem & {
   to: string
   cc: string | null
@@ -153,6 +177,9 @@ const accounts = ref<Account[]>([])
 const emails = ref<EmailListItem[]>([])
 const sentMessages = ref<SentMessage[]>([])
 const draftMessages = ref<DraftMessage[]>([])
+const contacts = ref<ContactItem[]>([])
+const signatures = ref<MailSignature[]>([])
+const templates = ref<MailTemplate[]>([])
 const selectedEmail = ref<EmailDetail | null>(null)
 
 const loginForm = ref({
@@ -290,6 +317,7 @@ async function loadMailbox() {
     if (!composeForm.value.accountId && accounts.value.length) {
       composeForm.value.accountId = selectedAccountId.value || accounts.value[0].id
     }
+    void loadComposeResources()
     if (mailboxView.value === 'sent') {
       await loadSentMessages()
     } else if (mailboxView.value === 'drafts') {
@@ -301,6 +329,21 @@ async function loadMailbox() {
     errorMessage.value = getErrorMessage(error)
   } finally {
     isMailboxLoading.value = false
+  }
+}
+
+async function loadComposeResources() {
+  try {
+    const [contactsResponse, signaturesResponse, templatesResponse] = await Promise.all([
+      api<{ contacts: ContactItem[] }>('/api/contacts?take=100'),
+      api<{ signatures: MailSignature[] }>('/api/signatures'),
+      api<{ templates: MailTemplate[] }>('/api/templates'),
+    ])
+    contacts.value = contactsResponse.contacts
+    signatures.value = signaturesResponse.signatures
+    templates.value = templatesResponse.templates
+  } catch {
+    // Compose helpers are optional; failing to load them should not block the mailbox.
   }
 }
 
@@ -583,6 +626,52 @@ function openDraft(draft: DraftMessage) {
     bodyText: draft.bodyText || '',
   }
   showCompose.value = true
+}
+
+function applyTemplate(templateId: string) {
+  const template = templates.value.find((item) => item.id === templateId)
+  if (!template) return
+  if (template.subject) {
+    composeForm.value.subject = template.subject
+  }
+  composeForm.value.bodyText = template.bodyText
+}
+
+function applyTemplateFromEvent(event: Event) {
+  const select = event.target instanceof HTMLSelectElement ? event.target : null
+  if (!select?.value) return
+  applyTemplate(select.value)
+  select.value = ''
+}
+
+function applySignature(signatureId: string) {
+  const signature = signatures.value.find((item) => item.id === signatureId)
+  if (!signature) return
+  appendComposeBody(signature.contentText)
+}
+
+function applySignatureFromEvent(event: Event) {
+  const select = event.target instanceof HTMLSelectElement ? event.target : null
+  if (!select?.value) return
+  applySignature(select.value)
+  select.value = ''
+}
+
+function applyDefaultSignature() {
+  const accountId = composeForm.value.accountId
+  const signature = signatures.value.find((item) => item.isDefault && item.accountId === accountId)
+    ?? signatures.value.find((item) => item.isDefault && !item.accountId)
+  if (signature) {
+    appendComposeBody(signature.contentText)
+  }
+}
+
+function appendComposeBody(text: string) {
+  const suffix = text.trim()
+  if (!suffix) return
+  composeForm.value.bodyText = composeForm.value.bodyText
+    ? `${composeForm.value.bodyText.trimEnd()}\n\n${suffix}`
+    : suffix
 }
 
 async function deleteDraft(draft: DraftMessage) {
@@ -1064,15 +1153,34 @@ function attachmentScanClass(status: string) {
           </div>
 
           <div class="space-y-3 p-4">
-            <select v-model="composeForm.accountId" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+            <select v-model="composeForm.accountId" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" @change="applyDefaultSignature">
               <option v-for="account in accounts" :key="account.id" :value="account.id">
                 {{ account.displayName || account.email }}
               </option>
             </select>
-            <input v-model="composeForm.to" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="收件人">
+            <div v-if="templates.length || signatures.length" class="grid grid-cols-2 gap-3">
+              <select class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" @change="applyTemplateFromEvent">
+                <option value="">套用模板</option>
+                <option v-for="template in templates" :key="template.id" :value="template.id">
+                  {{ template.category ? `${template.category} / ${template.name}` : template.name }}
+                </option>
+              </select>
+              <select class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" @change="applySignatureFromEvent">
+                <option value="">插入签名</option>
+                <option v-for="signature in signatures" :key="signature.id" :value="signature.id">
+                  {{ signature.name }}{{ signature.isDefault ? ' / 默认' : '' }}
+                </option>
+              </select>
+            </div>
+            <input v-model="composeForm.to" list="compose-contacts" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="收件人">
+            <datalist id="compose-contacts">
+              <option v-for="contact in contacts" :key="contact.id" :value="contact.email">
+                {{ contact.displayName || contact.company || contact.email }}
+              </option>
+            </datalist>
             <div class="grid grid-cols-2 gap-3">
-              <input v-model="composeForm.cc" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="抄送">
-              <input v-model="composeForm.bcc" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="密送">
+              <input v-model="composeForm.cc" list="compose-contacts" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="抄送">
+              <input v-model="composeForm.bcc" list="compose-contacts" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="密送">
             </div>
             <input v-model="composeForm.subject" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="主题">
           </div>

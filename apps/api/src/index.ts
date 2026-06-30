@@ -561,6 +561,376 @@ router.delete('/api/drafts/:id', async (ctx) => {
   ctx.body = { ok: true }
 })
 
+router.get('/api/contacts', async (ctx) => {
+  const user = await requireUser(ctx)
+  const query = normalizeContactSearchQuery(ctx.query)
+  const scopeFilter = query.scope === 'personal'
+    ? { ownerUserId: user.id, scope: 'personal' }
+    : query.scope === 'shared'
+      ? { scope: 'shared' }
+      : {
+          OR: [
+            { ownerUserId: user.id, scope: 'personal' },
+            { scope: 'shared' },
+          ],
+        }
+
+  const contacts = await prisma.contact.findMany({
+    where: {
+      ...scopeFilter,
+      ...(query.q
+        ? {
+            OR: [
+              { email: { contains: query.q } },
+              { displayName: { contains: query.q } },
+              { company: { contains: query.q } },
+            ],
+          }
+        : {}),
+    },
+    orderBy: [
+      { lastSeenAt: 'desc' },
+      { updatedAt: 'desc' },
+    ],
+    take: query.take,
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'contacts.list',
+    targetType: 'contact',
+    metadata: {
+      scope: query.scope,
+      count: contacts.length,
+      q: query.q ? true : undefined,
+    },
+  })
+
+  ctx.body = {
+    contacts: contacts.map(serializeContact),
+  }
+})
+
+router.post('/api/contacts', async (ctx) => {
+  const user = await requireUser(ctx)
+  const payload = normalizeContactPayload(ctx.request.body, { allowScope: user.role === 'admin' })
+  const scope = payload.scope === 'shared' && user.role === 'admin' ? 'shared' : 'personal'
+  const ownerUserId = scope === 'personal' ? user.id : null
+
+  const existing = await prisma.contact.findFirst({
+    where: {
+      email: payload.email,
+      scope,
+      ownerUserId,
+    },
+  })
+
+  const contact = existing
+    ? await prisma.contact.update({
+        where: { id: existing.id },
+        data: {
+          displayName: payload.displayName,
+          company: payload.company,
+          notes: payload.notes,
+          labelsJson: JSON.stringify(payload.labels),
+          source: 'manual',
+        },
+      })
+    : await prisma.contact.create({
+        data: {
+          ownerUserId,
+          scope,
+          email: payload.email,
+          displayName: payload.displayName,
+          company: payload.company,
+          notes: payload.notes,
+          labelsJson: JSON.stringify(payload.labels),
+          source: 'manual',
+        },
+      })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: existing ? 'contact.update' : 'contact.create',
+    targetType: 'contact',
+    targetId: contact.id,
+    metadata: {
+      scope: contact.scope,
+      email: contact.email,
+    },
+  })
+
+  ctx.body = { contact: serializeContact(contact) }
+})
+
+router.patch('/api/contacts/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) {
+    throw createHttpError(400, '联系人 ID 不能为空', 'CONTACT_ID_REQUIRED')
+  }
+
+  const existing = await prisma.contact.findUnique({ where: { id } })
+  if (!existing) {
+    throw createHttpError(404, '联系人不存在', 'CONTACT_NOT_FOUND')
+  }
+  assertContactPermission(existing, user)
+
+  const payload = normalizeContactPatchPayload(ctx.request.body, { allowScope: user.role === 'admin' })
+  const nextScope = payload.scope ?? existing.scope
+  const ownerUserId = nextScope === 'personal' ? (existing.ownerUserId ?? user.id) : null
+  const contact = await prisma.contact.update({
+    where: { id },
+    data: {
+      ...(typeof payload.email !== 'undefined' ? { email: payload.email } : {}),
+      ...(typeof payload.displayName !== 'undefined' ? { displayName: payload.displayName } : {}),
+      ...(typeof payload.company !== 'undefined' ? { company: payload.company } : {}),
+      ...(typeof payload.notes !== 'undefined' ? { notes: payload.notes } : {}),
+      ...(typeof payload.labels !== 'undefined' ? { labelsJson: JSON.stringify(payload.labels) } : {}),
+      ...(typeof payload.scope !== 'undefined' ? { scope: nextScope, ownerUserId } : {}),
+      source: 'manual',
+    },
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'contact.update',
+    targetType: 'contact',
+    targetId: contact.id,
+    metadata: {
+      scope: contact.scope,
+      email: contact.email,
+    },
+  })
+
+  ctx.body = { contact: serializeContact(contact) }
+})
+
+router.delete('/api/contacts/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) {
+    throw createHttpError(400, '联系人 ID 不能为空', 'CONTACT_ID_REQUIRED')
+  }
+
+  const existing = await prisma.contact.findUnique({ where: { id } })
+  if (!existing) {
+    throw createHttpError(404, '联系人不存在', 'CONTACT_NOT_FOUND')
+  }
+  assertContactPermission(existing, user)
+
+  await prisma.contact.delete({ where: { id } })
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'contact.delete',
+    targetType: 'contact',
+    targetId: id,
+    metadata: {
+      scope: existing.scope,
+      email: existing.email,
+    },
+  })
+
+  ctx.body = { ok: true }
+})
+
+router.get('/api/signatures', async (ctx) => {
+  const user = await requireUser(ctx)
+  const signatures = await prisma.mailSignature.findMany({
+    where: { userId: user.id },
+    orderBy: [
+      { isDefault: 'desc' },
+      { updatedAt: 'desc' },
+    ],
+  })
+
+  ctx.body = { signatures: signatures.map(serializeSignature) }
+})
+
+router.post('/api/signatures', async (ctx) => {
+  const user = await requireUser(ctx)
+  const payload = normalizeSignaturePayload(ctx.request.body)
+  if (payload.accountId) {
+    await requireAccountPermission(ctx, payload.accountId, 'canSend')
+  }
+
+  const signature = await prisma.mailSignature.create({
+    data: {
+      userId: user.id,
+      accountId: payload.accountId,
+      name: payload.name,
+      contentText: payload.contentText,
+      isDefault: payload.isDefault,
+    },
+  })
+  if (signature.isDefault) {
+    await enforceDefaultSignature(user.id, signature.id, signature.accountId)
+  }
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'signature.create',
+    targetType: 'mailSignature',
+    targetId: signature.id,
+    accountId: signature.accountId,
+    metadata: { isDefault: signature.isDefault },
+  })
+
+  ctx.body = { signature: serializeSignature(signature) }
+})
+
+router.patch('/api/signatures/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '签名 ID 不能为空', 'SIGNATURE_ID_REQUIRED')
+
+  const existing = await prisma.mailSignature.findUnique({ where: { id } })
+  if (!existing) throw createHttpError(404, '签名不存在', 'SIGNATURE_NOT_FOUND')
+  if (existing.userId !== user.id) throw createHttpError(403, '没有该签名的操作权限', 'SIGNATURE_PERMISSION_REQUIRED')
+
+  const payload = normalizeSignaturePatchPayload(ctx.request.body)
+  if (payload.accountId) {
+    await requireAccountPermission(ctx, payload.accountId, 'canSend')
+  }
+
+  const signature = await prisma.mailSignature.update({
+    where: { id },
+    data: payload,
+  })
+  if (signature.isDefault) {
+    await enforceDefaultSignature(user.id, signature.id, signature.accountId)
+  }
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'signature.update',
+    targetType: 'mailSignature',
+    targetId: signature.id,
+    accountId: signature.accountId,
+    metadata: { isDefault: signature.isDefault },
+  })
+
+  ctx.body = { signature: serializeSignature(signature) }
+})
+
+router.delete('/api/signatures/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '签名 ID 不能为空', 'SIGNATURE_ID_REQUIRED')
+
+  const existing = await prisma.mailSignature.findUnique({ where: { id } })
+  if (!existing) throw createHttpError(404, '签名不存在', 'SIGNATURE_NOT_FOUND')
+  if (existing.userId !== user.id) throw createHttpError(403, '没有该签名的操作权限', 'SIGNATURE_PERMISSION_REQUIRED')
+
+  await prisma.mailSignature.delete({ where: { id } })
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'signature.delete',
+    targetType: 'mailSignature',
+    targetId: id,
+    accountId: existing.accountId,
+  })
+
+  ctx.body = { ok: true }
+})
+
+router.get('/api/templates', async (ctx) => {
+  const user = await requireUser(ctx)
+  const templates = await prisma.mailTemplate.findMany({
+    where: { userId: user.id },
+    orderBy: [{ updatedAt: 'desc' }],
+  })
+
+  ctx.body = { templates: templates.map(serializeTemplate) }
+})
+
+router.post('/api/templates', async (ctx) => {
+  const user = await requireUser(ctx)
+  const payload = normalizeTemplatePayload(ctx.request.body)
+  const template = await prisma.mailTemplate.create({
+    data: {
+      userId: user.id,
+      name: payload.name,
+      category: payload.category,
+      subject: payload.subject,
+      bodyText: payload.bodyText,
+    },
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'template.create',
+    targetType: 'mailTemplate',
+    targetId: template.id,
+  })
+
+  ctx.body = { template: serializeTemplate(template) }
+})
+
+router.patch('/api/templates/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '模板 ID 不能为空', 'TEMPLATE_ID_REQUIRED')
+
+  const existing = await prisma.mailTemplate.findUnique({ where: { id } })
+  if (!existing) throw createHttpError(404, '模板不存在', 'TEMPLATE_NOT_FOUND')
+  if (existing.userId !== user.id) throw createHttpError(403, '没有该模板的操作权限', 'TEMPLATE_PERMISSION_REQUIRED')
+
+  const template = await prisma.mailTemplate.update({
+    where: { id },
+    data: normalizeTemplatePatchPayload(ctx.request.body),
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'template.update',
+    targetType: 'mailTemplate',
+    targetId: template.id,
+  })
+
+  ctx.body = { template: serializeTemplate(template) }
+})
+
+router.delete('/api/templates/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '模板 ID 不能为空', 'TEMPLATE_ID_REQUIRED')
+
+  const existing = await prisma.mailTemplate.findUnique({ where: { id } })
+  if (!existing) throw createHttpError(404, '模板不存在', 'TEMPLATE_NOT_FOUND')
+  if (existing.userId !== user.id) throw createHttpError(403, '没有该模板的操作权限', 'TEMPLATE_PERMISSION_REQUIRED')
+
+  await prisma.mailTemplate.delete({ where: { id } })
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'template.delete',
+    targetType: 'mailTemplate',
+    targetId: id,
+  })
+
+  ctx.body = { ok: true }
+})
+
 router.get('/api/attachments/:id', async (ctx) => {
   const id = String(ctx.params.id || '')
   if (!id) {
@@ -1105,6 +1475,101 @@ function serializeAccount(account: {
   }
 }
 
+function serializeContact(contact: {
+  id: string
+  ownerUserId: string | null
+  scope: string
+  email: string
+  displayName: string | null
+  company: string | null
+  notes: string | null
+  labelsJson: string
+  source: string
+  lastSeenAt: Date | null
+  createdAt: Date
+  updatedAt: Date
+}) {
+  return {
+    id: contact.id,
+    ownerUserId: contact.ownerUserId,
+    scope: contact.scope,
+    email: contact.email,
+    displayName: contact.displayName,
+    company: contact.company,
+    notes: contact.notes,
+    labels: deserializeStringArray(contact.labelsJson),
+    source: contact.source,
+    lastSeenAt: contact.lastSeenAt,
+    createdAt: contact.createdAt,
+    updatedAt: contact.updatedAt,
+  }
+}
+
+function serializeSignature(signature: {
+  id: string
+  userId: string
+  accountId: string | null
+  name: string
+  contentText: string
+  isDefault: boolean
+  createdAt: Date
+  updatedAt: Date
+}) {
+  return {
+    id: signature.id,
+    userId: signature.userId,
+    accountId: signature.accountId,
+    name: signature.name,
+    contentText: signature.contentText,
+    isDefault: signature.isDefault,
+    createdAt: signature.createdAt,
+    updatedAt: signature.updatedAt,
+  }
+}
+
+function serializeTemplate(template: {
+  id: string
+  userId: string
+  name: string
+  category: string | null
+  subject: string | null
+  bodyText: string
+  createdAt: Date
+  updatedAt: Date
+}) {
+  return {
+    id: template.id,
+    userId: template.userId,
+    name: template.name,
+    category: template.category,
+    subject: template.subject,
+    bodyText: template.bodyText,
+    createdAt: template.createdAt,
+    updatedAt: template.updatedAt,
+  }
+}
+
+async function enforceDefaultSignature(userId: string, signatureId: string, accountId: string | null) {
+  await prisma.mailSignature.updateMany({
+    where: {
+      userId,
+      id: { not: signatureId },
+      accountId,
+      isDefault: true,
+    },
+    data: { isDefault: false },
+  })
+}
+
+function assertContactPermission(contact: { scope: string, ownerUserId: string | null }, user: AuthUser) {
+  if (contact.scope === 'shared' && user.role !== 'admin') {
+    throw createHttpError(403, '需要管理员权限', 'ADMIN_REQUIRED')
+  }
+  if (contact.scope !== 'shared' && contact.ownerUserId !== user.id) {
+    throw createHttpError(403, '没有该联系人的操作权限', 'CONTACT_PERMISSION_REQUIRED')
+  }
+}
+
 function buildAdminAccess() {
   return {
     role: 'admin' as const,
@@ -1645,6 +2110,187 @@ function normalizeMessageListQuery(query: Record<string, unknown>) {
     accountId: normalizeOptionalId(query.accountId, 'accountId'),
     take: normalizeListLimit(query.limit),
   }
+}
+
+function normalizeContactSearchQuery(query: Record<string, unknown>) {
+  const q = typeof query.q === 'string' ? query.q.trim() : ''
+  const scope = typeof query.scope === 'string' ? query.scope.trim() : ''
+
+  if (q.length > 120 || /[\u0000-\u001f]/.test(q)) {
+    throw createHttpError(400, '联系人搜索关键词格式不正确', 'CONTACT_SEARCH_INVALID', { maxLength: 120 })
+  }
+  if (scope && scope !== 'personal' && scope !== 'shared' && scope !== 'all') {
+    throw createHttpError(400, '联系人范围不正确', 'CONTACT_SCOPE_INVALID')
+  }
+
+  return {
+    q,
+    scope: scope || 'all',
+    take: normalizeContactTake(query.take),
+  }
+}
+
+function normalizeContactTake(value: unknown) {
+  const parsed = typeof value === 'string' ? Number.parseInt(value, 10) : Number(value)
+  if (!Number.isFinite(parsed)) return 50
+  return Math.max(1, Math.min(100, parsed))
+}
+
+function normalizeContactPayload(input: unknown, options: { allowScope: boolean }) {
+  const body = asRecord(input)
+  const scope = options.allowScope ? normalizeContactScope(body.scope) : 'personal'
+
+  return {
+    email: normalizeContactEmail(body.email),
+    displayName: normalizeOptionalPlainText(body.displayName, '联系人名称', 120),
+    company: normalizeOptionalPlainText(body.company, '公司', 120),
+    notes: normalizeOptionalPlainText(body.notes, '备注', 1000),
+    labels: normalizeContactLabels(body.labels),
+    scope,
+  }
+}
+
+function normalizeContactPatchPayload(input: unknown, options: { allowScope: boolean }) {
+  const body = asRecord(input)
+  const result: {
+    email?: string
+    displayName?: string | null
+    company?: string | null
+    notes?: string | null
+    labels?: string[]
+    scope?: 'personal' | 'shared'
+  } = {}
+
+  if (typeof body.email !== 'undefined') result.email = normalizeContactEmail(body.email)
+  if (typeof body.displayName !== 'undefined') result.displayName = normalizeOptionalPlainText(body.displayName, '联系人名称', 120)
+  if (typeof body.company !== 'undefined') result.company = normalizeOptionalPlainText(body.company, '公司', 120)
+  if (typeof body.notes !== 'undefined') result.notes = normalizeOptionalPlainText(body.notes, '备注', 1000)
+  if (typeof body.labels !== 'undefined') result.labels = normalizeContactLabels(body.labels)
+  if (options.allowScope && typeof body.scope !== 'undefined') result.scope = normalizeContactScope(body.scope)
+
+  return result
+}
+
+function normalizeContactEmail(value: unknown) {
+  if (typeof value !== 'string') {
+    throw createHttpError(400, '联系人邮箱不能为空', 'CONTACT_EMAIL_REQUIRED')
+  }
+
+  const email = value.trim().toLowerCase()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    throw createHttpError(400, '联系人邮箱格式不正确', 'CONTACT_EMAIL_INVALID')
+  }
+  return email
+}
+
+function normalizeContactLabels(value: unknown) {
+  if (typeof value === 'undefined' || value === null || value === '') return []
+  if (!Array.isArray(value)) {
+    throw createHttpError(400, '联系人标签必须是数组', 'CONTACT_LABELS_INVALID')
+  }
+
+  return [...new Set(value.map((item) => {
+    if (typeof item !== 'string') {
+      throw createHttpError(400, '联系人标签包含无效项', 'CONTACT_LABEL_INVALID')
+    }
+    const label = item.trim()
+    if (!label || label.length > 40 || /[\u0000-\u001f]/.test(label)) {
+      throw createHttpError(400, '联系人标签包含无效项', 'CONTACT_LABEL_INVALID', { maxLength: 40 })
+    }
+    return label
+  }))].slice(0, 12)
+}
+
+function normalizeContactScope(value: unknown): 'personal' | 'shared' {
+  if (typeof value === 'undefined' || value === '') return 'personal'
+  if (value !== 'personal' && value !== 'shared') {
+    throw createHttpError(400, '联系人范围不正确', 'CONTACT_SCOPE_INVALID')
+  }
+  return value
+}
+
+function normalizeSignaturePayload(input: unknown) {
+  const body = asRecord(input)
+  return {
+    name: normalizeRequiredPlainText(body.name, '签名名称', 80),
+    accountId: normalizeNullableId(body.accountId, '邮箱账号', 80),
+    contentText: normalizeRequiredPlainText(body.contentText, '签名内容', 5000),
+    isDefault: normalizeLooseBoolean(body.isDefault),
+  }
+}
+
+function normalizeSignaturePatchPayload(input: unknown) {
+  const body = asRecord(input)
+  const result: {
+    name?: string
+    accountId?: string | null
+    contentText?: string
+    isDefault?: boolean
+  } = {}
+
+  if (typeof body.name !== 'undefined') result.name = normalizeRequiredPlainText(body.name, '签名名称', 80)
+  if (typeof body.accountId !== 'undefined') result.accountId = normalizeNullableId(body.accountId, '邮箱账号', 80)
+  if (typeof body.contentText !== 'undefined') result.contentText = normalizeRequiredPlainText(body.contentText, '签名内容', 5000)
+  if (typeof body.isDefault !== 'undefined') result.isDefault = normalizeLooseBoolean(body.isDefault)
+
+  return result
+}
+
+function normalizeTemplatePayload(input: unknown) {
+  const body = asRecord(input)
+  return {
+    name: normalizeRequiredPlainText(body.name, '模板名称', 80),
+    category: normalizeOptionalPlainText(body.category, '模板分类', 60),
+    subject: normalizeOptionalPlainText(body.subject, '模板主题', 200),
+    bodyText: normalizeRequiredPlainText(body.bodyText, '模板正文', 10000),
+  }
+}
+
+function normalizeTemplatePatchPayload(input: unknown) {
+  const body = asRecord(input)
+  const result: {
+    name?: string
+    category?: string | null
+    subject?: string | null
+    bodyText?: string
+  } = {}
+
+  if (typeof body.name !== 'undefined') result.name = normalizeRequiredPlainText(body.name, '模板名称', 80)
+  if (typeof body.category !== 'undefined') result.category = normalizeOptionalPlainText(body.category, '模板分类', 60)
+  if (typeof body.subject !== 'undefined') result.subject = normalizeOptionalPlainText(body.subject, '模板主题', 200)
+  if (typeof body.bodyText !== 'undefined') result.bodyText = normalizeRequiredPlainText(body.bodyText, '模板正文', 10000)
+
+  return result
+}
+
+function normalizeRequiredPlainText(value: unknown, field: string, maxLength: number) {
+  if (typeof value !== 'string') {
+    throw createHttpError(400, `${field}不能为空`, 'FIELD_REQUIRED', { field })
+  }
+  const text = value.trim()
+  if (!text || text.length > maxLength || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text)) {
+    throw createHttpError(400, `${field}格式不正确`, 'FIELD_INVALID', { field, maxLength })
+  }
+  return text
+}
+
+function normalizeOptionalPlainText(value: unknown, field: string, maxLength: number) {
+  if (value === null || value === '') return null
+  if (typeof value === 'undefined') return undefined
+  return normalizeRequiredPlainText(value, field, maxLength)
+}
+
+function normalizeNullableId(value: unknown, field: string, maxLength: number) {
+  if (value === null || value === '') return null
+  if (typeof value === 'undefined') return null
+  if (typeof value !== 'string' || value.length > maxLength || /[\u0000-\u001f]/.test(value)) {
+    throw createHttpError(400, `${field}格式不正确`, 'FIELD_INVALID', { field, maxLength })
+  }
+  return value
+}
+
+function normalizeLooseBoolean(value: unknown) {
+  return value === true || value === 'true'
 }
 
 function normalizeOptionalId(value: unknown, field: string) {
