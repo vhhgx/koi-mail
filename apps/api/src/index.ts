@@ -2,13 +2,14 @@ import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } fr
 import { execFile, spawn } from 'node:child_process'
 import { lookup } from 'node:dns/promises'
 import { existsSync } from 'node:fs'
-import { isIP } from 'node:net'
+import { createConnection, isIP } from 'node:net'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
 import Koa from 'koa'
 import Router from '@koa/router'
 import bodyParser from 'koa-bodyparser'
 import cors from '@koa/cors'
+import multer from '@koa/multer'
 import serve from 'koa-static'
 import send from 'koa-send'
 import { prisma } from '../../../server/utils/prisma.js'
@@ -23,7 +24,12 @@ const MIN_PASSWORD_LENGTH = 12
 const ALLOWED_EMAIL_VIEWS = new Set(['new', 'all', 'history', 'starred'])
 const ALLOWED_ACCOUNT_PROVIDERS = new Set(['custom', 'gmail', 'outlook'])
 const ALLOWED_ACCOUNT_STATUSES = new Set(['demo', 'connected', 'error', 'disabled'])
+const MAX_ATTACHMENT_COUNT = 10
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024
 const MAX_ATTACHMENT_DOWNLOAD_BYTES = 10 * 1024 * 1024
+const MAX_ATTACHMENT_FILENAME_LENGTH = 255
+const MAX_ATTACHMENT_CONTENT_TYPE_LENGTH = 120
 const MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024
 const REMOTE_IMAGE_FETCH_TIMEOUT_MS = 8000
 const MAX_REMOTE_IMAGE_REDIRECTS = 3
@@ -37,6 +43,14 @@ const execFileAsync = promisify(execFile)
 
 const app = new Koa()
 const router = new Router()
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_ATTACHMENT_BYTES,
+    files: 1,
+    fields: 4,
+  },
+})
 
 app.proxy = true
 
@@ -1006,6 +1020,24 @@ router.post('/api/admin/retry-jobs/run-due', async (ctx) => {
     },
   })
   ctx.body = result
+})
+
+router.post('/api/admin/attachments/cleanup', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  const dryRun = body.dryRun !== false
+  const result = await runAttachmentRetentionCleanupLocal({ dryRun })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: admin.id,
+    actorEmail: admin.email,
+    action: dryRun ? 'admin.attachments.cleanup.preview' : 'admin.attachments.cleanup',
+    targetType: 'mailAttachment',
+    metadata: result,
+  })
+
+  ctx.body = { result }
 })
 
 router.get('/api/admin/account-health', async (ctx) => {
@@ -2089,6 +2121,142 @@ router.get('/api/images/proxy', async (ctx) => {
   ctx.set('cache-control', 'private, max-age=3600')
   ctx.set('x-content-type-options', 'nosniff')
   ctx.body = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
+})
+
+router.post('/api/attachments', upload.single('file'), async (ctx) => {
+  const file = (ctx as Koa.Context & { file?: UploadedFile }).file
+  const body = asOptionalRecord(ctx.request.body)
+  const accountId = normalizeOptionalId(body.accountId, 'accountId') ?? ''
+  if (!accountId) {
+    throw createHttpError(400, '发件邮箱不能为空', 'ACCOUNT_ID_REQUIRED')
+  }
+  if (!file?.buffer?.length) {
+    throw createHttpError(400, '请选择要上传的附件', 'ATTACHMENT_UPLOAD_REQUIRED')
+  }
+
+  const user = await requireAccountPermission(ctx, accountId, 'canSend')
+  try {
+    await assertWritableAccount(accountId)
+    const attachment = await createUploadedDraftAttachmentLocal(accountId, {
+      filename: file.originalname || 'attachment',
+      contentType: file.mimetype || 'application/octet-stream',
+      size: file.buffer.length,
+      contentBase64: file.buffer.toString('base64'),
+    })
+
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'attachment.upload',
+      targetType: 'mailAttachment',
+      targetId: attachment.id,
+      accountId,
+      metadata: {
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        size: attachment.size,
+      },
+    })
+
+    ctx.body = { attachment: mapAttachmentRecord(attachment as unknown as Record<string, unknown>) }
+  } catch (error) {
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'attachment.upload',
+      accountId,
+      status: 'failure',
+      errorSummary: getUnknownErrorMessage(error),
+      metadata: {
+        filename: file.originalname || null,
+        contentType: file.mimetype || null,
+        size: file.buffer.length,
+      },
+    })
+    throw error
+  }
+})
+
+router.post('/api/attachments/:id/scan', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  if (!id) {
+    throw createHttpError(400, '附件 ID 不能为空', 'ATTACHMENT_ID_REQUIRED')
+  }
+
+  const attachment = await prisma.mailAttachment.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      accountId: true,
+      emailId: true,
+      sentMessageId: true,
+      draftMessageId: true,
+      filename: true,
+      contentType: true,
+      size: true,
+      content: true,
+    },
+  })
+  if (!attachment) {
+    throw createHttpError(404, '附件不存在', 'ATTACHMENT_NOT_FOUND')
+  }
+
+  const user = await requireAccountPermission(ctx, attachment.accountId, attachment.emailId ? 'canRead' : 'canSend')
+  try {
+    const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content ? Buffer.from(attachment.content) : null)
+    const updated = await prisma.mailAttachment.update({
+      where: { id },
+      data: scan,
+    })
+
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'attachment.scan',
+      targetType: 'mailAttachment',
+      targetId: attachment.id,
+      accountId: attachment.accountId,
+      metadata: {
+        emailId: attachment.emailId,
+        sentMessageId: attachment.sentMessageId,
+        draftMessageId: attachment.draftMessageId,
+        filename: attachment.filename,
+        size: attachment.size,
+        scanStatus: updated.scanStatus,
+        scanVerdict: updated.scanVerdict,
+      },
+    })
+
+    ctx.body = {
+      attachment: {
+        id: updated.id,
+        scanStatus: updated.scanStatus,
+        scanVerdict: updated.scanVerdict,
+        scanDetail: updated.scanDetail,
+        scannedAt: updated.scannedAt,
+      },
+    }
+  } catch (error) {
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'attachment.scan',
+      targetType: 'mailAttachment',
+      targetId: attachment.id,
+      accountId: attachment.accountId,
+      status: 'failure',
+      errorSummary: getUnknownErrorMessage(error),
+      metadata: {
+        filename: attachment.filename,
+        size: attachment.size,
+      },
+    })
+    throw error
+  }
 })
 
 router.get('/api/attachments/:id', async (ctx) => {
@@ -4241,6 +4409,402 @@ function buildAttachmentAuditMetadata(attachment: {
     scanStatus: attachment.scanStatus,
     scanVerdict: attachment.scanVerdict,
   }
+}
+
+type OutgoingAttachmentInput = {
+  filename: string
+  contentType: string
+  size: number
+  contentBase64: string
+}
+
+type OutgoingAttachment = OutgoingAttachmentInput & {
+  content: Buffer
+}
+
+type AttachmentScanResult = {
+  scanStatus: 'clean' | 'infected' | 'skipped'
+  scanVerdict: string
+  scanDetail: string | null
+  scannedAt: Date
+}
+
+type ClamAvConfig = {
+  host: string
+  port: number
+  timeoutMs: number
+  failClosed: boolean
+}
+
+type UploadedFile = {
+  originalname: string
+  mimetype: string
+  buffer: Buffer
+}
+
+async function createUploadedDraftAttachmentLocal(accountId: string, input: OutgoingAttachmentInput) {
+  const [attachment] = normalizeOutgoingAttachmentsLocal([input])
+  const contentHash = getAttachmentContentHashLocal(attachment.content)
+  const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content)
+
+  const existing = await prisma.mailAttachment.findFirst({
+    where: {
+      accountId,
+      source: 'draft',
+      draftMessageId: null,
+      contentHash,
+      size: attachment.size,
+      content: { not: null },
+    },
+    orderBy: { createdAt: 'desc' },
+  })
+
+  if (existing) {
+    return await prisma.mailAttachment.update({
+      where: { id: existing.id },
+      data: {
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        ...scan,
+      },
+    })
+  }
+
+  return await prisma.mailAttachment.create({
+    data: {
+      accountId,
+      source: 'draft',
+      filename: attachment.filename,
+      contentType: attachment.contentType,
+      size: attachment.size,
+      content: new Uint8Array(attachment.content),
+      contentHash,
+      ...scan,
+    },
+  })
+}
+
+function normalizeOutgoingAttachmentsLocal(value: unknown): OutgoingAttachment[] {
+  if (value == null) return []
+  if (!Array.isArray(value)) {
+    throw createHttpError(400, '附件必须是数组', 'ATTACHMENTS_INVALID')
+  }
+  if (value.length > MAX_ATTACHMENT_COUNT) {
+    throw createHttpError(400, `附件数量不能超过 ${MAX_ATTACHMENT_COUNT} 个`, 'ATTACHMENTS_TOO_MANY', { max: MAX_ATTACHMENT_COUNT })
+  }
+
+  let total = 0
+  return value.map((item, index) => {
+    if (!item || typeof item !== 'object') {
+      throw createHttpError(400, `附件 ${index + 1} 格式不正确`, 'ATTACHMENT_INVALID', { index })
+    }
+
+    const record = item as Record<string, unknown>
+    const filename = normalizeAttachmentFilename(record.filename)
+    const contentType = normalizeAttachmentContentType(record.contentType)
+    const contentBase64 = normalizeAttachmentBase64(record.contentBase64)
+    const content = Buffer.from(contentBase64, 'base64')
+    const declaredSize = typeof record.size === 'number' && Number.isFinite(record.size)
+      ? Math.trunc(record.size)
+      : content.length
+
+    if (content.length <= 0) {
+      throw createHttpError(400, `附件 ${filename} 为空`, 'ATTACHMENT_EMPTY', { filename })
+    }
+    if (declaredSize !== content.length) {
+      throw createHttpError(400, `附件 ${filename} 大小不一致`, 'ATTACHMENT_SIZE_MISMATCH', { filename })
+    }
+    if (content.length > MAX_ATTACHMENT_BYTES) {
+      throw createHttpError(400, `附件 ${filename} 超过 ${formatBytes(MAX_ATTACHMENT_BYTES)} 限制`, 'ATTACHMENT_TOO_LARGE', { filename, maxBytes: MAX_ATTACHMENT_BYTES })
+    }
+
+    total += content.length
+    if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
+      throw createHttpError(400, `附件总大小不能超过 ${formatBytes(MAX_TOTAL_ATTACHMENT_BYTES)}`, 'ATTACHMENTS_TOTAL_TOO_LARGE', { maxBytes: MAX_TOTAL_ATTACHMENT_BYTES })
+    }
+
+    return {
+      filename,
+      contentType,
+      size: content.length,
+      contentBase64,
+      content,
+    }
+  })
+}
+
+async function scanAttachmentContentLocal(filename: string, contentType: string, content: Buffer | null): Promise<AttachmentScanResult> {
+  const localScan = scanAttachmentWithLocalPolicy(filename, contentType, content)
+  if (localScan.scanStatus !== 'clean') return localScan
+
+  const clamAvConfig = getClamAvConfig(process.env)
+  if (!clamAvConfig || !content) return localScan
+
+  try {
+    return await scanAttachmentWithClamAv(content, clamAvConfig)
+  } catch (error) {
+    return {
+      scanStatus: clamAvConfig.failClosed ? 'infected' : 'skipped',
+      scanVerdict: 'external_scan_failed',
+      scanDetail: `ClamAV 扫描失败：${getUnknownErrorMessage(error)}`,
+      scannedAt: new Date(),
+    }
+  }
+}
+
+function scanAttachmentWithLocalPolicy(filename: string, contentType: string, content: Buffer | null): AttachmentScanResult {
+  const scannedAt = new Date()
+  if (!content) {
+    return {
+      scanStatus: 'skipped',
+      scanVerdict: 'content_unavailable',
+      scanDetail: '附件内容未保存，无法扫描',
+      scannedAt,
+    }
+  }
+
+  const extension = getAttachmentFileExtension(filename)
+  const normalizedContentType = contentType.toLowerCase()
+  const dangerousExtensions = new Set(['app', 'bat', 'cmd', 'com', 'cpl', 'dll', 'dmg', 'exe', 'hta', 'jar', 'js', 'jse', 'lnk', 'msi', 'ps1', 'scr', 'sh', 'vbs', 'wsf'])
+  if (
+    dangerousExtensions.has(extension)
+    || normalizedContentType.startsWith('application/x-msdownload')
+    || normalizedContentType.startsWith('application/x-msdos-program')
+  ) {
+    return {
+      scanStatus: 'infected',
+      scanVerdict: 'blocked_file_type',
+      scanDetail: '附件类型属于可执行或脚本类高风险文件',
+      scannedAt,
+    }
+  }
+
+  if (content.includes(Buffer.from('EICAR-STANDARD-ANTIVIRUS-TEST-FILE'))) {
+    return {
+      scanStatus: 'infected',
+      scanVerdict: 'eicar_test_signature',
+      scanDetail: '检测到 EICAR 测试病毒签名',
+      scannedAt,
+    }
+  }
+
+  return {
+    scanStatus: 'clean',
+    scanVerdict: 'local_policy_clean',
+    scanDetail: null,
+    scannedAt,
+  }
+}
+
+function getClamAvConfig(env: NodeJS.ProcessEnv): ClamAvConfig | null {
+  const scanner = env.LUMINA_ATTACHMENT_SCANNER?.trim().toLowerCase()
+  if (scanner && scanner !== 'clamav') return null
+
+  const host = env.LUMINA_CLAMAV_HOST?.trim() || (scanner === 'clamav' ? '127.0.0.1' : '')
+  if (!host) return null
+
+  const port = Number(env.LUMINA_CLAMAV_PORT ?? 3310)
+  const timeoutMs = Number(env.LUMINA_CLAMAV_TIMEOUT_MS ?? 10_000)
+  if (!Number.isFinite(port) || port <= 0 || port > 65_535) {
+    throw createHttpError(500, 'LUMINA_CLAMAV_PORT 必须是 1 到 65535 之间的数字', 'CLAMAV_CONFIG_INVALID')
+  }
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120_000) {
+    throw createHttpError(500, 'LUMINA_CLAMAV_TIMEOUT_MS 必须在 1000 到 120000 之间', 'CLAMAV_CONFIG_INVALID')
+  }
+
+  return {
+    host,
+    port,
+    timeoutMs,
+    failClosed: env.LUMINA_CLAMAV_FAIL_CLOSED !== 'false',
+  }
+}
+
+function scanAttachmentWithClamAv(content: Buffer, config: ClamAvConfig): Promise<AttachmentScanResult> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({ host: config.host, port: config.port })
+    const timer = setTimeout(() => {
+      socket.destroy()
+      reject(new Error('ClamAV 扫描超时'))
+    }, config.timeoutMs)
+    const chunks: Buffer[] = []
+
+    socket.on('connect', () => {
+      socket.write('zINSTREAM\0')
+      socket.write(uint32be(content.length))
+      socket.write(content)
+      socket.write(uint32be(0))
+    })
+    socket.on('data', (chunk) => {
+      chunks.push(Buffer.from(chunk))
+    })
+    socket.on('error', (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    socket.on('end', () => {
+      clearTimeout(timer)
+      const response = Buffer.concat(chunks).toString('utf8').replace(/\0+$/, '').trim()
+      if (!response) {
+        reject(new Error('ClamAV 返回空响应'))
+        return
+      }
+      if (/\bOK$/i.test(response)) {
+        resolve({
+          scanStatus: 'clean',
+          scanVerdict: 'clamav_clean',
+          scanDetail: response,
+          scannedAt: new Date(),
+        })
+        return
+      }
+
+      const foundMatch = /:\s*(.+)\s+FOUND$/i.exec(response)
+      if (foundMatch) {
+        resolve({
+          scanStatus: 'infected',
+          scanVerdict: 'clamav_infected',
+          scanDetail: foundMatch[1] || response,
+          scannedAt: new Date(),
+        })
+        return
+      }
+
+      reject(new Error(`ClamAV 返回无法识别：${response}`))
+    })
+  })
+}
+
+async function runAttachmentRetentionCleanupLocal(options: { dryRun?: boolean }) {
+  const settings = await getSystemSettingsLocal()
+  const now = new Date()
+  const dryRun = options.dryRun === true
+  const orphanDraftAttachments = await cleanupOrphanDraftAttachmentsLocal(settings, now, dryRun)
+  const oversizedIncomingContent = await cleanupOversizedIncomingContentLocal(settings, now, dryRun)
+
+  return {
+    dryRun,
+    orphanDraftAttachments,
+    oversizedIncomingContent,
+    totalBytesFreed: dryRun ? 0 : orphanDraftAttachments.bytes + oversizedIncomingContent.bytes,
+  }
+}
+
+async function cleanupOrphanDraftAttachmentsLocal(settings: ReturnType<typeof normalizeSystemSettings>, now: Date, dryRun: boolean) {
+  if (settings.orphanDraftAttachmentTtlDays <= 0) return disabledAttachmentCleanupSection()
+
+  const cutoff = daysAgo(now, settings.orphanDraftAttachmentTtlDays)
+  const where = {
+    source: 'draft',
+    draftMessageId: null,
+    createdAt: { lt: cutoff },
+  }
+  const [count, bytesAggregate] = await Promise.all([
+    prisma.mailAttachment.count({ where }),
+    prisma.mailAttachment.aggregate({
+      where: { ...where, content: { not: null } },
+      _sum: { size: true },
+    }),
+  ])
+  const bytes = bytesAggregate._sum.size ?? 0
+
+  if (!dryRun && count > 0) {
+    await prisma.mailAttachment.deleteMany({ where })
+  }
+
+  return { enabled: true, cutoff, count, bytes }
+}
+
+async function cleanupOversizedIncomingContentLocal(settings: ReturnType<typeof normalizeSystemSettings>, now: Date, dryRun: boolean) {
+  if (settings.oversizedAttachmentContentTtlDays <= 0) return disabledAttachmentCleanupSection()
+
+  const cutoff = daysAgo(now, settings.oversizedAttachmentContentTtlDays)
+  const where = {
+    source: 'incoming',
+    content: { not: null },
+    size: { gt: settings.maxAttachmentDownloadBytes },
+    createdAt: { lt: cutoff },
+  }
+  const [count, bytesAggregate] = await Promise.all([
+    prisma.mailAttachment.count({ where }),
+    prisma.mailAttachment.aggregate({ where, _sum: { size: true } }),
+  ])
+  const bytes = bytesAggregate._sum.size ?? 0
+
+  if (!dryRun && count > 0) {
+    await prisma.mailAttachment.updateMany({
+      where,
+      data: { content: null },
+    })
+  }
+
+  return { enabled: true, cutoff, count, bytes }
+}
+
+function disabledAttachmentCleanupSection() {
+  return {
+    enabled: false,
+    cutoff: null,
+    count: 0,
+    bytes: 0,
+  }
+}
+
+function normalizeAttachmentFilename(value: unknown) {
+  const normalized = typeof value === 'string' && value.trim()
+    ? value.trim().replace(/[\\/\u0000-\u001f\u007f]/g, '_')
+    : 'attachment'
+
+  return normalized.slice(0, MAX_ATTACHMENT_FILENAME_LENGTH)
+}
+
+function normalizeAttachmentContentType(value: unknown) {
+  const normalized = typeof value === 'string' && value.trim()
+    ? value.trim().toLowerCase()
+    : 'application/octet-stream'
+
+  if (!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(normalized)) {
+    return 'application/octet-stream'
+  }
+
+  return normalized.slice(0, MAX_ATTACHMENT_CONTENT_TYPE_LENGTH)
+}
+
+function normalizeAttachmentBase64(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw createHttpError(400, '附件内容不能为空', 'ATTACHMENT_CONTENT_REQUIRED')
+  }
+
+  const normalized = value.trim()
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(normalized) || normalized.length % 4 !== 0) {
+    throw createHttpError(400, '附件内容不是有效的 base64', 'ATTACHMENT_CONTENT_INVALID')
+  }
+
+  return normalized
+}
+
+function getAttachmentFileExtension(filename: string) {
+  const lastSegment = filename.toLowerCase().split(/[\\/]/).pop() ?? ''
+  const dotIndex = lastSegment.lastIndexOf('.')
+  return dotIndex >= 0 ? lastSegment.slice(dotIndex + 1) : ''
+}
+
+function uint32be(value: number) {
+  const buffer = Buffer.alloc(4)
+  buffer.writeUInt32BE(value)
+  return buffer
+}
+
+function getAttachmentContentHashLocal(content: Buffer) {
+  return createHash('sha256').update(content).digest('hex')
+}
+
+function daysAgo(now: Date, days: number) {
+  return new Date(now.getTime() - days * 24 * 60 * 60 * 1000)
+}
+
+function getUnknownErrorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
 }
 
 function deserializeStringArray(value: string | null | undefined) {
