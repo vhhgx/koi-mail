@@ -54,7 +54,10 @@ const isBooting = ref(true)
 const isSubmitting = ref(false)
 const isMailboxLoading = ref(false)
 const isSyncing = ref(false)
+const isSending = ref(false)
+const showCompose = ref(false)
 const errorMessage = ref('')
+const composeNotice = ref('')
 const route = ref(window.location.pathname)
 const mailboxView = ref<'new' | 'all' | 'starred' | 'history'>('new')
 const selectedAccountId = ref<string | null>(null)
@@ -72,6 +75,15 @@ const setupForm = ref({
   email: '',
   displayName: '',
   password: '',
+})
+
+const composeForm = ref({
+  accountId: '',
+  to: '',
+  cc: '',
+  bcc: '',
+  subject: '',
+  bodyText: '',
 })
 
 const currentView = computed(() => {
@@ -156,6 +168,9 @@ async function loadMailbox() {
     if (!selectedAccountId.value && accounts.value.length) {
       selectedAccountId.value = accounts.value[0].id
     }
+    if (!composeForm.value.accountId && accounts.value.length) {
+      composeForm.value.accountId = selectedAccountId.value || accounts.value[0].id
+    }
     await loadEmails()
   } catch (error) {
     errorMessage.value = getErrorMessage(error)
@@ -178,6 +193,39 @@ async function syncMailbox() {
     errorMessage.value = getErrorMessage(error)
   } finally {
     isSyncing.value = false
+  }
+}
+
+async function sendMessage() {
+  isSending.value = true
+  errorMessage.value = ''
+  composeNotice.value = ''
+  try {
+    await api('/api/send', {
+      method: 'POST',
+      body: {
+        accountId: composeForm.value.accountId,
+        to: composeForm.value.to,
+        cc: composeForm.value.cc || undefined,
+        bcc: composeForm.value.bcc || undefined,
+        subject: composeForm.value.subject,
+        bodyText: composeForm.value.bodyText,
+      },
+    })
+    composeNotice.value = '邮件已发送'
+    showCompose.value = false
+    composeForm.value = {
+      accountId: selectedAccountId.value || accounts.value[0]?.id || '',
+      to: '',
+      cc: '',
+      bcc: '',
+      subject: '',
+      bodyText: '',
+    }
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error)
+  } finally {
+    isSending.value = false
   }
 }
 
@@ -404,6 +452,10 @@ function formatDate(value: string) {
           </button>
         </div>
 
+        <button class="mb-3 h-10 w-full rounded-md bg-indigo-600 px-3 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60" :disabled="!accounts.length" @click="showCompose = true">
+          写邮件
+        </button>
+
         <div class="space-y-1">
           <button class="flex h-9 w-full items-center justify-between rounded-md px-2 text-sm hover:bg-slate-100 dark:hover:bg-white/10" :class="mailboxView === 'new' ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300' : ''" @click="changeView('new')">
             <span>新邮件</span>
@@ -447,6 +499,9 @@ function formatDate(value: string) {
 
           <div v-if="errorMessage" class="m-3 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">
             {{ errorMessage }}
+          </div>
+          <div v-if="composeNotice" class="m-3 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-300">
+            {{ composeNotice }}
           </div>
 
           <div class="h-[calc(100%-3rem)] overflow-y-auto p-2">
@@ -509,6 +564,40 @@ function formatDate(value: string) {
           </div>
         </section>
       </main>
+
+      <div v-if="showCompose" class="fixed inset-0 z-50 flex items-end justify-end bg-black/20 p-4">
+        <form class="flex h-[min(720px,calc(100dvh-2rem))] w-[min(720px,calc(100vw-2rem))] flex-col rounded-lg border border-border bg-white shadow-xl dark:bg-zinc-950" @submit.prevent="sendMessage">
+          <div class="flex h-12 items-center justify-between border-b border-border px-4">
+            <div class="text-sm font-semibold">写邮件</div>
+            <button class="h-8 rounded-md px-2 text-sm text-muted-foreground hover:bg-slate-100 dark:hover:bg-white/10" type="button" @click="showCompose = false">
+              关闭
+            </button>
+          </div>
+
+          <div class="space-y-3 p-4">
+            <select v-model="composeForm.accountId" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+              <option v-for="account in accounts" :key="account.id" :value="account.id">
+                {{ account.displayName || account.email }}
+              </option>
+            </select>
+            <input v-model="composeForm.to" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="收件人">
+            <div class="grid grid-cols-2 gap-3">
+              <input v-model="composeForm.cc" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="抄送">
+              <input v-model="composeForm.bcc" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="密送">
+            </div>
+            <input v-model="composeForm.subject" class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="主题">
+          </div>
+
+          <textarea v-model="composeForm.bodyText" class="min-h-0 flex-1 resize-none border-y border-border bg-background p-4 text-sm leading-6 outline-none focus:ring-2 focus:ring-ring" placeholder="正文" />
+
+          <div class="flex h-14 items-center justify-between px-4">
+            <div class="text-xs text-muted-foreground">当前支持纯文本发送，附件和富文本后续迁移。</div>
+            <button class="h-9 rounded-md bg-indigo-600 px-4 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60" :disabled="isSending">
+              {{ isSending ? '发送中' : '发送' }}
+            </button>
+          </div>
+        </form>
+      </div>
     </section>
   </main>
 </template>

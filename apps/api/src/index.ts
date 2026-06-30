@@ -1,5 +1,5 @@
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -203,6 +203,47 @@ router.post('/api/accounts/:id/sync', async (ctx) => {
   }
 
   ctx.body = await runSyncBridge(args)
+})
+
+router.post('/api/send', async (ctx) => {
+  const message = normalizeSendPayload(ctx.request.body)
+  const user = await requireAccountPermission(ctx, message.accountId, 'canSend')
+
+  try {
+    const result = await runSendBridge(message)
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'mail.send.success',
+      targetType: 'sentMessage',
+      targetId: typeof result === 'object' && result && 'messageId' in result && typeof result.messageId === 'string'
+        ? result.messageId
+        : null,
+      metadata: {
+        to: message.to,
+        cc: message.cc,
+        bcc: message.bcc,
+        subject: message.subject,
+      },
+    })
+    ctx.body = result
+  } catch (error) {
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'mail.send.failure',
+      accountId: message.accountId,
+      status: 'failure',
+      errorSummary: error instanceof Error ? error.message : '发信失败',
+      metadata: {
+        to: message.to,
+        subject: message.subject,
+      },
+    })
+    throw error
+  }
 })
 
 router.get('/api/emails', async (ctx) => {
@@ -796,6 +837,43 @@ async function runSyncBridge(args: string[]) {
   return JSON.parse(output) as unknown
 }
 
+async function runSendBridge(payload: unknown) {
+  return await runBridgeWithJsonInput('scripts/koa-send-mail-bridge.ts', payload)
+}
+
+async function runBridgeWithJsonInput(scriptPath: string, payload: unknown) {
+  const child = spawn(process.execPath, ['node_modules/.bin/tsx', scriptPath], {
+    cwd: process.cwd(),
+    env: process.env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  const chunks: Buffer[] = []
+  const errorChunks: Buffer[] = []
+
+  child.stdout.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
+  child.stderr.on('data', (chunk) => errorChunks.push(Buffer.from(chunk)))
+  child.stdin.end(JSON.stringify(payload))
+
+  const exitCode = await new Promise<number | null>((resolve, reject) => {
+    child.on('error', reject)
+    child.on('close', resolve)
+  })
+
+  const stdout = Buffer.concat(chunks).toString('utf8').trim()
+  const stderr = Buffer.concat(errorChunks).toString('utf8').trim()
+
+  if (exitCode !== 0) {
+    throw createHttpError(500, stderr || 'Bridge command failed', 'BRIDGE_FAILED')
+  }
+
+  const output = stdout.split('\n').at(-1)
+  if (!output) {
+    throw createHttpError(500, 'Bridge 没有返回结果', 'BRIDGE_EMPTY_RESULT')
+  }
+
+  return JSON.parse(output) as unknown
+}
+
 function normalizeBoolean(value: unknown, field: string) {
   if (typeof value !== 'boolean') {
     throw createHttpError(400, `${field} 必须是布尔值`, 'BOOLEAN_INVALID', { field })
@@ -837,6 +915,112 @@ function normalizeLabels(value: unknown) {
 
     return normalized
   })
+}
+
+function normalizeSendPayload(input: unknown) {
+  const body = asRecord(input)
+  const accountId = normalizeRequiredString(body.accountId, 'accountId', 80)
+  const to = normalizeAddressList(body.to, 'to', true)
+  const cc = normalizeAddressList(body.cc, 'cc', false)
+  const bcc = normalizeAddressList(body.bcc, 'bcc', false)
+  const subject = normalizeHeaderString(body.subject, 'subject', 255)
+  const bodyText = normalizeOptionalMessageString(body.bodyText, 'bodyText', 100_000)
+  const bodyHtml = normalizeOptionalMessageString(body.bodyHtml, 'bodyHtml', 250_000)
+
+  if (!subject) {
+    throw createHttpError(400, '邮件主题不能为空', 'MESSAGE_SUBJECT_REQUIRED')
+  }
+  if (!bodyText && !bodyHtml) {
+    throw createHttpError(400, '邮件正文不能为空', 'MESSAGE_BODY_REQUIRED')
+  }
+
+  return {
+    accountId,
+    to,
+    ...(cc ? { cc } : {}),
+    ...(bcc ? { bcc } : {}),
+    subject,
+    ...(bodyText ? { bodyText } : {}),
+    ...(bodyHtml ? { bodyHtml } : {}),
+    attachments: [],
+  }
+}
+
+function normalizeRequiredString(value: unknown, field: string, maxLength: number) {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw createHttpError(400, `${field} 不能为空`, 'FIELD_REQUIRED', { field })
+  }
+
+  const normalized = value.trim()
+  if (normalized.length > maxLength || /[\u0000-\u001f\u007f]/.test(normalized)) {
+    throw createHttpError(400, `${field} 格式不正确`, 'FIELD_INVALID', { field, maxLength })
+  }
+  return normalized
+}
+
+function normalizeHeaderString(value: unknown, field: string, maxLength: number) {
+  const normalized = normalizeOptionalMessageString(value, field, maxLength)
+  if (normalized && /[\u0000-\u001f\u007f]/.test(normalized)) {
+    throw createHttpError(400, `${field} 包含非法控制字符`, 'FIELD_INVALID', { field })
+  }
+
+  return normalized
+}
+
+function normalizeOptionalMessageString(value: unknown, field: string, maxLength: number) {
+  if (value == null) {
+    return null
+  }
+  if (typeof value !== 'string') {
+    throw createHttpError(400, `${field} 必须是字符串`, 'FIELD_INVALID', { field })
+  }
+
+  const normalized = value.trim()
+  if (!normalized) {
+    return null
+  }
+  if (normalized.length > maxLength) {
+    throw createHttpError(400, `${field} 不能超过 ${maxLength} 个字符`, 'FIELD_INVALID', { field, maxLength })
+  }
+
+  return normalized
+}
+
+function normalizeAddressList(value: unknown, field: string, required: boolean) {
+  if (value == null || value === '') {
+    if (required) {
+      throw createHttpError(400, `${field} 不能为空`, 'MESSAGE_RECIPIENT_REQUIRED', { field })
+    }
+    return null
+  }
+  if (typeof value !== 'string') {
+    throw createHttpError(400, `${field} 必须是字符串`, 'FIELD_INVALID', { field })
+  }
+
+  const parts = value.split(/[;,]/).map((part) => part.trim()).filter(Boolean)
+  if (!parts.length) {
+    if (required) {
+      throw createHttpError(400, `${field} 不能为空`, 'MESSAGE_RECIPIENT_REQUIRED', { field })
+    }
+    return null
+  }
+
+  const invalid = parts.find((part) => !isValidMailbox(part))
+  if (invalid) {
+    throw createHttpError(400, `${field} 包含无效邮箱地址：${invalid}`, 'MESSAGE_RECIPIENT_INVALID', { field, value: invalid })
+  }
+  const unsafe = parts.find((part) => /[\u0000-\u001f\u007f]/.test(part))
+  if (unsafe) {
+    throw createHttpError(400, `${field} 包含非法控制字符`, 'FIELD_INVALID', { field })
+  }
+
+  return parts.join(', ')
+}
+
+function isValidMailbox(value: string) {
+  const angleMatch = value.match(/<([^<>]+)>$/)
+  const address = angleMatch?.[1] ?? value
+  return /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(address.trim())
 }
 
 function normalizeOptionalQueryString(value: unknown, maxLength: number) {
@@ -998,6 +1182,7 @@ async function writeAuditLog(ctx: Koa.Context, input: {
   action: string
   targetType?: string | null
   targetId?: string | null
+  accountId?: string | null
   status?: string
   errorSummary?: string | null
   metadata?: unknown
@@ -1010,6 +1195,7 @@ async function writeAuditLog(ctx: Koa.Context, input: {
       action: input.action,
       targetType: input.targetType ?? null,
       targetId: input.targetId ?? null,
+      accountId: input.accountId ?? null,
       ip: getRequestIp(ctx),
       userAgent: ctx.get('user-agent') || null,
       status: input.status ?? 'success',
