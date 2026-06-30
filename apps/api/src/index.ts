@@ -33,6 +33,12 @@ const MAX_ATTACHMENT_CONTENT_TYPE_LENGTH = 120
 const MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024
 const REMOTE_IMAGE_FETCH_TIMEOUT_MS = 8000
 const MAX_REMOTE_IMAGE_REDIRECTS = 3
+const AGENT_DEVICE_CODE_BYTES = 32
+const AGENT_USER_CODE_BYTES = 5
+const AGENT_DEVICE_AUTH_TTL_MS = 10 * 60 * 1000
+const AGENT_DEVICE_POLL_INTERVAL_SECONDS = 3
+const AGENT_DEVICE_POLL_WINDOW_MS = 60 * 1000
+const AGENT_DEVICE_POLL_MAX_PER_WINDOW = 30
 const ALLOWED_BATCH_EMAIL_ACTIONS = new Set(['mark-read', 'mark-unread', 'flag', 'unflag', 'archive', 'delete'])
 const TICKET_STATUSES = new Set(['open', 'in_progress', 'waiting', 'closed'])
 const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3000)
@@ -43,6 +49,7 @@ const execFileAsync = promisify(execFile)
 
 const app = new Koa()
 const router = new Router()
+const agentDevicePollBuckets = new Map<string, { count: number, resetAt: number }>()
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
@@ -175,6 +182,215 @@ router.post('/api/setup', async (ctx) => {
   ctx.body = {
     user: serializeUser(user),
   }
+})
+
+router.post('/api/agent-auth/device/start', async (ctx) => {
+  const body = asOptionalRecord(ctx.request.body)
+  const codes = createAgentDeviceCodesLocal()
+  const expiresAt = new Date(Date.now() + AGENT_DEVICE_AUTH_TTL_MS)
+  const baseUrl = ctx.origin
+  const verificationUri = `${baseUrl}/agent/authorize?userCode=${encodeURIComponent(codes.userCode)}`
+  const requestedAgentName = normalizeOptionalPlainText(body.agentName, 'Agent 名称', 120) || 'Lumina Agent'
+  const requestedDeviceName = normalizeOptionalPlainText(body.deviceName, '设备名称', 120)
+  const requestedMode = body.mode === 'reauthorize' ? 'reauthorize' : 'login'
+  const previousCredentialId = requestedMode === 'reauthorize'
+    ? normalizeOptionalPlainText(body.previousCredentialId, '原密钥 ID', 120)
+    : null
+
+  const authorization = await prisma.agentDeviceAuthorization.create({
+    data: {
+      deviceCodeHash: codes.deviceCodeHash,
+      userCodeHash: codes.userCodeHash,
+      requestedMode,
+      requestedAgentName,
+      requestedDeviceName,
+      previousCredentialId,
+      requestedByIp: getRequestIp(ctx),
+      requestedUserAgent: ctx.get('user-agent') || null,
+      expiresAt,
+    },
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'agent',
+    action: 'agent.device_authorization.start',
+    targetType: 'agentDeviceAuthorization',
+    targetId: authorization.id,
+    metadata: {
+      requestedAgentName,
+      requestedDeviceName,
+      requestedMode,
+      previousCredentialId,
+      expiresAt: expiresAt.toISOString(),
+      intervalSeconds: AGENT_DEVICE_POLL_INTERVAL_SECONDS,
+    },
+  })
+
+  ctx.body = {
+    deviceCode: codes.deviceCode,
+    userCode: codes.userCode,
+    verificationUri,
+    expiresAt: expiresAt.toISOString(),
+    intervalSeconds: AGENT_DEVICE_POLL_INTERVAL_SECONDS,
+  }
+})
+
+router.get('/api/agent-auth/device/poll', async (ctx) => {
+  const deviceCode = normalizeOptionalQueryString(ctx.query.deviceCode, 300) ?? ''
+  if (!deviceCode) {
+    throw createHttpError(400, 'deviceCode 不能为空', 'AGENT_DEVICE_CODE_REQUIRED')
+  }
+
+  const deviceCodeHash = hashAgentDeviceCodeLocal(deviceCode)
+  assertAgentDevicePollRateLimitLocal(deviceCodeHash, getRequestIp(ctx))
+  const authorization = await prisma.agentDeviceAuthorization.findUnique({
+    where: { deviceCodeHash },
+    include: {
+      agentApp: {
+        include: {
+          permissions: {
+            include: {
+              account: { select: { id: true, email: true, provider: true, displayName: true } },
+            },
+          },
+        },
+      },
+    },
+  })
+  if (!authorization) {
+    throw createHttpError(404, '授权请求不存在', 'AGENT_DEVICE_AUTH_NOT_FOUND')
+  }
+
+  if (authorization.status === 'pending' && authorization.expiresAt <= new Date()) {
+    await prisma.agentDeviceAuthorization.update({
+      where: { id: authorization.id },
+      data: { status: 'expired' },
+    }).catch(() => undefined)
+    await writeAuditLog(ctx, {
+      actorType: 'system',
+      action: 'agent.device_authorization.expired',
+      targetType: 'agentDeviceAuthorization',
+      targetId: authorization.id,
+      status: 'failure',
+      errorSummary: 'CLI 设备授权请求已过期',
+    })
+    ctx.body = { status: 'expired' }
+    return
+  }
+
+  if (authorization.status === 'approved') {
+    ctx.body = {
+      status: 'approved',
+      token: tokenFromAgentDeviceCodeHashLocal(deviceCodeHash),
+      mode: authorization.requestedMode,
+      previousCredentialId: authorization.previousCredentialId,
+      agent: authorization.agentApp
+        ? {
+            id: authorization.agentApp.id,
+            name: authorization.agentApp.name,
+            credentialId: authorization.credentialId,
+            mailboxes: authorization.agentApp.permissions.map((permission) => ({
+              accountId: permission.accountId,
+              email: permission.account.email,
+              provider: permission.account.provider,
+              displayName: permission.account.displayName,
+              canRead: permission.canRead,
+              canWrite: permission.canWrite,
+              canSend: permission.canSend,
+              canDelete: permission.canDelete,
+              canDownloadAttachments: permission.canDownloadAttachments,
+              isDefaultSender: permission.isDefaultSender,
+            })),
+          }
+        : null,
+    }
+    return
+  }
+
+  ctx.body = {
+    status: authorization.status,
+    mode: authorization.requestedMode,
+    previousCredentialId: authorization.previousCredentialId,
+  }
+})
+
+router.get('/api/agent-auth/device/request', async (ctx) => {
+  const user = await requireUser(ctx)
+  const userCode = normalizeOptionalQueryString(ctx.query.userCode, 40) ?? ''
+  if (!userCode) {
+    throw createHttpError(400, 'userCode 不能为空', 'AGENT_USER_CODE_REQUIRED')
+  }
+
+  const authorization = await prisma.agentDeviceAuthorization.findUnique({
+    where: { userCodeHash: hashAgentUserCodeLocal(userCode) },
+  })
+  if (!authorization) {
+    throw createHttpError(404, '授权请求不存在', 'AGENT_DEVICE_AUTH_NOT_FOUND')
+  }
+
+  if (authorization.status === 'pending' && authorization.expiresAt <= new Date()) {
+    const updated = await prisma.agentDeviceAuthorization.updateMany({
+      where: { id: authorization.id, status: 'pending' },
+      data: { status: 'expired' },
+    }).catch(() => ({ count: 0 }))
+    if (updated.count > 0) {
+      await writeAuditLog(ctx, {
+        actorType: 'user',
+        actorId: user.id,
+        actorEmail: user.email,
+        action: 'agent.device_authorization.expired',
+        targetType: 'agentDeviceAuthorization',
+        targetId: authorization.id,
+        status: 'failure',
+        errorSummary: '用户打开授权页时授权请求已过期',
+      })
+    }
+    ctx.body = {
+      status: 'expired',
+      request: serializeAgentDeviceAuthorization(authorization),
+      accounts: [],
+    }
+    return
+  }
+
+  ctx.body = {
+    status: authorization.status,
+    request: serializeAgentDeviceAuthorization(authorization),
+    accounts: authorization.status === 'pending' ? await getAgentAuthorizableAccountsLocal(user) : [],
+  }
+})
+
+router.post('/api/agent-auth/device/confirm', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  const userCode = typeof body.userCode === 'string' ? body.userCode : ''
+  if (!userCode) {
+    throw createHttpError(400, 'userCode 不能为空', 'AGENT_USER_CODE_REQUIRED')
+  }
+
+  if (body.decision === 'deny') {
+    await denyDeviceAuthorizationLocal(ctx, user, userCode)
+    ctx.body = { status: 'denied' }
+    return
+  }
+
+  await approveDeviceAuthorizationLocal(ctx, user, {
+    userCode,
+    agentName: typeof body.agentName === 'string' ? body.agentName : null,
+    mailboxPermissions: Array.isArray(body.mailboxPermissions) ? body.mailboxPermissions : [],
+  })
+  ctx.body = { status: 'approved' }
+})
+
+router.post('/api/agent-auth/device/cancel', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  const userCode = typeof body.userCode === 'string' ? body.userCode : ''
+  if (!userCode) {
+    throw createHttpError(400, 'userCode 不能为空', 'AGENT_USER_CODE_REQUIRED')
+  }
+  await denyDeviceAuthorizationLocal(ctx, user, userCode)
+  ctx.body = { status: 'denied' }
 })
 
 router.get('/api/oauth/config', async (ctx) => {
@@ -4278,6 +4494,347 @@ function generateAgentApiKeyLocal() {
 
 function hashAgentTokenLocal(token: string) {
   return createHash('sha256').update(token).digest('hex')
+}
+
+function createAgentDeviceCodesLocal() {
+  const deviceCode = randomBytes(AGENT_DEVICE_CODE_BYTES).toString('base64url')
+  const userCode = formatAgentUserCode(randomBytes(AGENT_USER_CODE_BYTES).toString('base64url').replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 8))
+  return {
+    deviceCode,
+    userCode,
+    deviceCodeHash: hashAgentDeviceCodeLocal(deviceCode),
+    userCodeHash: hashAgentUserCodeLocal(userCode),
+  }
+}
+
+function hashAgentDeviceCodeLocal(deviceCode: string) {
+  return createHash('sha256').update(`device:${deviceCode}`).digest('hex')
+}
+
+function hashAgentUserCodeLocal(userCode: string) {
+  return createHash('sha256').update(`user:${normalizeAgentUserCodeLocal(userCode)}`).digest('hex')
+}
+
+function tokenFromAgentDeviceCodeHashLocal(deviceCodeHash: string) {
+  return `lm_${deviceCodeHash}`
+}
+
+function normalizeAgentUserCodeLocal(value: string) {
+  return value.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+}
+
+function formatAgentUserCode(value: string) {
+  const normalized = value.padEnd(8, 'X').slice(0, 8)
+  return `${normalized.slice(0, 4)}-${normalized.slice(4)}`
+}
+
+function assertAgentDevicePollRateLimitLocal(deviceCodeHash: string, ip: string | null) {
+  const key = `${deviceCodeHash}:${ip || 'unknown'}`
+  const now = Date.now()
+  const current = agentDevicePollBuckets.get(key)
+  const bucket = current && current.resetAt > now
+    ? current
+    : { count: 0, resetAt: now + AGENT_DEVICE_POLL_WINDOW_MS }
+
+  bucket.count += 1
+  agentDevicePollBuckets.set(key, bucket)
+
+  if (bucket.count > AGENT_DEVICE_POLL_MAX_PER_WINDOW) {
+    throw createHttpError(429, '设备授权轮询过于频繁', 'AGENT_DEVICE_POLL_RATE_LIMITED', {
+      retryAfterSeconds: Math.ceil((bucket.resetAt - now) / 1000),
+    })
+  }
+}
+
+function serializeAgentDeviceAuthorization(authorization: {
+  id: string
+  requestedMode: string
+  requestedAgentName: string
+  requestedDeviceName: string | null
+  previousCredentialId: string | null
+  requestedByIp: string | null
+  requestedUserAgent: string | null
+  expiresAt: Date
+  createdAt: Date
+}) {
+  return {
+    id: authorization.id,
+    requestedMode: authorization.requestedMode,
+    requestedAgentName: authorization.requestedAgentName,
+    requestedDeviceName: authorization.requestedDeviceName,
+    previousCredentialId: authorization.previousCredentialId,
+    requestedByIp: authorization.requestedByIp,
+    requestedUserAgent: authorization.requestedUserAgent,
+    expiresAt: authorization.expiresAt.toISOString(),
+    createdAt: authorization.createdAt.toISOString(),
+  }
+}
+
+async function getAgentAuthorizableAccountsLocal(user: AuthUser) {
+  const settings = await getSystemSettingsLocal()
+  const [readable, writable, sendable] = await Promise.all([
+    getAuthorizedAccountIds(user, 'canRead'),
+    getAuthorizedAccountIds(user, 'canWrite'),
+    getAuthorizedAccountIds(user, 'canSend'),
+  ])
+
+  const accounts = await prisma.account.findMany({
+    where: readable ? { id: { in: readable } } : {},
+    orderBy: { createdAt: 'asc' },
+  })
+
+  const writableSet = new Set(writable ?? accounts.map((account) => account.id))
+  const sendableSet = settings.allowUserSend ? new Set(sendable ?? accounts.map((account) => account.id)) : new Set<string>()
+
+  return accounts.map((account) => ({
+    ...serializeAccount(account),
+    availablePermissions: {
+      canRead: true,
+      canWrite: user.role === 'admin' || writableSet.has(account.id),
+      canSend: user.role === 'admin' || sendableSet.has(account.id),
+      canDelete: user.role === 'admin',
+      canDownloadAttachments: true,
+    },
+    defaultPermissions: {
+      canRead: true,
+      canWrite: false,
+      canSend: false,
+      canDelete: false,
+      canDownloadAttachments: false,
+    },
+  }))
+}
+
+async function normalizeDevicePermissionsLocal(user: AuthUser, value: unknown) {
+  if (!Array.isArray(value)) return []
+
+  const permissions = value.map((item) => {
+    if (!item || typeof item !== 'object') {
+      throw createHttpError(400, 'Agent 权限格式不正确', 'AGENT_PERMISSION_INVALID')
+    }
+    const permission = item as Record<string, unknown>
+    return {
+      accountId: normalizeRequiredPlainText(permission.accountId, '邮箱账号', 80),
+      canRead: permission.canRead === true,
+      canWrite: permission.canWrite === true,
+      canSend: permission.canSend === true,
+      canDelete: permission.canDelete === true,
+      canDownloadAttachments: permission.canDownloadAttachments === true,
+      isDefaultSender: permission.isDefaultSender === true,
+    }
+  })
+
+  if (user.role === 'admin') return permissions
+
+  const settings = await getSystemSettingsLocal()
+  const [readable, writable, sendable] = await Promise.all([
+    getAuthorizedAccountIds(user, 'canRead'),
+    getAuthorizedAccountIds(user, 'canWrite'),
+    getAuthorizedAccountIds(user, 'canSend'),
+  ])
+  const readableSet = new Set(readable ?? [])
+  const writableSet = new Set(writable ?? [])
+  const sendableSet = settings.allowUserSend ? new Set(sendable ?? []) : new Set<string>()
+
+  return permissions.map((permission) => {
+    if (!readableSet.has(permission.accountId)) {
+      throw createHttpError(403, '不能授权自己无权访问的邮箱', 'AGENT_PERMISSION_EXCEEDS_USER', { accountId: permission.accountId })
+    }
+    if (permission.canWrite && !writableSet.has(permission.accountId)) {
+      throw createHttpError(403, '不能授权超过自身读写权限的能力', 'AGENT_PERMISSION_EXCEEDS_USER', { accountId: permission.accountId, permission: 'canWrite' })
+    }
+    if (permission.canSend && !sendableSet.has(permission.accountId)) {
+      throw createHttpError(403, settings.allowUserSend ? '不能授权超过自身发信权限的能力' : '普通用户发信已被系统设置关闭，不能授权 Agent 发信', settings.allowUserSend ? 'AGENT_PERMISSION_EXCEEDS_USER' : 'USER_SEND_DISABLED', { accountId: permission.accountId, permission: 'canSend' })
+    }
+
+    return {
+      ...permission,
+      canDelete: false,
+      canDownloadAttachments: permission.canDownloadAttachments && readableSet.has(permission.accountId),
+    }
+  })
+}
+
+async function approveDeviceAuthorizationLocal(ctx: Koa.Context, user: AuthUser, input: {
+  userCode: string
+  agentName?: string | null
+  mailboxPermissions: unknown[]
+}) {
+  const userCodeHash = hashAgentUserCodeLocal(input.userCode)
+  const authorization = await prisma.agentDeviceAuthorization.findUnique({ where: { userCodeHash } })
+
+  if (!authorization || authorization.status !== 'pending') {
+    await auditDeviceAuthorizationFailureLocal(ctx, user, authorization?.id ?? null, 'agent.device_authorization.confirm.failure', '授权请求不存在或已过期')
+    throw createHttpError(404, '授权请求不存在或已过期', 'AGENT_DEVICE_AUTH_NOT_FOUND')
+  }
+
+  if (authorization.expiresAt <= new Date()) {
+    await prisma.agentDeviceAuthorization.update({
+      where: { id: authorization.id },
+      data: { status: 'expired' },
+    }).catch(() => undefined)
+    await auditDeviceAuthorizationFailureLocal(ctx, user, authorization.id, 'agent.device_authorization.expired', '授权请求已过期')
+    throw createHttpError(404, '授权请求不存在或已过期', 'AGENT_DEVICE_AUTH_NOT_FOUND')
+  }
+
+  const permissions = normalizeAgentDefaultSenderLocal(await normalizeDevicePermissionsLocal(user, input.mailboxPermissions).catch(async (error) => {
+    await auditDeviceAuthorizationFailureLocal(ctx, user, authorization.id, 'agent.device_authorization.confirm.failure', getUnknownErrorMessage(error))
+    throw error
+  }))
+  const agentName = normalizeOptionalPlainText(input.agentName, 'Agent 名称', 120) || authorization.requestedAgentName
+  const agentToken = tokenFromAgentDeviceCodeHashLocal(authorization.deviceCodeHash)
+  const previousCredential = authorization.requestedMode === 'reauthorize' && authorization.previousCredentialId
+    ? await prisma.agentCredential.findUnique({
+        where: { id: authorization.previousCredentialId },
+        include: { agentApp: { select: { id: true, name: true, createdByUserId: true } } },
+      })
+    : null
+
+  if (authorization.requestedMode === 'reauthorize' && authorization.previousCredentialId) {
+    if (!previousCredential) {
+      await auditDeviceAuthorizationFailureLocal(ctx, user, authorization.id, 'agent.device_authorization.confirm.failure', '原 Credential 不存在，无法重新授权')
+      throw createHttpError(404, '原 Credential 不存在，无法重新授权', 'AGENT_PREVIOUS_CREDENTIAL_NOT_FOUND')
+    }
+    if (user.role !== 'admin' && previousCredential.agentApp.createdByUserId !== user.id) {
+      await auditDeviceAuthorizationFailureLocal(ctx, user, authorization.id, 'agent.device_authorization.confirm.failure', '不能重新授权不属于自己的 Agent Credential')
+      throw createHttpError(403, '不能重新授权不属于自己的 Agent Credential', 'AGENT_PREVIOUS_CREDENTIAL_FORBIDDEN')
+    }
+  }
+
+  let createdAgentId: string | null = null
+  let createdCredentialId: string | null = null
+  let previousCredentialRevoked = false
+
+  await prisma.$transaction(async (tx) => {
+    const agent = await tx.agentApp.create({
+      data: {
+        name: agentName,
+        description: `CLI 设备授权：${authorization.requestedDeviceName || '未命名设备'}`,
+        status: 'active',
+        requireWriteConfirmation: true,
+        allowWriteWithoutConfirmation: false,
+        createdByUserId: user.id,
+        credentials: {
+          create: {
+            name: authorization.requestedDeviceName || 'CLI 设备',
+            type: 'cli_device',
+            deviceName: authorization.requestedDeviceName,
+            tokenHash: hashAgentTokenLocal(agentToken),
+          },
+        },
+        permissions: {
+          create: permissions.filter((permission) => permission.canRead || permission.canWrite || permission.canSend || permission.canDelete || permission.canDownloadAttachments),
+        },
+      },
+      include: { credentials: true },
+    })
+    createdAgentId = agent.id
+    createdCredentialId = agent.credentials[0]?.id ?? null
+
+    if (previousCredential && previousCredential.status === 'active') {
+      await tx.agentCredential.update({
+        where: { id: previousCredential.id },
+        data: {
+          status: 'revoked',
+          revokedAt: new Date(),
+        },
+      })
+      previousCredentialRevoked = true
+    }
+
+    await tx.agentDeviceAuthorization.update({
+      where: { id: authorization.id },
+      data: {
+        status: 'approved',
+        confirmedByUserId: user.id,
+        agentAppId: agent.id,
+        credentialId: agent.credentials[0]?.id ?? null,
+        permissionsJson: JSON.stringify(permissions),
+        confirmedAt: new Date(),
+      },
+    })
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'agent.device_authorization.confirm',
+    targetType: 'agentDeviceAuthorization',
+    targetId: authorization.id,
+    metadata: {
+      mode: authorization.requestedMode,
+      agentName,
+      agentAppId: createdAgentId,
+      credentialId: createdCredentialId,
+      permissionCount: permissions.length,
+      previousCredentialId: authorization.previousCredentialId,
+      previousCredentialAgentAppId: previousCredential?.agentAppId,
+      previousCredentialStatus: previousCredential?.status,
+      previousCredentialRevoked,
+    },
+  })
+
+  if (previousCredential) {
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: previousCredentialRevoked
+        ? 'agent.device_authorization.reauthorize.revoke_previous'
+        : 'agent.device_authorization.reauthorize.previous_already_inactive',
+      targetType: 'agentCredential',
+      targetId: previousCredential.id,
+      metadata: {
+        authorizationId: authorization.id,
+        previousAgentAppId: previousCredential.agentAppId,
+        previousAgentName: previousCredential.agentApp.name,
+        previousStatus: previousCredential.status,
+        newAgentAppId: createdAgentId,
+        newCredentialId: createdCredentialId,
+      },
+    })
+  }
+}
+
+async function denyDeviceAuthorizationLocal(ctx: Koa.Context, user: AuthUser, userCode: string) {
+  const userCodeHash = hashAgentUserCodeLocal(userCode)
+  const authorization = await prisma.agentDeviceAuthorization.findUnique({ where: { userCodeHash } })
+  if (!authorization || authorization.status !== 'pending') {
+    throw createHttpError(404, '授权请求不存在或已处理', 'AGENT_DEVICE_AUTH_NOT_FOUND')
+  }
+
+  await prisma.agentDeviceAuthorization.update({
+    where: { id: authorization.id },
+    data: {
+      status: 'denied',
+      confirmedByUserId: user.id,
+      deniedAt: new Date(),
+    },
+  })
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'agent.device_authorization.denied',
+    targetType: 'agentDeviceAuthorization',
+    targetId: authorization.id,
+    status: 'failure',
+    errorSummary: '用户拒绝 CLI 授权',
+  })
+}
+
+async function auditDeviceAuthorizationFailureLocal(ctx: Koa.Context, user: AuthUser, authorizationId: string | null, action: string, summary: string) {
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action,
+    targetType: 'agentDeviceAuthorization',
+    targetId: authorizationId,
+    status: 'failure',
+    errorSummary: summary,
+  })
 }
 
 async function listAgentOperationsLocal(status: string) {
