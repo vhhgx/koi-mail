@@ -1,6 +1,8 @@
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
+import { lookup } from 'node:dns/promises'
 import { existsSync } from 'node:fs'
+import { isIP } from 'node:net'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
 import Koa from 'koa'
@@ -22,6 +24,11 @@ const ALLOWED_EMAIL_VIEWS = new Set(['new', 'all', 'history', 'starred'])
 const ALLOWED_ACCOUNT_PROVIDERS = new Set(['custom', 'gmail', 'outlook'])
 const ALLOWED_ACCOUNT_STATUSES = new Set(['demo', 'connected', 'error', 'disabled'])
 const MAX_ATTACHMENT_DOWNLOAD_BYTES = 10 * 1024 * 1024
+const MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024
+const REMOTE_IMAGE_FETCH_TIMEOUT_MS = 8000
+const MAX_REMOTE_IMAGE_REDIRECTS = 3
+const ALLOWED_BATCH_EMAIL_ACTIONS = new Set(['mark-read', 'mark-unread', 'flag', 'unflag', 'archive', 'delete'])
+const TICKET_STATUSES = new Set(['open', 'in_progress', 'waiting', 'closed'])
 const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3000)
 const host = process.env.HOST ?? '0.0.0.0'
 const webRoot = resolve(process.cwd(), process.env.WEB_DIST_DIR ?? 'apps/web/dist')
@@ -153,6 +160,176 @@ router.post('/api/setup', async (ctx) => {
 
   ctx.body = {
     user: serializeUser(user),
+  }
+})
+
+router.get('/api/oauth/config', async (ctx) => {
+  await requireAdmin(ctx)
+  const origin = ctx.origin
+  ctx.body = {
+    providers: (['gmail', 'outlook'] as const).map((provider) => {
+      const clientId = getProviderEnv(provider, 'CLIENT_ID')
+      const clientSecret = getProviderEnv(provider, 'CLIENT_SECRET')
+      return {
+        provider,
+        clientIdConfigured: Boolean(clientId?.trim()),
+        clientSecretConfigured: Boolean(clientSecret?.trim()),
+        configured: Boolean(clientId?.trim() && clientSecret?.trim()),
+        redirectUri: getOAuthRedirectUri(provider, origin),
+        smtpPort: providerDefaults[provider].smtpPort,
+        smtpTls: providerDefaults[provider].smtpTls,
+        scopes: providerDefaults[provider].scopes,
+      }
+    }),
+  }
+})
+
+router.get('/api/oauth/:provider/start', async (ctx) => {
+  await requireAdmin(ctx)
+  const provider = normalizeOAuthProvider(ctx.params.provider)
+  const accountId = normalizeOptionalId(ctx.query.accountId, 'accountId') ?? ''
+  if (accountId) {
+    const account = await prisma.account.findUnique({
+      where: { id: accountId },
+      select: { id: true, provider: true, oauthProvider: true, authType: true },
+    })
+    if (!account) {
+      redirectOAuthResult(ctx, provider, 'error', 'Account not found')
+      return
+    }
+    if (account.authType !== 'oauth' || (account.oauthProvider || account.provider) !== provider) {
+      redirectOAuthResult(ctx, provider, 'error', `Selected account is not a ${provider} OAuth account`)
+      return
+    }
+  }
+
+  const config = getOAuthClientConfig(provider)
+  if (!config.clientId || !config.clientSecret) {
+    redirectOAuthResult(ctx, provider, 'error', `${config.envPrefix}_CLIENT_ID and ${config.envPrefix}_CLIENT_SECRET must be configured`)
+    return
+  }
+
+  const state = randomBytes(24).toString('base64url')
+  ctx.cookies.set(`lumina_oauth_state_${provider}`, state, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isSecureRequest(ctx),
+    path: `/api/oauth/${provider}`,
+    maxAge: 10 * 60 * 1000,
+  })
+  if (accountId) {
+    ctx.cookies.set(`lumina_oauth_context_${provider}`, JSON.stringify({ accountId }), {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isSecureRequest(ctx),
+      path: `/api/oauth/${provider}`,
+      maxAge: 10 * 60 * 1000,
+    })
+  } else {
+    ctx.cookies.set(`lumina_oauth_context_${provider}`, '', {
+      path: `/api/oauth/${provider}`,
+      maxAge: 0,
+    })
+  }
+
+  if (provider === 'gmail') {
+    const url = new URL('https://accounts.google.com/o/oauth2/v2/auth')
+    url.searchParams.set('client_id', config.clientId)
+    url.searchParams.set('redirect_uri', getOAuthRedirectUri('gmail', ctx.origin))
+    url.searchParams.set('response_type', 'code')
+    url.searchParams.set('access_type', 'offline')
+    url.searchParams.set('prompt', 'consent')
+    url.searchParams.set('scope', providerDefaults.gmail.scopes.join(' '))
+    url.searchParams.set('state', state)
+    ctx.redirect(url.toString())
+    return
+  }
+
+  const url = new URL('https://login.microsoftonline.com/common/oauth2/v2.0/authorize')
+  url.searchParams.set('client_id', config.clientId)
+  url.searchParams.set('redirect_uri', getOAuthRedirectUri('outlook', ctx.origin))
+  url.searchParams.set('response_type', 'code')
+  url.searchParams.set('response_mode', 'query')
+  url.searchParams.set('scope', providerDefaults.outlook.scopes.join(' '))
+  url.searchParams.set('state', state)
+  ctx.redirect(url.toString())
+})
+
+router.get('/api/oauth/:provider/callback', async (ctx) => {
+  const provider = normalizeOAuthProvider(ctx.params.provider)
+  const code = typeof ctx.query.code === 'string' ? ctx.query.code : ''
+  const state = typeof ctx.query.state === 'string' ? ctx.query.state : ''
+  if (!code) {
+    redirectOAuthResult(ctx, provider, 'error', 'Invalid OAuth callback')
+    return
+  }
+
+  try {
+    const stateCookieName = `lumina_oauth_state_${provider}`
+    const expectedState = ctx.cookies.get(stateCookieName)
+    ctx.cookies.set(stateCookieName, '', { path: `/api/oauth/${provider}`, maxAge: 0 })
+    const contextCookieName = `lumina_oauth_context_${provider}`
+    const reconnectContext = parseReconnectContext(ctx.cookies.get(contextCookieName))
+    ctx.cookies.set(contextCookieName, '', { path: `/api/oauth/${provider}`, maxAge: 0 })
+
+    if (!state || !expectedState || state !== expectedState) {
+      throw createHttpError(400, 'Invalid OAuth state', 'OAUTH_STATE_INVALID')
+    }
+
+    const redirectUri = getOAuthRedirectUri(provider, ctx.origin)
+    const token = provider === 'gmail'
+      ? await exchangeGmailCode(code, redirectUri)
+      : await exchangeOutlookCode(code, redirectUri)
+
+    if (!token.email) {
+      throw createHttpError(400, 'OAuth response did not include an email address', 'OAUTH_EMAIL_MISSING')
+    }
+
+    const reconnectAccount = reconnectContext.accountId
+      ? await prisma.account.findUnique({ where: { id: reconnectContext.accountId } })
+      : null
+    if (reconnectContext.accountId && !reconnectAccount) {
+      throw createHttpError(404, 'Account not found', 'ACCOUNT_NOT_FOUND')
+    }
+    if (reconnectAccount && reconnectAccount.email.toLowerCase() !== token.email.toLowerCase()) {
+      throw createHttpError(400, `OAuth account mismatch: expected ${reconnectAccount.email}, got ${token.email}`, 'OAUTH_ACCOUNT_MISMATCH')
+    }
+
+    const defaults = providerDefaults[provider]
+    const accountData = {
+      provider,
+      authType: 'oauth',
+      status: 'connected',
+      lastError: null,
+      host: defaults.imapHost,
+      port: defaults.imapPort,
+      tls: defaults.tls,
+      username: token.email,
+      smtpHost: defaults.smtpHost,
+      smtpPort: defaults.smtpPort,
+      smtpTls: defaults.smtpTls,
+      smtpUsername: token.email,
+      oauthProvider: provider,
+      oauthAccessToken: encryptSecret(token.accessToken),
+      ...(token.refreshToken ? { oauthRefreshToken: encryptSecret(token.refreshToken) } : {}),
+      oauthExpiresAt: token.expiresAt,
+      oauthScopes: defaults.scopes.join(' '),
+      oauthRedirectUri: redirectUri,
+    }
+
+    if (reconnectAccount) {
+      await prisma.account.update({ where: { id: reconnectAccount.id }, data: accountData })
+    } else {
+      await prisma.account.upsert({
+        where: { email: token.email },
+        create: { ...accountData, email: token.email },
+        update: accountData,
+      })
+    }
+
+    redirectOAuthResult(ctx, provider, 'success', `${token.email} connected`)
+  } catch (error) {
+    redirectOAuthResult(ctx, provider, 'error', getOAuthErrorMessage(error))
   }
 })
 
@@ -1821,6 +1998,85 @@ router.get('/api/notifications/logs', async (ctx) => {
   ctx.body = { logs: logs.map(serializeNotificationLog) }
 })
 
+router.post('/api/remote-images/preferences', async (ctx) => {
+  const body = asRecord(ctx.request.body)
+  const emailId = normalizeId(body.emailId, 'emailId')
+  const scope = normalizeRemoteImageScope(body.scope)
+  const { user } = await requireEmailPermission(ctx, emailId, 'canRead')
+  const email = await prisma.email.findUnique({
+    where: { id: emailId },
+    select: { accountId: true, fromAddress: true },
+  })
+  if (!email) throw createHttpError(404, 'Email not found', 'EMAIL_NOT_FOUND')
+
+  const senderEmail = email.fromAddress.trim().toLowerCase()
+  const key = scope === 'sender'
+    ? buildRemoteImagePreferenceKey('sender', senderEmail)
+    : buildRemoteImagePreferenceKey('account', email.accountId)
+  const preference = await prisma.remoteImagePreference.upsert({
+    where: { userId_key: { userId: user.id, key } },
+    create: {
+      userId: user.id,
+      accountId: scope === 'account' ? email.accountId : null,
+      senderEmail: scope === 'sender' ? senderEmail : null,
+      scope,
+      key,
+    },
+    update: {
+      accountId: scope === 'account' ? email.accountId : null,
+      senderEmail: scope === 'sender' ? senderEmail : null,
+      scope,
+    },
+  })
+
+  ctx.body = {
+    ok: true,
+    preference: {
+      id: preference.id,
+      scope: preference.scope,
+      accountId: preference.accountId,
+      senderEmail: preference.senderEmail,
+    },
+  }
+})
+
+router.get('/api/images/proxy', async (ctx) => {
+  const emailId = normalizeRequiredQueryString(ctx.query.emailId, 'emailId')
+  const url = normalizeRequiredQueryString(ctx.query.url, 'url')
+  await requireEmailPermission(ctx, emailId, 'canRead')
+  const email = await prisma.email.findUnique({
+    where: { id: emailId },
+    select: { remoteImagesJson: true },
+  })
+  if (!email) throw createHttpError(404, 'Email not found', 'EMAIL_NOT_FOUND')
+
+  const allowed = deserializeRemoteImages(email.remoteImagesJson).some((image: { url: string }) => image.url === url)
+  if (!allowed) throw createHttpError(403, 'Image is not allowed for this email', 'REMOTE_IMAGE_NOT_ALLOWED')
+
+  const response = await fetchRemoteImage(url)
+  const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || ''
+  if (!contentType.startsWith('image/')) throw createHttpError(415, 'Remote resource is not an image', 'REMOTE_IMAGE_TYPE_INVALID')
+  const contentLength = Number(response.headers.get('content-length') || 0)
+  if (contentLength > MAX_REMOTE_IMAGE_BYTES) throw createHttpError(413, 'Remote image is too large', 'REMOTE_IMAGE_TOO_LARGE')
+
+  const reader = response.body?.getReader()
+  if (!reader) throw createHttpError(502, 'Remote image response is empty', 'REMOTE_IMAGE_EMPTY')
+  const chunks: Uint8Array[] = []
+  let total = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (!value) continue
+    total += value.byteLength
+    if (total > MAX_REMOTE_IMAGE_BYTES) throw createHttpError(413, 'Remote image is too large', 'REMOTE_IMAGE_TOO_LARGE')
+    chunks.push(value)
+  }
+  ctx.set('content-type', contentType)
+  ctx.set('cache-control', 'private, max-age=3600')
+  ctx.set('x-content-type-options', 'nosniff')
+  ctx.body = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
+})
+
 router.get('/api/attachments/:id', async (ctx) => {
   const id = String(ctx.params.id || '')
   if (!id) {
@@ -2017,6 +2273,284 @@ router.get('/api/emails/:id', async (ctx) => {
       relatedEmails: [],
     },
   }
+})
+
+router.post('/api/emails/batch', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asRecord(ctx.request.body)
+  const ids = normalizeBatchEmailIds(body.ids)
+  const action = normalizeBatchEmailAction(body.action)
+  for (const id of ids) {
+    await requireEmailPermission(ctx, id, 'canWrite')
+  }
+  const response = await applyBatchEmailOperationLocal(ids, action)
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'email.batch',
+    targetType: 'email',
+    metadata: {
+      action,
+      requestedCount: ids.length,
+      successCount: response.successCount,
+      failureCount: response.failureCount,
+    },
+  })
+  ctx.body = response
+})
+
+router.post('/api/emails/assign-to-agent-mailbox', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asRecord(ctx.request.body)
+  const ids = normalizeBatchEmailIds(body.ids)
+  const targetAccountId = normalizeId(body.targetAccountId, '目标专属 Agent 邮箱')
+  const targetAccount = await prisma.account.findUnique({
+    where: { id: targetAccountId },
+    select: { id: true, email: true, isAgentDedicated: true, defaultAgentAppId: true },
+  })
+  if (!targetAccount) throw createHttpError(404, '目标专属 Agent 邮箱不存在', 'AGENT_DEDICATED_ACCOUNT_NOT_FOUND')
+  if (!targetAccount.isAgentDedicated) throw createHttpError(400, '目标邮箱不是 Agent 专属邮箱', 'AGENT_DEDICATED_ACCOUNT_REQUIRED')
+  await requireAccountPermission(ctx, targetAccount.id, 'canWrite')
+  for (const id of ids) await requireEmailPermission(ctx, id, 'canWrite')
+
+  const sourceEmails = await prisma.email.findMany({ where: { id: { in: ids } } })
+  const sourceById = new Map(sourceEmails.map((email) => [email.id, email]))
+  const results: Array<{ id: string, ok: boolean, assignedEmailId?: string, skipped?: boolean, error?: string }> = []
+  await prisma.$transaction(async (tx) => {
+    const maxUid = await tx.email.aggregate({
+      where: { accountId: targetAccount.id, folder: 'INBOX' },
+      _max: { uid: true },
+    })
+    let nextUid = (maxUid._max.uid ?? 0) + 1
+    for (const id of ids) {
+      const source = sourceById.get(id)
+      if (!source) {
+        results.push({ id, ok: false, error: '邮件不存在' })
+        continue
+      }
+      const sourceLabels = deserializeStringArray(source.labelsJson)
+      if (source.accountId === targetAccount.id || sourceLabels.some((label) => label.startsWith('assigned-source:'))) {
+        results.push({ id, ok: true, assignedEmailId: source.id, skipped: true })
+        continue
+      }
+      const existingAssignment = await tx.email.findFirst({
+        where: {
+          accountId: targetAccount.id,
+          folder: 'INBOX',
+          messageId: source.messageId,
+          labelsJson: { contains: `assigned-source:${source.id}` },
+        },
+        select: { id: true },
+      })
+      if (existingAssignment) {
+        results.push({ id, ok: true, assignedEmailId: existingAssignment.id, skipped: true })
+        continue
+      }
+      const labels = [...new Set([
+        ...sourceLabels,
+        'Agent Assigned',
+        `assigned-source:${source.id}`,
+        `assigned-from:${source.accountId}`,
+      ])]
+      const assigned = await tx.email.create({
+        data: {
+          accountId: targetAccount.id,
+          messageId: source.messageId,
+          inReplyTo: source.inReplyTo,
+          referencesJson: source.referencesJson,
+          uid: nextUid++,
+          folder: 'INBOX',
+          subject: source.subject,
+          fromName: source.fromName,
+          fromAddress: source.fromAddress,
+          to: source.to,
+          cc: source.cc,
+          date: source.date,
+          isRead: source.isRead,
+          isNew: true,
+          isFlagged: source.isFlagged,
+          isDeleted: false,
+          labelsJson: JSON.stringify(labels),
+          hasAttachment: source.hasAttachment,
+          attachmentsJson: source.attachmentsJson,
+          remoteImagesJson: source.remoteImagesJson,
+          cidImagesJson: source.cidImagesJson,
+          snippet: source.snippet,
+          bodyText: source.bodyText,
+          bodyHtml: source.bodyHtml,
+          agentTicketStatus: 'open',
+        },
+      })
+      results.push({ id, ok: true, assignedEmailId: assigned.id })
+    }
+  })
+  const response = {
+    ok: results.every((result) => result.ok),
+    targetAccount: {
+      id: targetAccount.id,
+      email: targetAccount.email,
+      defaultAgentAppId: targetAccount.defaultAgentAppId,
+    },
+    successCount: results.filter((result) => result.ok && !result.skipped).length,
+    skippedCount: results.filter((result) => result.ok && result.skipped).length,
+    failureCount: results.filter((result) => !result.ok).length,
+    results,
+  }
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'email.agent_dedicated.assign',
+    targetType: 'account',
+    targetId: targetAccount.id,
+    accountId: targetAccount.id,
+    metadata: {
+      targetAccountEmail: targetAccount.email,
+      defaultAgentAppId: targetAccount.defaultAgentAppId,
+      requestedCount: ids.length,
+      successCount: response.successCount,
+      skippedCount: response.skippedCount,
+      failureCount: response.failureCount,
+      sourceEmailIds: ids,
+    },
+  })
+  ctx.body = response
+})
+
+router.patch('/api/emails/:id/ticket', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '邮件 ID 不能为空', 'EMAIL_ID_REQUIRED')
+  const { user } = await requireEmailPermission(ctx, id, 'canWrite')
+  const payload = normalizeTicketPayload(ctx.request.body)
+  const existing = await prisma.email.findUnique({
+    where: { id },
+    include: { account: { select: { id: true, email: true, provider: true, displayName: true, isAgentDedicated: true } } },
+  })
+  if (!existing) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+  assertTicketEmail(existing)
+  const updated = await prisma.email.update({
+    where: { id },
+    data: {
+      agentTicketStatus: payload.status,
+      agentTicketAssignee: payload.assignee,
+      agentTicketNote: payload.note,
+      agentTicketClosedReason: payload.status === 'closed' ? payload.closedReason : null,
+      agentTicketSlaAt: payload.slaAt,
+    },
+    include: {
+      attachments: true,
+      account: { select: { id: true, email: true, provider: true, displayName: true, isAgentDedicated: true } },
+    },
+  })
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'email.agent_ticket.update',
+    targetType: 'email',
+    targetId: id,
+    accountId: updated.accountId,
+    metadata: {
+      previous: ticketSnapshot(existing),
+      current: ticketSnapshot(updated),
+      ...ticketSnapshot(updated),
+    },
+  })
+  ctx.body = { email: { ...mapEmailRecord(updated), account: updated.account } }
+})
+
+router.get('/api/emails/:id/ticket/history', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  if (!id) throw createHttpError(400, '邮件 ID 不能为空', 'EMAIL_ID_REQUIRED')
+  await requireEmailPermission(ctx, id, 'canRead')
+  const logs = await prisma.auditLog.findMany({
+    where: {
+      action: { in: ['email.agent_ticket.update', 'email.agent_ticket.batch_update'] },
+      OR: [{ targetId: id }, { metadataJson: { contains: id } }],
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 50,
+  })
+  ctx.body = {
+    history: logs
+      .filter((log) => log.action === 'email.agent_ticket.update' || metadataContainsEmailId(log.metadataJson, id))
+      .map((log) => {
+        const metadata = parseJsonObject(log.metadataJson)
+        return {
+          id: log.id,
+          action: log.action,
+          actorType: log.actorType,
+          actorId: log.actorId,
+          actorEmail: log.actorEmail,
+          status: log.status,
+          createdAt: log.createdAt,
+          previous: normalizeTicketSnapshot(metadata.previous),
+          current: normalizeTicketSnapshot(metadata.current) ?? normalizeTicketSnapshot(metadata),
+          batch: log.action === 'email.agent_ticket.batch_update',
+          requestedCount: numberOrNull(metadata.requestedCount),
+          successCount: numberOrNull(metadata.successCount),
+          failureCount: numberOrNull(metadata.failureCount),
+        }
+      }),
+  }
+})
+
+router.post('/api/emails/tickets/batch', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asRecord(ctx.request.body)
+  const ids = normalizeBatchEmailIds(body.ids)
+  const payload = normalizeBatchTicketPayload(body)
+  for (const id of ids) await requireEmailPermission(ctx, id, 'canWrite')
+  const results: Array<{ id: string, ok: boolean, error?: string }> = []
+  for (const id of ids) {
+    try {
+      const email = await prisma.email.findUnique({
+        where: { id },
+        include: { account: { select: { isAgentDedicated: true } } },
+      })
+      if (!email) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+      assertTicketEmail(email)
+      await prisma.email.update({
+        where: { id },
+        data: {
+          agentTicketStatus: payload.status,
+          ...(typeof payload.assignee !== 'undefined' ? { agentTicketAssignee: payload.assignee } : {}),
+          ...(typeof payload.slaAt !== 'undefined' ? { agentTicketSlaAt: payload.slaAt } : {}),
+          agentTicketClosedReason: payload.status === 'closed' ? payload.closedReason : null,
+        },
+      })
+      results.push({ id, ok: true })
+    } catch (error) {
+      results.push({ id, ok: false, error: error instanceof Error ? error.message : '批量处理状态更新失败' })
+    }
+  }
+  const response = {
+    ok: results.every((result) => result.ok),
+    successCount: results.filter((result) => result.ok).length,
+    failureCount: results.filter((result) => !result.ok).length,
+    results,
+  }
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'email.agent_ticket.batch_update',
+    targetType: 'email',
+    metadata: {
+      requestedCount: ids.length,
+      successCount: response.successCount,
+      failureCount: response.failureCount,
+      emailIds: ids,
+      successEmailIds: results.filter((result) => result.ok).map((result) => result.id),
+      failureEmailIds: results.filter((result) => !result.ok).map((result) => result.id),
+      status: payload.status,
+      assignee: payload.assignee,
+      hasClosedReason: Boolean(payload.closedReason),
+      slaAt: payload.slaAt?.toISOString() ?? null,
+    },
+  })
+  ctx.body = response
 })
 
 router.patch('/api/emails/:id', async (ctx) => {
@@ -2446,6 +2980,256 @@ function serializeTemplate(template: {
     createdAt: template.createdAt,
     updatedAt: template.updatedAt,
   }
+}
+
+type OAuthProvider = 'gmail' | 'outlook'
+
+function normalizeOAuthProvider(value: unknown): OAuthProvider {
+  if (value === 'gmail' || value === 'outlook') return value
+  throw createHttpError(400, 'Unsupported OAuth provider', 'OAUTH_PROVIDER_INVALID')
+}
+
+function getProviderEnv(provider: OAuthProvider, key: 'CLIENT_ID' | 'CLIENT_SECRET') {
+  return provider === 'gmail' ? process.env[`GMAIL_${key}`] : process.env[`OUTLOOK_${key}`]
+}
+
+function getOAuthClientConfig(provider: OAuthProvider) {
+  if (provider === 'gmail') {
+    return {
+      envPrefix: 'GMAIL',
+      clientId: process.env.GMAIL_CLIENT_ID,
+      clientSecret: process.env.GMAIL_CLIENT_SECRET,
+    }
+  }
+  return {
+    envPrefix: 'OUTLOOK',
+    clientId: process.env.OUTLOOK_CLIENT_ID,
+    clientSecret: process.env.OUTLOOK_CLIENT_SECRET,
+  }
+}
+
+function redirectOAuthResult(ctx: Koa.Context, provider: OAuthProvider, status: 'success' | 'error', message: string) {
+  const url = new URL('/', ctx.origin)
+  url.searchParams.set('oauth', status)
+  url.searchParams.set('provider', provider)
+  url.searchParams.set('message', message)
+  ctx.redirect(`${url.pathname}${url.search}`)
+}
+
+function parseReconnectContext(value?: string) {
+  if (!value) return {}
+  try {
+    const context = JSON.parse(value)
+    return typeof context.accountId === 'string' ? { accountId: context.accountId } : {}
+  } catch {
+    return {}
+  }
+}
+
+function getOAuthErrorMessage(error: unknown) {
+  if (typeof error === 'object' && error && 'message' in error && typeof error.message === 'string') {
+    return error.message
+  }
+  return 'OAuth connection failed'
+}
+
+type OAuthTokenResponse = {
+  access_token?: string
+  refresh_token?: string
+  expires_in?: string | number
+  id_token?: string
+  error?: string
+  error_description?: string
+}
+
+async function exchangeGmailCode(code: string, redirectUri: string) {
+  const response = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      code,
+      client_id: process.env.GMAIL_CLIENT_ID || '',
+      client_secret: process.env.GMAIL_CLIENT_SECRET || '',
+      redirect_uri: redirectUri,
+      grant_type: 'authorization_code',
+    }),
+  })
+  const token = await response.json() as OAuthTokenResponse
+  if (!response.ok) throw createHttpError(502, token.error_description || 'Gmail token exchange failed', 'OAUTH_TOKEN_EXCHANGE_FAILED')
+  if (!token.access_token) throw createHttpError(502, 'Gmail token exchange did not return an access token', 'OAUTH_ACCESS_TOKEN_MISSING')
+  const email = extractEmailFromIdToken(token.id_token) || await fetchGmailProfileEmail(token.access_token)
+  if (!email) throw createHttpError(502, 'Gmail OAuth response did not include an email address', 'OAUTH_EMAIL_MISSING')
+  return {
+    email,
+    accessToken: token.access_token,
+    refreshToken: token.refresh_token,
+    expiresAt: token.expires_in ? new Date(Date.now() + Number(token.expires_in) * 1000) : null,
+  }
+}
+
+async function exchangeOutlookCode(code: string, redirectUri: string) {
+  const response = await fetch('https://login.microsoftonline.com/common/oauth2/v2.0/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      code,
+      client_id: process.env.OUTLOOK_CLIENT_ID || '',
+      client_secret: process.env.OUTLOOK_CLIENT_SECRET || '',
+      redirect_uri: redirectUri,
+      grant_type: 'authorization_code',
+    }),
+  })
+  const token = await response.json() as OAuthTokenResponse
+  if (!response.ok) throw createHttpError(502, token.error_description || 'Outlook token exchange failed', 'OAUTH_TOKEN_EXCHANGE_FAILED')
+  if (!token.access_token) throw createHttpError(502, 'Outlook token exchange did not return an access token', 'OAUTH_ACCESS_TOKEN_MISSING')
+  const email = extractEmailFromIdToken(token.id_token) || await fetchOutlookProfileEmail(token.access_token)
+  if (!email) throw createHttpError(502, 'Outlook OAuth response did not include an email address', 'OAUTH_EMAIL_MISSING')
+  return {
+    email,
+    accessToken: token.access_token,
+    refreshToken: token.refresh_token,
+    expiresAt: token.expires_in ? new Date(Date.now() + Number(token.expires_in) * 1000) : null,
+  }
+}
+
+function extractEmailFromIdToken(idToken?: string) {
+  const payload = decodeJwtPayload(idToken)
+  const email = payload?.email || payload?.preferred_username || payload?.upn
+  return typeof email === 'string' && email.includes('@') ? email : null
+}
+
+function decodeJwtPayload(idToken?: string): Record<string, unknown> | null {
+  if (!idToken) return null
+  const [, payload] = idToken.split('.')
+  if (!payload) return null
+  try {
+    return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+async function fetchGmailProfileEmail(accessToken: string) {
+  const profileResponse = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+    headers: { authorization: `Bearer ${accessToken}` },
+  })
+  const profile = await profileResponse.json()
+  if (!profileResponse.ok) return null
+  return typeof profile.email === 'string' ? profile.email : null
+}
+
+async function fetchOutlookProfileEmail(accessToken: string) {
+  const profileResponse = await fetch('https://graph.microsoft.com/v1.0/me', {
+    headers: { authorization: `Bearer ${accessToken}` },
+  })
+  const profile = await profileResponse.json()
+  if (!profileResponse.ok) return null
+  return typeof profile.mail === 'string' && profile.mail
+    ? profile.mail
+    : typeof profile.userPrincipalName === 'string'
+      ? profile.userPrincipalName
+      : null
+}
+
+function buildRemoteImagePreferenceKey(scope: 'sender' | 'account', value: string) {
+  return `${scope}:${value.trim().toLowerCase()}`
+}
+
+function normalizeRemoteImageScope(value: unknown): 'sender' | 'account' {
+  if (value === 'sender' || value === 'account') return value
+  throw createHttpError(400, 'scope must be sender or account', 'REMOTE_IMAGE_SCOPE_INVALID')
+}
+
+function deserializeRemoteImages(value: string | null | undefined) {
+  return parseJsonArray(value).filter((item): item is { url: string } => (
+    Boolean(item && typeof item === 'object' && typeof (item as { url?: unknown }).url === 'string')
+  ))
+}
+
+function parseJsonArray(value: string | null | undefined): unknown[] {
+  if (!value) return []
+  try {
+    const parsed = JSON.parse(value)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+async function fetchRemoteImage(value: string, redirectCount = 0): Promise<Response> {
+  if (redirectCount > MAX_REMOTE_IMAGE_REDIRECTS) {
+    throw createHttpError(508, 'Too many image redirects', 'REMOTE_IMAGE_TOO_MANY_REDIRECTS')
+  }
+  const url = parseHttpUrl(value)
+  await assertPublicHostname(url.hostname)
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), REMOTE_IMAGE_FETCH_TIMEOUT_MS)
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      redirect: 'manual',
+      headers: {
+        accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+        'user-agent': 'LuminaMailImageProxy/1.0',
+      },
+    })
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location')
+      if (!location) throw createHttpError(502, 'Image redirect is missing a location', 'REMOTE_IMAGE_REDIRECT_INVALID')
+      return await fetchRemoteImage(new URL(location, url).toString(), redirectCount + 1)
+    }
+    if (!response.ok) throw createHttpError(502, 'Remote image fetch failed', 'REMOTE_IMAGE_FETCH_FAILED')
+    return response
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+function parseHttpUrl(value: string) {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    throw createHttpError(400, 'Image URL is invalid', 'REMOTE_IMAGE_URL_INVALID')
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw createHttpError(400, 'Image URL must use HTTP or HTTPS', 'REMOTE_IMAGE_URL_INVALID')
+  }
+  if (url.username || url.password) {
+    throw createHttpError(400, 'Image URL cannot include credentials', 'REMOTE_IMAGE_URL_INVALID')
+  }
+  return url
+}
+
+async function assertPublicHostname(hostname: string) {
+  if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
+    throw createHttpError(403, 'Image URL host is not allowed', 'REMOTE_IMAGE_HOST_BLOCKED')
+  }
+  const records = isIP(hostname)
+    ? [{ address: hostname }]
+    : await lookup(hostname, { all: true, verbatim: true }).catch(() => {
+        throw createHttpError(400, 'Image URL host cannot be resolved', 'REMOTE_IMAGE_HOST_UNRESOLVED')
+      })
+  if (!records.length || records.some((record) => !isPublicIp(record.address))) {
+    throw createHttpError(403, 'Image URL host is not allowed', 'REMOTE_IMAGE_HOST_BLOCKED')
+  }
+}
+
+function isPublicIp(address: string) {
+  if (isPrivateIpv4(address) || isPrivateIpv6(address)) return false
+  return Boolean(isIP(address))
+}
+
+function isPrivateIpv4(address: string) {
+  if (isIP(address) !== 4) return false
+  const [a, b] = address.split('.').map(Number)
+  return a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a === 0
+}
+
+function isPrivateIpv6(address: string) {
+  if (isIP(address) !== 6) return false
+  const normalized = address.toLowerCase()
+  return normalized === '::1' || normalized === '::' || normalized.startsWith('fc') || normalized.startsWith('fd') || normalized.startsWith('fe80:')
 }
 
 function buildAccountDiagnostics(ctx: Koa.Context, account: any) {
@@ -4190,6 +4974,170 @@ function normalizePermissionBoolean(value: unknown, defaultValue: boolean) {
     throw createHttpError(400, '权限标记必须是布尔值', 'PERMISSION_FLAG_INVALID')
   }
   return value
+}
+
+function normalizeRequiredQueryString(value: unknown, field: string) {
+  if (Array.isArray(value)) {
+    throw createHttpError(400, `${field} must be provided once`, 'QUERY_FIELD_INVALID')
+  }
+  if (typeof value !== 'string' || !value.trim()) {
+    throw createHttpError(400, `${field} is required`, 'QUERY_FIELD_REQUIRED')
+  }
+  return value.trim()
+}
+
+function normalizeBatchEmailIds(value: unknown) {
+  if (!Array.isArray(value) || !value.length) {
+    throw createHttpError(400, '请选择要操作的邮件', 'EMAIL_IDS_REQUIRED')
+  }
+  if (value.length > 100) {
+    throw createHttpError(400, '一次最多操作 100 封邮件', 'EMAIL_BATCH_TOO_LARGE')
+  }
+  return [...new Set(value.map((item) => normalizeId(item, '邮件 ID')))]
+}
+
+function normalizeBatchEmailAction(value: unknown) {
+  if (typeof value !== 'string' || !ALLOWED_BATCH_EMAIL_ACTIONS.has(value)) {
+    throw createHttpError(400, '批量操作类型不正确', 'EMAIL_BATCH_ACTION_INVALID')
+  }
+  return value as 'mark-read' | 'mark-unread' | 'flag' | 'unflag' | 'archive' | 'delete'
+}
+
+async function applyBatchEmailOperationLocal(ids: string[], action: ReturnType<typeof normalizeBatchEmailAction>) {
+  const results: Array<{ id: string, ok: boolean, error?: string }> = []
+  for (const id of ids) {
+    try {
+      const existing = await prisma.email.findUnique({
+        where: { id },
+        select: { id: true, folder: true },
+      })
+      if (!existing) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+      await prisma.email.update({
+        where: { id },
+        data: buildBatchEmailUpdate(action),
+      })
+      results.push({ id, ok: true })
+    } catch (error) {
+      results.push({ id, ok: false, error: error instanceof Error ? error.message : 'Batch operation failed' })
+    }
+  }
+  return {
+    ok: results.every((result) => result.ok),
+    successCount: results.filter((result) => result.ok).length,
+    failureCount: results.filter((result) => !result.ok).length,
+    results,
+  }
+}
+
+function buildBatchEmailUpdate(action: ReturnType<typeof normalizeBatchEmailAction>) {
+  if (action === 'mark-read') return { isRead: true, isNew: false }
+  if (action === 'mark-unread') return { isRead: false }
+  if (action === 'flag') return { isFlagged: true }
+  if (action === 'unflag') return { isFlagged: false }
+  if (action === 'archive') {
+    return {
+      folder: 'Archive',
+      isDeleted: false,
+      isNew: false,
+      labelsJson: JSON.stringify(['Archive']),
+    }
+  }
+  return { isDeleted: true, isNew: false }
+}
+
+function normalizeTicketPayload(input: unknown) {
+  const body = asRecord(input)
+  const status = normalizeTicketStatus(body.status)
+  const closedReason = normalizeOptionalPlainText(body.closedReason, 'closedReason', 500)
+  if (status === 'closed' && !closedReason) {
+    throw createHttpError(400, '关闭工单时需要填写关闭原因', 'TICKET_CLOSED_REASON_REQUIRED')
+  }
+  return {
+    status,
+    assignee: normalizeOptionalPlainText(body.assignee, 'assignee', 120),
+    note: normalizeOptionalPlainText(body.note, 'note', 4000),
+    closedReason,
+    slaAt: normalizeOptionalDate(body.slaAt),
+  }
+}
+
+function normalizeBatchTicketPayload(input: unknown) {
+  const body = asRecord(input)
+  const status = normalizeTicketStatus(body.status)
+  const closedReason = normalizeOptionalPlainText(body.closedReason, 'closedReason', 500)
+  if (status === 'closed' && !closedReason) {
+    throw createHttpError(400, '批量关闭时需要填写关闭原因', 'TICKET_CLOSED_REASON_REQUIRED')
+  }
+  return {
+    status,
+    assignee: typeof body.assignee === 'undefined' ? undefined : normalizeOptionalPlainText(body.assignee, 'assignee', 120),
+    closedReason,
+    slaAt: typeof body.slaAt === 'undefined' ? undefined : normalizeOptionalDate(body.slaAt),
+  }
+}
+
+function normalizeTicketStatus(value: unknown) {
+  if (typeof value !== 'string' || !TICKET_STATUSES.has(value)) {
+    throw createHttpError(400, '工单状态不正确', 'TICKET_STATUS_INVALID')
+  }
+  return value as 'open' | 'in_progress' | 'waiting' | 'closed'
+}
+
+function normalizeOptionalDate(value: unknown) {
+  if (typeof value === 'undefined' || value === null || value === '') return null
+  if (typeof value !== 'string') {
+    throw createHttpError(400, 'slaAt 不正确', 'FIELD_INVALID')
+  }
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) {
+    throw createHttpError(400, 'slaAt 不正确', 'FIELD_INVALID')
+  }
+  return date
+}
+
+function assertTicketEmail(email: { labelsJson: string | null, account: { isAgentDedicated: boolean } }) {
+  const labels = deserializeStringArray(email.labelsJson)
+  const isAssignedCopy = labels.includes('Agent Assigned') || labels.some((label) => label.startsWith('assigned-source:'))
+  if (!email.account.isAgentDedicated && !isAssignedCopy) {
+    throw createHttpError(400, '只有专属 Agent 邮箱或已分派邮件可以更新处理状态', 'AGENT_TICKET_EMAIL_REQUIRED')
+  }
+}
+
+function ticketSnapshot(email: {
+  agentTicketStatus: string | null
+  agentTicketAssignee: string | null
+  agentTicketNote: string | null
+  agentTicketClosedReason: string | null
+  agentTicketSlaAt: Date | null
+}) {
+  return {
+    status: email.agentTicketStatus,
+    assignee: email.agentTicketAssignee,
+    hasNote: Boolean(email.agentTicketNote),
+    hasClosedReason: Boolean(email.agentTicketClosedReason),
+    slaAt: email.agentTicketSlaAt?.toISOString() ?? null,
+  }
+}
+
+function metadataContainsEmailId(value: string, emailId: string) {
+  const metadata = parseJsonObject(value)
+  return Array.isArray(metadata.emailIds) && metadata.emailIds.includes(emailId)
+}
+
+function normalizeTicketSnapshot(value: unknown) {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  return {
+    status: typeof record.status === 'string' ? record.status : null,
+    assignee: typeof record.assignee === 'string' ? record.assignee : null,
+    hasNote: typeof record.hasNote === 'boolean' ? record.hasNote : null,
+    hasClosedReason: typeof record.hasClosedReason === 'boolean' ? record.hasClosedReason : null,
+    slaAt: typeof record.slaAt === 'string' ? record.slaAt : null,
+  }
+}
+
+function numberOrNull(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
 function normalizeRulePayload(input: unknown) {
