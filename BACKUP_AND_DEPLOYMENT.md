@@ -197,7 +197,7 @@ sudo systemctl enable --now lumina-mail
 npm install
 npm run db:push
 npm run build
-NODE_ENV=production pm2 start .output/server/index.mjs --name lumina-mail
+NODE_ENV=production PORT=3000 pm2 start dist/api/apps/api/src/index.js --name lumina-mail
 pm2 save
 ```
 
@@ -206,10 +206,17 @@ pm2 save
 生产环境应使用构建产物运行：
 
 ```bash
-NODE_ENV=production node .output/server/index.mjs
+npm run build
+NODE_ENV=production PORT=3000 node dist/api/apps/api/src/index.js
 ```
 
-不要用 `npm run dev` 部署。`dev` 模式会启用 Vite/Nuxt 文件监听，容易遇到 Linux `ENOSPC: System limit for number of file watchers reached`。
+不要用 `npm run dev` 部署。`dev` 模式会启用 Vite 和 API 文件监听，容易遇到 Linux `ENOSPC: System limit for number of file watchers reached`。
+
+构建后可用以下命令验证 Koa 是否能托管 Vue SPA：
+
+```bash
+npm run verify:production-static
+```
 
 如必须临时调整系统 watcher 上限：
 

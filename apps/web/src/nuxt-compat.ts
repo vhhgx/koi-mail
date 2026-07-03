@@ -1,6 +1,8 @@
 import { isRef, ref, toValue, watch, type Ref } from 'vue'
 import type { Router, RouteLocationRaw } from 'vue-router'
 
+// Temporary migration bridge for the former Nuxt SPA code.
+// Keep this file small: new Vue code should prefer explicit router/API helpers.
 type FetchOptions = {
   method?: string
   body?: unknown

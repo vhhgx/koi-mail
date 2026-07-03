@@ -35,6 +35,19 @@ API: http://localhost:4000
 
 `npm run db:seed` 会写入 demo 账号和邮件。当前 demo 数据来自 SQLite，不是前端硬编码 mock。
 
+## 验收命令
+
+```bash
+npm run build
+npm run verify:web-smoke
+npm run verify:production-static
+```
+
+- `verify:web-smoke` 会在需要时启动 `npm run dev`，用 headless Chrome 检查 Vue 前端关键路由。
+- `verify:production-static` 需要先执行 `npm run build`，会启动构建后的 Koa 服务并确认 `/api/health` 和前端 history fallback。
+- 如果已经有服务在运行，可用 `VERIFY_BASE_URL=http://127.0.0.1:5173 VERIFY_START_SERVER=0 npm run verify:web-smoke` 指向现有 Web 服务。
+- 生产构建后的单端口入口是 `http://localhost:3000`，由 Koa 托管 `apps/web/dist`。
+
 ## 环境变量
 
 `.env.example` 包含当前可用配置：
