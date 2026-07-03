@@ -1,16 +1,22 @@
 <script setup lang="ts">
 import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
   Bold,
   Code2,
   Eraser,
   FileText,
   Heading1,
   Heading2,
+  Highlighter,
   Italic,
   Link,
   List,
   ListOrdered,
   Minus,
+  Palette,
   PencilLine,
   Quote,
   Redo2,
@@ -23,6 +29,20 @@ import { EditorContent, useEditor } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import LinkExtension from '@tiptap/extension-link'
 import Underline from '@tiptap/extension-underline'
+import TextAlign from '@tiptap/extension-text-align'
+import { BackgroundColor, Color, FontSize, TextStyle } from '@tiptap/extension-text-style'
+
+const fontSizeOptions = [
+  { label: '默认', value: '' },
+  { label: '12', value: '12px' },
+  { label: '14', value: '14px' },
+  { label: '16', value: '16px' },
+  { label: '18', value: '18px' },
+  { label: '20', value: '20px' },
+  { label: '24', value: '24px' },
+]
+const textColorOptions = ['#111827', '#2563eb', '#047857', '#b45309', '#b91c1c', '#7c3aed']
+const backgroundColorOptions = ['#fef3c7', '#dbeafe', '#dcfce7', '#fee2e2', '#ede9fe', '#f3f4f6']
 
 const bodyHtml = defineModel<string>('bodyHtml', { required: true })
 const bodyText = defineModel<string>('bodyText', { required: true })
@@ -50,6 +70,14 @@ const editor = useEditor({
       codeBlock: false,
     }),
     Underline,
+    TextAlign.configure({
+      types: ['heading', 'paragraph'],
+      alignments: ['left', 'center', 'right', 'justify'],
+    }),
+    TextStyle,
+    Color,
+    BackgroundColor,
+    FontSize,
     LinkExtension.configure({
       openOnClick: false,
       autolink: true,
@@ -130,7 +158,7 @@ function removeLink() {
 }
 
 function clearFormatting() {
-  editor.value?.chain().focus().unsetAllMarks().clearNodes().run()
+  editor.value?.chain().focus().unsetAllMarks().unsetTextAlign().clearNodes().run()
 }
 
 function insertPlainText(value: string) {
@@ -150,6 +178,40 @@ function insertHtml(value: string) {
 
 function isActive(name: string, attrs?: Record<string, unknown>) {
   return editor.value?.isActive(name, attrs) ?? false
+}
+
+function isTextAlignActive(value: 'left' | 'center' | 'right' | 'justify') {
+  return editor.value?.isActive({ textAlign: value }) ?? false
+}
+
+function setTextAlign(value: 'left' | 'center' | 'right' | 'justify') {
+  editor.value?.chain().focus().setTextAlign(value).run()
+}
+
+function setFontSize(value: string) {
+  const chain = editor.value?.chain().focus()
+  if (!chain) return
+  if (value) {
+    chain.setFontSize(value).run()
+  } else {
+    chain.unsetFontSize().run()
+  }
+}
+
+function setTextColor(value: string) {
+  editor.value?.chain().focus().setColor(value).run()
+}
+
+function clearTextColor() {
+  editor.value?.chain().focus().unsetColor().run()
+}
+
+function setTextBackground(value: string) {
+  editor.value?.chain().focus().setBackgroundColor(value).run()
+}
+
+function clearTextBackground() {
+  editor.value?.chain().focus().unsetBackgroundColor().run()
 }
 
 function canRun(command: 'undo' | 'redo' | 'toggleBold' | 'toggleItalic' | 'toggleUnderline' | 'toggleStrike' | 'toggleBulletList' | 'toggleOrderedList' | 'toggleBlockquote' | 'toggleHeading1' | 'toggleHeading2' | 'setHorizontalRule' | 'unsetLink' | 'clearFormatting') {
@@ -236,6 +298,7 @@ const allowedPasteTags = new Set([
   'h2',
   'hr',
   'a',
+  'span',
 ])
 
 function sanitizePastedHtml(html: string) {
@@ -269,8 +332,14 @@ function cleanPasteNode(node: ChildNode) {
   }
 
   const href = element.getAttribute('href')?.trim() ?? ''
+  const style = element.getAttribute('style')?.trim() ?? ''
   for (const attribute of Array.from(element.attributes)) {
     element.removeAttribute(attribute.name)
+  }
+
+  const safeStyle = getSafeInlineStyle(tagName, style)
+  if (safeStyle) {
+    element.setAttribute('style', safeStyle)
   }
 
   if (tagName !== 'a') return
@@ -283,6 +352,46 @@ function cleanPasteNode(node: ChildNode) {
   element.setAttribute('href', href)
   element.setAttribute('target', '_blank')
   element.setAttribute('rel', 'noopener noreferrer nofollow')
+}
+
+function getSafeInlineStyle(tagName: string, style: string) {
+  if (!style) return ''
+
+  const safeDeclarations: string[] = []
+  for (const declaration of style.split(';')) {
+    const [rawProperty, ...rawValueParts] = declaration.split(':')
+    const property = rawProperty?.trim().toLowerCase()
+    const value = rawValueParts.join(':').trim()
+    if (!property || !value) continue
+
+    if ((property === 'color' || property === 'background-color') && isSafeCssColor(value)) {
+      safeDeclarations.push(`${property}: ${value}`)
+      continue
+    }
+
+    if (property === 'font-size' && isSafeFontSize(value)) {
+      safeDeclarations.push(`${property}: ${value}`)
+      continue
+    }
+
+    if (property === 'text-align' && ['p', 'h1', 'h2'].includes(tagName) && ['left', 'center', 'right', 'justify'].includes(value.toLowerCase())) {
+      safeDeclarations.push(`${property}: ${value.toLowerCase()}`)
+    }
+  }
+
+  return safeDeclarations.join('; ')
+}
+
+function isSafeCssColor(value: string) {
+  const normalized = value.trim().toLowerCase()
+  if (normalized.includes('url') || normalized.includes('expression') || normalized.includes('\\')) return false
+  return /^#[0-9a-f]{3,8}$/i.test(normalized)
+    || /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(normalized)
+    || /^hsla?\(\s*\d{1,3}\s*,\s*\d{1,3}%\s*,\s*\d{1,3}%(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(normalized)
+}
+
+function isSafeFontSize(value: string) {
+  return /^(?:1[0-9]|2[0-4])(?:px|pt)$/i.test(value.trim())
 }
 
 function isSafeHref(value: string) {
@@ -387,6 +496,114 @@ defineExpose({
       >
         <Heading2 class="h-4 w-4" />
       </Button>
+
+      <div class="mx-1 h-5 w-px bg-border" />
+
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        class="h-8 w-8 shrink-0 rounded-lg"
+        :class="isTextAlignActive('left') ? 'bg-muted text-foreground' : ''"
+        aria-label="左对齐"
+        title="左对齐"
+        @click="setTextAlign('left')"
+      >
+        <AlignLeft class="h-4 w-4" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        class="h-8 w-8 shrink-0 rounded-lg"
+        :class="isTextAlignActive('center') ? 'bg-muted text-foreground' : ''"
+        aria-label="居中对齐"
+        title="居中对齐"
+        @click="setTextAlign('center')"
+      >
+        <AlignCenter class="h-4 w-4" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        class="h-8 w-8 shrink-0 rounded-lg"
+        :class="isTextAlignActive('right') ? 'bg-muted text-foreground' : ''"
+        aria-label="右对齐"
+        title="右对齐"
+        @click="setTextAlign('right')"
+      >
+        <AlignRight class="h-4 w-4" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        class="h-8 w-8 shrink-0 rounded-lg"
+        :class="isTextAlignActive('justify') ? 'bg-muted text-foreground' : ''"
+        aria-label="两端对齐"
+        title="两端对齐"
+        @click="setTextAlign('justify')"
+      >
+        <AlignJustify class="h-4 w-4" />
+      </Button>
+
+      <div class="mx-1 h-5 w-px bg-border" />
+
+      <select
+        class="h-8 w-[72px] shrink-0 rounded-lg border border-border bg-background px-2 text-xs outline-none focus:ring-2 focus:ring-ring"
+        aria-label="字号"
+        title="字号"
+        @change="setFontSize(($event.target as HTMLSelectElement).value)"
+      >
+        <option v-for="option in fontSizeOptions" :key="option.value || 'default'" :value="option.value">{{ option.label }}</option>
+      </select>
+
+      <div class="flex shrink-0 items-center gap-1 rounded-lg border border-border bg-background/70 px-1 py-0.5">
+        <Palette class="h-3.5 w-3.5 text-muted-foreground" />
+        <button
+          v-for="color in textColorOptions"
+          :key="color"
+          type="button"
+          class="h-5 w-5 rounded-md border border-border/70"
+          :style="{ backgroundColor: color }"
+          :aria-label="`文字颜色 ${color}`"
+          :title="`文字颜色 ${color}`"
+          @click="setTextColor(color)"
+        />
+        <button
+          type="button"
+          class="h-5 w-5 rounded-md border border-dashed border-border bg-background text-[10px] leading-none text-muted-foreground"
+          aria-label="清除文字颜色"
+          title="清除文字颜色"
+          @click="clearTextColor"
+        >
+          ×
+        </button>
+      </div>
+
+      <div class="flex shrink-0 items-center gap-1 rounded-lg border border-border bg-background/70 px-1 py-0.5">
+        <Highlighter class="h-3.5 w-3.5 text-muted-foreground" />
+        <button
+          v-for="color in backgroundColorOptions"
+          :key="color"
+          type="button"
+          class="h-5 w-5 rounded-md border border-border/70"
+          :style="{ backgroundColor: color }"
+          :aria-label="`背景色 ${color}`"
+          :title="`背景色 ${color}`"
+          @click="setTextBackground(color)"
+        />
+        <button
+          type="button"
+          class="h-5 w-5 rounded-md border border-dashed border-border bg-background text-[10px] leading-none text-muted-foreground"
+          aria-label="清除背景色"
+          title="清除背景色"
+          @click="clearTextBackground"
+        >
+          ×
+        </button>
+      </div>
 
       <div class="mx-1 h-5 w-px bg-border" />
 
