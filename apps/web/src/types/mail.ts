@@ -58,6 +58,7 @@ export type AccountSummary = {
 export type EmailListItem = {
   id: string
   accountId: string
+  messageId?: string
   subject: string
   fromName?: string | null
   fromAddress: string
@@ -259,6 +260,7 @@ export type DraftMessageItem = {
     contentType: string
     size: number | null
     downloadable?: boolean
+    downloadUnavailableReason?: string | null
     scanStatus?: string | null
     scanVerdict?: string | null
     scanDetail?: string | null
@@ -279,7 +281,7 @@ export type ComposeState = {
   subject: string
   bodyText: string
   bodyHtml: string
-  attachments: Array<{
+    attachments: Array<{
     id?: string
     filename: string
     contentType: string
@@ -287,15 +289,19 @@ export type ComposeState = {
     contentBase64?: string
     downloadable?: boolean
     downloadUnavailableReason?: string | null
-    status?: 'ready' | 'saved' | 'uploading' | 'reading' | 'error'
+    status?: 'queued' | 'uploading' | 'scanning' | 'saved' | 'error' | 'blocked'
     error?: string
     canRetry?: boolean
+    progress?: number
+    uploadedAt?: string
     riskLevel?: 'warning' | 'danger'
     riskReason?: string
     scanStatus?: string | null
     scanVerdict?: string | null
     scanDetail?: string | null
   }>
+  inReplyTo?: string
+  references?: string[]
 }
 
 export type ContactItem = {

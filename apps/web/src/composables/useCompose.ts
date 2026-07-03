@@ -1,3 +1,4 @@
+import { useDebounceFn } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
 import { formatEmailDate, getErrorMessage } from '~/composables/useMailFormatters'
 import type {
@@ -26,12 +27,16 @@ function createEmptyCompose(): ComposeState {
     bodyText: '',
     bodyHtml: '',
     attachments: [],
+    inReplyTo: undefined,
+    references: [],
   }
 }
 
-const MAX_ATTACHMENT_COUNT = 10
-const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
-const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024
+const COMPOSE_RECOVERY_KEY = 'lumina-compose-recovery-v1'
+const COMPOSE_RECOVERY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+const MAX_ATTACHMENT_COUNT = 20
+const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+const MAX_TOTAL_ATTACHMENT_BYTES = 50 * 1024 * 1024
 const MAX_ATTACHMENT_FILENAME_LENGTH = 255
 const HIGH_RISK_ATTACHMENT_EXTENSIONS = new Set([
   'app',
@@ -67,6 +72,14 @@ const WATCH_ATTACHMENT_CONTENT_TYPES = new Set([
   'application/zip',
 ])
 
+type ComposeRecoverySnapshot = {
+  version: 1
+  savedAt: string
+  composeAccountId: string | null
+  selectedAccountId: string | null
+  compose: ComposeState
+}
+
 export async function useCompose() {
   const route = useRoute()
   const router = useRouter()
@@ -82,6 +95,13 @@ export async function useCompose() {
   const appliedDefaultSignatureKey = ref('')
   const compose = ref<ComposeState>(createEmptyCompose())
   const retryableAttachmentFiles = new Map<string, File>()
+  const restoredRecoverySnapshot = readComposeRecoverySnapshot()
+  if (restoredRecoverySnapshot && !route.query.draftId && !route.query.replyTo) {
+    composeAccountId.value = restoredRecoverySnapshot.composeAccountId
+    selectedAccountId.value = restoredRecoverySnapshot.selectedAccountId
+    compose.value = sanitizeRecoveredCompose(restoredRecoverySnapshot.compose)
+    appliedDefaultSignatureKey.value = 'recovered'
+  }
 
   const accountsFetch = useFetch<AccountsResponse>('/api/accounts', {
     default: () => ({ accounts: [] }),
@@ -209,6 +229,8 @@ export async function useCompose() {
         bodyText: quotedBody ? `\n\n${quotedHeader}\n${quotedBody}` : '',
         bodyHtml: quotedBody ? `<p>${escapeHtml(quotedHeader)}</p><blockquote>${escapeHtml(quotedBody).replace(/\n/g, '<br>')}</blockquote>` : '',
         attachments: [],
+        inReplyTo: email.messageId,
+        references: email.messageId ? [email.messageId] : [],
       }
       initializedQueryKey.value = queryKey
       appliedDefaultSignatureKey.value = ''
@@ -226,6 +248,7 @@ export async function useCompose() {
     retryableAttachmentFiles.clear()
     initializedQueryKey.value = ''
     appliedDefaultSignatureKey.value = ''
+    clearComposeRecoverySnapshot()
     applyDefaultSignature()
     void router.replace({ query: composeAccountId.value ? { accountId: composeAccountId.value } : {} })
   }
@@ -241,15 +264,9 @@ export async function useCompose() {
       subject: message.subject ?? '',
       bodyText: message.bodyText ?? '',
       bodyHtml: message.bodyHtml ?? '',
-      attachments: message.attachments?.map((attachment) => ({
-        id: attachment.id,
-        filename: attachment.filename,
-        contentType: attachment.contentType,
-        size: attachment.size ?? 0,
-        downloadable: attachment.downloadable,
-        status: 'saved',
-        ...classifyAttachmentRisk(attachment.filename, attachment.contentType),
-      })) ?? [],
+      attachments: message.attachments?.map(mapStoredAttachmentToCompose) ?? [],
+      inReplyTo: undefined,
+      references: [],
     }
     retryableAttachmentFiles.clear()
     operationNotice.value = '草稿已载入'
@@ -260,22 +277,28 @@ export async function useCompose() {
     }
   }
 
-  async function saveDraft() {
+  async function saveDraft(options: { silent?: boolean, updateRoute?: boolean } = {}) {
     const accountId = composeAccountId.value || selectedAccountId.value
     if (!accountId) return
 
-    if (hasBlockingAttachments()) {
-      operationNotice.value = '请先移除读取失败或超出限制的附件'
+    if (hasPendingAttachments()) {
+      if (!options.silent) {
+        operationNotice.value = '附件仍在上传或扫描，稍后再保存草稿'
+      }
       return
     }
 
     const hasContent = compose.value.to || compose.value.cc || compose.value.bcc || compose.value.subject || compose.value.bodyText || compose.value.bodyHtml || compose.value.attachments.length
     if (!hasContent) {
-      operationNotice.value = '草稿为空'
+      if (!options.silent) {
+        operationNotice.value = '草稿为空'
+      }
       return
     }
 
-    isSavingDraft.value = true
+    if (!options.silent) {
+      isSavingDraft.value = true
+    }
     try {
       const payload = {
         accountId,
@@ -286,7 +309,7 @@ export async function useCompose() {
         bodyText: compose.value.bodyText,
         bodyHtml: compose.value.bodyHtml,
         draftAttachmentIds: compose.value.attachments
-          .filter((attachment) => attachment.id && !attachment.contentBase64)
+          .filter((attachment) => attachment.id && !attachment.contentBase64 && attachment.status === 'saved')
           .map((attachment) => attachment.id),
         attachments: compose.value.attachments
           .filter((attachment) => attachment.contentBase64)
@@ -305,25 +328,26 @@ export async function useCompose() {
         : await $fetch<{ draft: DraftMessageItem }>('/api/drafts', {
             method: 'POST',
             body: payload,
-          })
+      })
 
       compose.value.draftId = response.draft.id
-      compose.value.attachments = response.draft.attachments?.map((attachment) => ({
-        id: attachment.id,
-        filename: attachment.filename,
-        contentType: attachment.contentType,
-        size: attachment.size ?? 0,
-        downloadable: attachment.downloadable,
-        status: 'saved',
-      })) ?? []
-      operationNotice.value = '草稿已保存'
+      compose.value.attachments = response.draft.attachments?.map(mapStoredAttachmentToCompose) ?? []
+      if (!options.silent) {
+        operationNotice.value = '草稿已保存'
+      }
       await refreshDraftMessages()
       initializedQueryKey.value = `draft:${response.draft.id}`
-      void router.replace({ query: { draftId: response.draft.id } })
+      if (options.updateRoute !== false) {
+        void router.replace({ query: { draftId: response.draft.id } })
+      }
     } catch (error) {
-      operationNotice.value = `保存草稿失败：${getErrorMessage(error)}`
+      if (!options.silent) {
+        operationNotice.value = `保存草稿失败：${getErrorMessage(error)}`
+      }
     } finally {
-      isSavingDraft.value = false
+      if (!options.silent) {
+        isSavingDraft.value = false
+      }
     }
   }
 
@@ -349,9 +373,11 @@ export async function useCompose() {
           subject: compose.value.subject,
           bodyText: compose.value.bodyText,
           bodyHtml: compose.value.bodyHtml,
+          inReplyTo: compose.value.inReplyTo || undefined,
+          references: compose.value.references?.length ? compose.value.references : undefined,
           draftId: compose.value.draftId || undefined,
           draftAttachmentIds: compose.value.attachments
-            .filter((attachment) => attachment.id && !attachment.contentBase64)
+            .filter((attachment) => attachment.id && !attachment.contentBase64 && attachment.status === 'saved')
             .map((attachment) => attachment.id),
           attachments: compose.value.attachments
             .filter((attachment) => attachment.contentBase64)
@@ -439,9 +465,10 @@ export async function useCompose() {
         filename: file.name || 'attachment',
         contentType: file.type || 'application/octet-stream',
         size: file.size,
-        status: error ? 'error' as const : 'uploading' as const,
+        status: error ? 'error' as const : 'queued' as const,
         error,
         canRetry: Boolean(error),
+        progress: error ? 0 : 1,
         ...classifyAttachmentRisk(file.name || 'attachment', file.type || 'application/octet-stream'),
       }
     })
@@ -455,20 +482,13 @@ export async function useCompose() {
         return
       }
       try {
-        const uploaded = await uploadAttachmentFile(accountId, file)
         compose.value.attachments[startIndex + index] = {
           ...attachment,
-          id: uploaded.id,
-          filename: uploaded.filename,
-          contentType: uploaded.contentType,
-          size: uploaded.size ?? file.size,
-          downloadable: uploaded.downloadable,
-          downloadUnavailableReason: uploaded.downloadUnavailableReason,
-          status: 'saved',
-          canRetry: false,
-          error: '',
-          ...classifyAttachmentRisk(uploaded.filename, uploaded.contentType),
+          status: 'uploading',
+          progress: 35,
         }
+        const uploaded = await uploadAttachmentFile(accountId, file)
+        compose.value.attachments[startIndex + index] = mapStoredAttachmentToCompose(uploaded)
       } catch (error) {
         compose.value.attachments[startIndex + index] = {
           ...attachment,
@@ -548,8 +568,13 @@ export async function useCompose() {
         size: uploaded.size ?? file.size,
         downloadable: uploaded.downloadable,
         downloadUnavailableReason: uploaded.downloadUnavailableReason,
-        status: 'saved',
+        scanStatus: uploaded.scanStatus,
+        scanVerdict: uploaded.scanVerdict,
+        scanDetail: uploaded.scanDetail,
+        status: uploaded.scanStatus === 'infected' ? 'blocked' : 'saved',
         canRetry: false,
+        progress: 100,
+        uploadedAt: new Date().toISOString(),
         ...classifyAttachmentRisk(uploaded.filename, uploaded.contentType),
       }
       retryableAttachmentFiles.delete(retryKey)
@@ -614,8 +639,42 @@ export async function useCompose() {
   }
 
   function hasBlockingAttachments() {
-    return compose.value.attachments.some((attachment) => attachment.status === 'reading' || attachment.status === 'uploading' || attachment.status === 'error')
+    return compose.value.attachments.some((attachment) => !attachment.id || attachment.status === 'queued' || attachment.status === 'uploading' || attachment.status === 'scanning' || attachment.status === 'error' || attachment.status === 'blocked')
   }
+
+  function hasPendingAttachments() {
+    return compose.value.attachments.some((attachment) => attachment.status === 'queued' || attachment.status === 'uploading' || attachment.status === 'scanning')
+  }
+
+  const saveLocalRecovery = useDebounceFn(() => {
+    writeComposeRecoverySnapshot({
+      version: 1,
+      savedAt: new Date().toISOString(),
+      composeAccountId: composeAccountId.value,
+      selectedAccountId: selectedAccountId.value,
+      compose: compose.value,
+    })
+  }, 250)
+
+  const saveServerDraft = useDebounceFn(() => {
+    if (isSending.value || isSavingDraft.value || hasPendingAttachments() || !hasComposeContent(compose.value)) {
+      return
+    }
+    void saveDraft({ silent: true, updateRoute: false })
+  }, 2000)
+
+  watch(
+    [compose, composeAccountId, selectedAccountId],
+    () => {
+      if (hasComposeContent(compose.value)) {
+        saveLocalRecovery()
+        saveServerDraft()
+      } else {
+        clearComposeRecoverySnapshot()
+      }
+    },
+    { deep: true },
+  )
 
   return {
     accounts,
@@ -647,6 +706,117 @@ export async function useCompose() {
     insertTemplate,
     refreshSignatures,
     refreshTemplates,
+  }
+}
+
+function hasComposeContent(compose: ComposeState) {
+  return Boolean(
+    compose.to
+    || compose.cc
+    || compose.bcc
+    || compose.subject
+    || compose.bodyText
+    || compose.bodyHtml
+    || compose.attachments.length,
+  )
+}
+
+function readComposeRecoverySnapshot(): ComposeRecoverySnapshot | null {
+  if (!import.meta.client) return null
+
+  try {
+    const parsed = JSON.parse(localStorage.getItem(COMPOSE_RECOVERY_KEY) || 'null') as Partial<ComposeRecoverySnapshot> | null
+    if (!parsed || parsed.version !== 1 || !parsed.savedAt || !parsed.compose) {
+      return null
+    }
+
+    const savedAt = new Date(parsed.savedAt)
+    if (!Number.isFinite(savedAt.getTime()) || Date.now() - savedAt.getTime() > COMPOSE_RECOVERY_MAX_AGE_MS) {
+      return null
+    }
+
+    return {
+      version: 1,
+      savedAt: parsed.savedAt,
+      composeAccountId: typeof parsed.composeAccountId === 'string' ? parsed.composeAccountId : null,
+      selectedAccountId: typeof parsed.selectedAccountId === 'string' ? parsed.selectedAccountId : null,
+      compose: sanitizeRecoveredCompose(parsed.compose as ComposeState),
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeComposeRecoverySnapshot(snapshot: ComposeRecoverySnapshot) {
+  if (!import.meta.client) return
+
+  try {
+    localStorage.setItem(COMPOSE_RECOVERY_KEY, JSON.stringify({
+      ...snapshot,
+      compose: sanitizeRecoveredCompose(snapshot.compose),
+    } satisfies ComposeRecoverySnapshot))
+  } catch {
+    // Local recovery is best-effort; server drafts remain the durable path.
+  }
+}
+
+function clearComposeRecoverySnapshot() {
+  if (!import.meta.client) return
+  localStorage.removeItem(COMPOSE_RECOVERY_KEY)
+}
+
+function sanitizeRecoveredCompose(value: ComposeState): ComposeState {
+  return {
+    draftId: typeof value.draftId === 'string' ? value.draftId : '',
+    to: typeof value.to === 'string' ? value.to : '',
+    cc: typeof value.cc === 'string' ? value.cc : '',
+    bcc: typeof value.bcc === 'string' ? value.bcc : '',
+    subject: typeof value.subject === 'string' ? value.subject : '',
+    bodyText: typeof value.bodyText === 'string' ? value.bodyText : '',
+    bodyHtml: typeof value.bodyHtml === 'string' ? value.bodyHtml : '',
+    inReplyTo: typeof value.inReplyTo === 'string' ? value.inReplyTo : undefined,
+    references: Array.isArray(value.references) ? value.references.filter((item): item is string => typeof item === 'string') : [],
+    attachments: Array.isArray(value.attachments)
+      ? value.attachments
+          .filter((attachment) => attachment && typeof attachment.filename === 'string' && typeof attachment.id === 'string')
+          .map((attachment) => ({
+            ...attachment,
+            contentBase64: undefined,
+            status: attachment.status === 'blocked' ? 'blocked' : 'saved',
+            progress: 100,
+            canRetry: false,
+          }))
+      : [],
+  }
+}
+
+function mapStoredAttachmentToCompose(attachment: {
+  id?: string
+  filename: string
+  contentType: string
+  size: number | null
+  downloadable?: boolean
+  downloadUnavailableReason?: string | null
+  scanStatus?: string | null
+  scanVerdict?: string | null
+  scanDetail?: string | null
+}): ComposeState['attachments'][number] {
+  const risk = classifyAttachmentRisk(attachment.filename, attachment.contentType)
+  return {
+    id: attachment.id,
+    filename: attachment.filename,
+    contentType: attachment.contentType,
+    size: attachment.size ?? 0,
+    downloadable: attachment.downloadable,
+    downloadUnavailableReason: attachment.downloadUnavailableReason,
+    scanStatus: attachment.scanStatus,
+    scanVerdict: attachment.scanVerdict,
+    scanDetail: attachment.scanDetail,
+    status: attachment.scanStatus === 'infected' ? 'blocked' : 'saved',
+    error: attachment.scanStatus === 'infected' ? attachment.scanDetail || '安全扫描发现风险，已阻止发送' : '',
+    canRetry: false,
+    progress: 100,
+    ...risk,
   }
 }
 
@@ -736,6 +906,9 @@ async function uploadAttachmentFile(accountId: string, file: File) {
       size: number | null
       downloadable?: boolean
       downloadUnavailableReason?: string | null
+      scanStatus?: string | null
+      scanVerdict?: string | null
+      scanDetail?: string | null
     }
   }>('/api/attachments', {
     method: 'POST',

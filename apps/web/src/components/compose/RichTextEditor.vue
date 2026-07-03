@@ -2,10 +2,13 @@
 import {
   Bold,
   Eraser,
+  Heading1,
+  Heading2,
   Italic,
   Link,
   List,
   ListOrdered,
+  Minus,
   Quote,
   Redo2,
   Strikethrough,
@@ -35,9 +38,10 @@ const editor = useEditor({
   content: bodyHtml.value || textToHtml(bodyText.value),
   extensions: [
     StarterKit.configure({
-      heading: false,
+      heading: {
+        levels: [1, 2],
+      },
       codeBlock: false,
-      horizontalRule: false,
     }),
     Underline,
     LinkExtension.configure({
@@ -141,7 +145,7 @@ function isActive(name: string, attrs?: Record<string, unknown>) {
   return editor.value?.isActive(name, attrs) ?? false
 }
 
-function canRun(command: 'undo' | 'redo' | 'toggleBold' | 'toggleItalic' | 'toggleUnderline' | 'toggleStrike' | 'toggleBulletList' | 'toggleOrderedList' | 'toggleBlockquote' | 'unsetLink' | 'clearFormatting') {
+function canRun(command: 'undo' | 'redo' | 'toggleBold' | 'toggleItalic' | 'toggleUnderline' | 'toggleStrike' | 'toggleBulletList' | 'toggleOrderedList' | 'toggleBlockquote' | 'toggleHeading1' | 'toggleHeading2' | 'setHorizontalRule' | 'unsetLink' | 'clearFormatting') {
   const instance = editor.value
   if (!instance) return false
   if (command === 'undo') return instance.can().undo()
@@ -153,6 +157,9 @@ function canRun(command: 'undo' | 'redo' | 'toggleBold' | 'toggleItalic' | 'togg
   if (command === 'toggleBulletList') return instance.can().chain().focus().toggleBulletList().run()
   if (command === 'toggleOrderedList') return instance.can().chain().focus().toggleOrderedList().run()
   if (command === 'toggleBlockquote') return instance.can().chain().focus().toggleBlockquote().run()
+  if (command === 'toggleHeading1') return instance.can().chain().focus().toggleHeading({ level: 1 }).run()
+  if (command === 'toggleHeading2') return instance.can().chain().focus().toggleHeading({ level: 2 }).run()
+  if (command === 'setHorizontalRule') return instance.can().chain().focus().setHorizontalRule().run()
   if (command === 'unsetLink') return instance.isActive('link')
   return instance.can().chain().focus().unsetAllMarks().clearNodes().run()
 }
@@ -212,6 +219,9 @@ const allowedPasteTags = new Set([
   'ol',
   'li',
   'blockquote',
+  'h1',
+  'h2',
+  'hr',
   'a',
 ])
 
@@ -343,6 +353,35 @@ defineExpose({
         variant="ghost"
         size="icon"
         class="h-8 w-8 shrink-0 rounded-lg"
+        :class="isActive('heading', { level: 1 }) ? 'bg-muted text-foreground' : ''"
+        :disabled="!canRun('toggleHeading1')"
+        aria-label="一级标题"
+        title="一级标题"
+        @click="editor?.chain().focus().toggleHeading({ level: 1 }).run()"
+      >
+        <Heading1 class="h-4 w-4" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        class="h-8 w-8 shrink-0 rounded-lg"
+        :class="isActive('heading', { level: 2 }) ? 'bg-muted text-foreground' : ''"
+        :disabled="!canRun('toggleHeading2')"
+        aria-label="二级标题"
+        title="二级标题"
+        @click="editor?.chain().focus().toggleHeading({ level: 2 }).run()"
+      >
+        <Heading2 class="h-4 w-4" />
+      </Button>
+
+      <div class="mx-1 h-5 w-px bg-border" />
+
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        class="h-8 w-8 shrink-0 rounded-lg"
         :class="isActive('bulletList') ? 'bg-muted text-foreground' : ''"
         :disabled="!canRun('toggleBulletList')"
         aria-label="无序列表"
@@ -376,6 +415,18 @@ defineExpose({
         @click="editor?.chain().focus().toggleBlockquote().run()"
       >
         <Quote class="h-4 w-4" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        class="h-8 w-8 shrink-0 rounded-lg"
+        :disabled="!canRun('setHorizontalRule')"
+        aria-label="分隔线"
+        title="分隔线"
+        @click="editor?.chain().focus().setHorizontalRule().run()"
+      >
+        <Minus class="h-4 w-4" />
       </Button>
 
       <div class="mx-1 h-5 w-px bg-border" />

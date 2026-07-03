@@ -28,10 +28,10 @@ const MIN_PASSWORD_LENGTH = 12
 const ALLOWED_EMAIL_VIEWS = new Set(['new', 'all', 'history', 'starred'])
 const ALLOWED_ACCOUNT_PROVIDERS = new Set(['custom', 'gmail', 'outlook'])
 const ALLOWED_ACCOUNT_STATUSES = new Set(['demo', 'connected', 'error', 'disabled'])
-const MAX_ATTACHMENT_COUNT = 10
-const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
-const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024
-const MAX_ATTACHMENT_DOWNLOAD_BYTES = 10 * 1024 * 1024
+const MAX_ATTACHMENT_COUNT = 20
+const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+const MAX_TOTAL_ATTACHMENT_BYTES = 50 * 1024 * 1024
+const MAX_ATTACHMENT_DOWNLOAD_BYTES = 50 * 1024 * 1024
 const MAX_ATTACHMENT_FILENAME_LENGTH = 255
 const MAX_ATTACHMENT_CONTENT_TYPE_LENGTH = 120
 const MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024
@@ -2707,11 +2707,23 @@ router.post('/api/accounts/:id/sync', async (ctx) => {
 })
 
 router.post('/api/send', async (ctx) => {
-  const message = normalizeSendPayload(ctx.request.body)
+  const body = asRecord(ctx.request.body)
+  const message = normalizeSendPayload(body)
   const user = await requireAccountPermission(ctx, message.accountId, 'canSend')
 
   try {
-    const result = await runSendBridge(message)
+    const uploadedAttachmentIds = normalizeAttachmentIdsLocal(body.draftAttachmentIds ?? [])
+    const uploadedAttachments = await getOutgoingAttachmentsByIdsLocal(message.accountId, uploadedAttachmentIds)
+    const outgoingMessage = {
+      ...message,
+      attachments: [
+        ...message.attachments,
+        ...uploadedAttachments,
+      ],
+    }
+    assertOutgoingAttachmentLimitsLocal(outgoingMessage.attachments)
+
+    const result = await runSendBridge(outgoingMessage)
     await writeAuditLog(ctx, {
       actorType: 'user',
       actorId: user.id,
@@ -2726,6 +2738,7 @@ router.post('/api/send', async (ctx) => {
         cc: message.cc,
         bcc: message.bcc,
         subject: message.subject,
+        ...summarizeOutgoingAttachmentsLocal(outgoingMessage.attachments),
       },
     })
     ctx.body = result
@@ -2741,6 +2754,7 @@ router.post('/api/send', async (ctx) => {
       metadata: {
         to: message.to,
         subject: message.subject,
+        attachmentCount: message.attachments.length,
       },
     })
     throw error
@@ -2865,7 +2879,8 @@ router.get('/api/drafts', async (ctx) => {
 })
 
 router.post('/api/drafts', async (ctx) => {
-  const payload = normalizeDraftCreatePayload(ctx.request.body)
+  const body = asRecord(ctx.request.body)
+  const payload = normalizeDraftCreatePayload(body)
   await requireAccountPermission(ctx, payload.accountId, 'canSend')
   await assertWritableAccount(payload.accountId)
 
@@ -2883,11 +2898,26 @@ router.post('/api/drafts', async (ctx) => {
       },
     },
   })
+  await syncDraftAttachmentsLocal(draft.id, draft.accountId, body)
+  const updatedDraft = await prisma.draftMessage.findUniqueOrThrow({
+    where: { id: draft.id },
+    include: {
+      attachments: true,
+      account: {
+        select: {
+          id: true,
+          email: true,
+          provider: true,
+          displayName: true,
+        },
+      },
+    },
+  })
 
   ctx.body = {
     draft: {
-      ...draft,
-      attachments: draft.attachments.map((attachment) => mapAttachmentRecord(attachment)),
+      ...updatedDraft,
+      attachments: updatedDraft.attachments.map((attachment) => mapAttachmentRecord(attachment)),
     },
   }
 })
@@ -2907,7 +2937,8 @@ router.patch('/api/drafts/:id', async (ctx) => {
   }
 
   await requireAccountPermission(ctx, existing.accountId, 'canSend')
-  const payload = normalizeDraftPatchPayload(ctx.request.body)
+  const body = asRecord(ctx.request.body)
+  const payload = normalizeDraftPatchPayload(body)
   if (payload.accountId) {
     await requireAccountPermission(ctx, payload.accountId, 'canSend')
     await assertWritableAccount(payload.accountId)
@@ -2933,11 +2964,26 @@ router.patch('/api/drafts/:id', async (ctx) => {
     }
     throw error
   })
+  await syncDraftAttachmentsLocal(draft.id, draft.accountId, body)
+  const updatedDraft = await prisma.draftMessage.findUniqueOrThrow({
+    where: { id: draft.id },
+    include: {
+      attachments: true,
+      account: {
+        select: {
+          id: true,
+          email: true,
+          provider: true,
+          displayName: true,
+        },
+      },
+    },
+  })
 
   ctx.body = {
     draft: {
-      ...draft,
-      attachments: draft.attachments.map((attachment) => mapAttachmentRecord(attachment)),
+      ...updatedDraft,
+      attachments: updatedDraft.attachments.map((attachment) => mapAttachmentRecord(attachment)),
     },
   }
 })
@@ -5107,8 +5153,8 @@ const DEFAULT_SYSTEM_SETTINGS = {
   allowAgentAutoExecute: false,
   maxBodyTextChars: 200_000,
   maxBodyHtmlChars: 500_000,
-  largeAttachmentConfirmBytes: 5 * 1024 * 1024,
-  maxAttachmentDownloadBytes: 10 * 1024 * 1024,
+  largeAttachmentConfirmBytes: 10 * 1024 * 1024,
+  maxAttachmentDownloadBytes: 50 * 1024 * 1024,
   orphanDraftAttachmentTtlDays: 7,
   oversizedAttachmentContentTtlDays: 30,
   agentRateLimitPerMinute: 60,
@@ -6906,6 +6952,44 @@ function normalizeAttachmentIdsLocal(ids: unknown) {
 async function replaceDraftAttachmentsLocal(draftMessageId: string, accountId: string, attachments: OutgoingAttachment[]) {
   await prisma.mailAttachment.deleteMany({ where: { draftMessageId } })
   for (const attachment of attachments) {
+    const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content)
+    await prisma.mailAttachment.create({
+      data: {
+        accountId,
+        draftMessageId,
+        source: 'draft',
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        size: attachment.size,
+        content: new Uint8Array(attachment.content),
+        contentHash: getAttachmentContentHashLocal(attachment.content),
+        ...scan,
+      },
+    })
+  }
+}
+
+async function syncDraftAttachmentsLocal(draftMessageId: string, accountId: string, body: Record<string, unknown>) {
+  const hasAttachmentPayload = typeof body.attachments !== 'undefined' || typeof body.draftAttachmentIds !== 'undefined'
+  if (!hasAttachmentPayload) return
+
+  const uploadedAttachmentIds = normalizeAttachmentIdsLocal(body.draftAttachmentIds ?? [])
+  const inlineAttachments = normalizeOutgoingAttachmentsLocal(body.attachments)
+  const uploadedAttachments = await getOutgoingAttachmentsByIdsLocal(accountId, uploadedAttachmentIds)
+  assertOutgoingAttachmentLimitsLocal([...uploadedAttachments, ...inlineAttachments])
+
+  await prisma.mailAttachment.deleteMany({
+    where: {
+      draftMessageId,
+      ...(uploadedAttachmentIds.length ? { id: { notIn: uploadedAttachmentIds } } : {}),
+    },
+  })
+
+  if (uploadedAttachmentIds.length) {
+    await attachDraftAttachmentIdsLocal(draftMessageId, accountId, uploadedAttachmentIds)
+  }
+
+  for (const attachment of inlineAttachments) {
     const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content)
     await prisma.mailAttachment.create({
       data: {
@@ -10242,12 +10326,13 @@ function normalizeSendPayload(input: unknown) {
   const subject = normalizeHeaderString(body.subject, 'subject', 255)
   const bodyText = normalizeOptionalMessageString(body.bodyText, 'bodyText', 100_000)
   const bodyHtml = normalizeOptionalMessageString(body.bodyHtml, 'bodyHtml', 250_000)
+  const attachments = normalizeOutgoingAttachmentsLocal(body.attachments)
 
   if (!subject) {
     throw createHttpError(400, '邮件主题不能为空', 'MESSAGE_SUBJECT_REQUIRED')
   }
-  if (!bodyText && !bodyHtml) {
-    throw createHttpError(400, '邮件正文不能为空', 'MESSAGE_BODY_REQUIRED')
+  if (!bodyText && !bodyHtml && !attachments.length && !normalizeAttachmentIdsLocal(body.draftAttachmentIds ?? []).length) {
+    throw createHttpError(400, '邮件正文或附件不能为空', 'MESSAGE_BODY_REQUIRED')
   }
 
   return {
@@ -10258,7 +10343,9 @@ function normalizeSendPayload(input: unknown) {
     subject,
     ...(bodyText ? { bodyText } : {}),
     ...(bodyHtml ? { bodyHtml } : {}),
-    attachments: [],
+    attachments,
+    ...(typeof body.inReplyTo !== 'undefined' ? { inReplyTo: normalizeMessageIdHeaderLocal(body.inReplyTo, 'inReplyTo') } : {}),
+    ...(typeof body.references !== 'undefined' ? { references: normalizeMessageReferencesLocal(body.references) } : {}),
   }
 }
 

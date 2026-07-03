@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AlertCircle, CheckCircle2, Mail, Paperclip, RotateCcw, Send, ShieldAlert, Upload, X } from 'lucide-vue-next'
+import { AlertCircle, CheckCircle2, Download, Eye, Loader2, Mail, Paperclip, RotateCcw, Send, ShieldAlert, Upload, X } from 'lucide-vue-next'
 import { formatAccountStatus } from '~/composables/useMailFormatters'
 import { formatAttachmentSize } from '~/composables/useMailFormatters'
 import RichTextEditor from './RichTextEditor.vue'
@@ -52,7 +52,7 @@ const suggestedContacts = computed(() => {
 })
 const selectedSignature = computed(() => props.signatures.find((signature) => signature.id === selectedSignatureId.value) ?? null)
 const selectedTemplate = computed(() => props.templates.find((template) => template.id === selectedTemplateId.value) ?? null)
-const hasBlockingAttachments = computed(() => compose.value.attachments.some((attachment) => attachment.status === 'reading' || attachment.status === 'uploading' || attachment.status === 'error'))
+const hasBlockingAttachments = computed(() => compose.value.attachments.some((attachment) => !attachment.id || attachment.status === 'queued' || attachment.status === 'uploading' || attachment.status === 'scanning' || attachment.status === 'error' || attachment.status === 'blocked'))
 
 function onDropAttachments(event: DragEvent) {
   isDraggingAttachment.value = false
@@ -70,6 +70,20 @@ function insertSelectedTemplate(template: MailTemplateItem) {
 function insertSelectedSignature(signature: MailSignatureItem) {
   richTextEditor.value?.insertPlainText(signature.contentText)
   emit('insertSignature', signature)
+}
+
+function attachmentStatusLabel(attachment: ComposeState['attachments'][number]) {
+  if (attachment.status === 'queued') return '等待上传'
+  if (attachment.status === 'uploading') return `上传中${attachment.progress ? ` ${attachment.progress}%` : ''}`
+  if (attachment.status === 'scanning') return '扫描中'
+  if (attachment.status === 'blocked') return '已拦截'
+  if (attachment.status === 'error') return attachment.error || '附件失败'
+  if (attachment.id) return '已上传'
+  return '待发送'
+}
+
+function isPreviewSafeContentType(contentType: string) {
+  return ['application/pdf', 'image/gif', 'image/jpeg', 'image/png', 'image/webp', 'text/csv', 'text/plain'].includes(contentType.toLowerCase())
 }
 </script>
 
@@ -184,7 +198,7 @@ function insertSelectedSignature(signature: MailSignatureItem) {
         </div>
         <div class="flex items-center gap-2 rounded-lg border border-dashed border-border bg-background/60 px-3 py-3 text-xs text-muted-foreground">
           <Upload class="h-4 w-4 shrink-0" />
-          <span class="text-pretty">可拖拽文件到这里，最多 10 个，单个不超过 10MB，总大小不超过 20MB。</span>
+          <span class="text-pretty">可拖拽文件到这里，最多 20 个，单个不超过 25MB，总大小不超过 50MB；PDF 上传后可预览和下载。</span>
         </div>
         <div v-if="compose.attachments.length" class="grid gap-2">
           <div
@@ -194,22 +208,27 @@ function insertSelectedSignature(signature: MailSignatureItem) {
             :class="attachment.status === 'error' ? 'border border-destructive/30 bg-destructive/5' : ''"
           >
             <div class="flex min-w-0 items-start gap-2">
-              <AlertCircle v-if="attachment.status === 'error'" class="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+              <AlertCircle v-if="attachment.status === 'error' || attachment.status === 'blocked'" class="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
               <CheckCircle2 v-else-if="attachment.status === 'saved'" class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+              <Loader2 v-else-if="attachment.status === 'queued' || attachment.status === 'uploading' || attachment.status === 'scanning'" class="mt-0.5 h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
               <Paperclip v-else class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
               <div class="min-w-0">
                 <div class="truncate text-sm font-medium">{{ attachment.filename }}</div>
-                <div class="truncate text-xs" :class="attachment.status === 'error' ? 'text-destructive' : 'text-muted-foreground'">
+                <div class="truncate text-xs" :class="attachment.status === 'error' || attachment.status === 'blocked' ? 'text-destructive' : 'text-muted-foreground'">
                   <template v-if="attachment.status === 'error'">
                     {{ attachment.error || '附件读取失败' }}
                   </template>
+                  <template v-else-if="attachment.status === 'blocked'">
+                    {{ attachment.scanDetail || attachment.error || '安全扫描发现风险，已阻止发送' }}
+                  </template>
                   <template v-else>
                     {{ attachment.contentType || '未知类型' }} · {{ formatAttachmentSize(attachment.size) }}
-                    <span v-if="attachment.status === 'reading'">· 读取中</span>
-                    <span v-else-if="attachment.status === 'uploading'">· 上传中</span>
-                    <span v-else-if="attachment.id && !attachment.contentBase64">· 已上传</span>
-                    <span v-else>· 待发送</span>
+                    <span>· {{ attachmentStatusLabel(attachment) }}</span>
+                    <span v-if="attachment.scanStatus && attachment.scanStatus !== 'clean'">· {{ attachment.scanStatus === 'skipped' ? '扫描跳过' : attachment.scanStatus }}</span>
                   </template>
+                </div>
+                <div v-if="attachment.status === 'uploading'" class="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
+                  <div class="h-full rounded-full bg-indigo-500 transition-all" :style="{ width: `${Math.max(8, Math.min(attachment.progress ?? 35, 100))}%` }" />
                 </div>
                 <div
                   v-if="attachment.riskReason"
@@ -222,6 +241,26 @@ function insertSelectedSignature(signature: MailSignatureItem) {
               </div>
             </div>
             <div class="flex shrink-0 items-center gap-1">
+              <a
+                v-if="attachment.id && attachment.status === 'saved' && isPreviewSafeContentType(attachment.contentType)"
+                :href="`/api/attachments/${attachment.id}?preview=1`"
+                class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="预览附件"
+              >
+                <Eye class="h-4 w-4" />
+              </a>
+              <a
+                v-if="attachment.id && attachment.status === 'saved' && attachment.downloadable"
+                :href="`/api/attachments/${attachment.id}`"
+                class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="下载附件"
+              >
+                <Download class="h-4 w-4" />
+              </a>
               <Button
                 v-if="attachment.status === 'error' && attachment.canRetry"
                 variant="ghost"

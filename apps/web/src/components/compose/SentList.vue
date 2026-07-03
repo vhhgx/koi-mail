@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { Send } from 'lucide-vue-next'
-import { formatBackendMessage, formatEmailDate, formatSentStatus } from '~/composables/useMailFormatters'
+import { Paperclip, Send } from 'lucide-vue-next'
+import { formatAttachmentSize, formatBackendMessage, formatEmailDate, formatSentStatus } from '~/composables/useMailFormatters'
 import type { SentMessageItem } from '~/types/mail'
 
 const props = defineProps<{
@@ -33,6 +33,20 @@ const emit = defineEmits<{
         <div class="text-xs text-muted-foreground">
           {{ formatEmailDate(message.sentAt) }}
           <span v-if="message.error"> · {{ formatBackendMessage(message.error) }}</span>
+        </div>
+        <div v-if="message.attachments?.length" class="mt-2 flex flex-wrap gap-1.5">
+          <span
+            v-for="attachment in message.attachments.slice(0, 3)"
+            :key="attachment.id || `${attachment.filename}-${attachment.size}`"
+            class="inline-flex max-w-full items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+          >
+            <Paperclip class="size-3" />
+            <span class="truncate">{{ attachment.filename }}</span>
+            <span class="shrink-0">{{ formatAttachmentSize(attachment.size) }}</span>
+          </span>
+          <span v-if="message.attachments.length > 3" class="rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+            +{{ message.attachments.length - 3 }}
+          </span>
         </div>
         <Button v-if="message.status !== 'sent'" variant="outline" class="mt-2 h-8 rounded-xl text-xs" :disabled="props.retryingSentMessageId === message.id" @click="emit('retry', message)">
           <Send class="h-3.5 w-3.5" />
