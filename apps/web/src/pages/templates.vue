@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ArrowLeft } from 'lucide-vue-next'
+import RichTextEditor from '~/components/compose/RichTextEditor.vue'
 import type { AccountsResponse, MailSignatureItem, MailTemplateItem, SignaturesResponse, TemplatesResponse } from '~/types/mail'
 
 const notice = ref('')
@@ -7,6 +8,7 @@ const signatureForm = reactive({
   name: '',
   accountId: '',
   contentText: '',
+  contentHtml: '',
   isDefault: true,
 })
 const templateForm = reactive({
@@ -14,6 +16,7 @@ const templateForm = reactive({
   category: '',
   subject: '',
   bodyText: '',
+  bodyHtml: '',
 })
 
 const [
@@ -39,10 +42,11 @@ async function createSignature() {
         name: signatureForm.name,
         accountId: signatureForm.accountId || null,
         contentText: signatureForm.contentText,
+        contentHtml: signatureForm.contentHtml,
         isDefault: signatureForm.isDefault,
       },
     })
-    Object.assign(signatureForm, { name: '', accountId: '', contentText: '', isDefault: true })
+    Object.assign(signatureForm, { name: '', accountId: '', contentText: '', contentHtml: '', isDefault: true })
     notice.value = '签名已保存'
     await refreshSignatures()
   } catch (error) {
@@ -66,9 +70,15 @@ async function createTemplate() {
   try {
     await $fetch('/api/templates', {
       method: 'POST',
-      body: templateForm,
+      body: {
+        name: templateForm.name,
+        category: templateForm.category,
+        subject: templateForm.subject,
+        bodyText: templateForm.bodyText,
+        bodyHtml: templateForm.bodyHtml,
+      },
     })
-    Object.assign(templateForm, { name: '', category: '', subject: '', bodyText: '' })
+    Object.assign(templateForm, { name: '', category: '', subject: '', bodyText: '', bodyHtml: '' })
     notice.value = '模板已保存'
     await refreshTemplates()
   } catch (error) {
@@ -131,7 +141,7 @@ function getErrorMessage(error: unknown) {
               <option value="">全局默认</option>
               <option v-for="account in accounts" :key="account.id" :value="account.id">{{ account.email }}</option>
             </select>
-            <textarea v-model="signatureForm.contentText" class="min-h-32 rounded-xl border border-input bg-white/70 px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-white/5" placeholder="签名内容" />
+            <RichTextEditor v-model:body-html="signatureForm.contentHtml" v-model:body-text="signatureForm.contentText" min-height-class="min-h-[180px]" />
             <label class="flex items-center gap-2 text-sm text-muted-foreground">
               <input v-model="signatureForm.isDefault" type="checkbox">
               <span>设为默认签名</span>
@@ -148,7 +158,12 @@ function getErrorMessage(error: unknown) {
                   <Badge v-if="signature.isDefault" variant="secondary" class="text-[10px]">默认</Badge>
                 </div>
                 <div class="mt-1 text-xs text-muted-foreground">{{ accountLabel(signature.accountId) }}</div>
-                <pre class="mt-2 whitespace-pre-wrap text-xs text-muted-foreground">{{ signature.contentText }}</pre>
+                <div
+                  v-if="signature.contentHtml"
+                  class="prose prose-sm mt-2 max-w-none text-xs dark:prose-invert"
+                  v-html="signature.contentHtml"
+                />
+                <pre v-else class="mt-2 whitespace-pre-wrap text-xs text-muted-foreground">{{ signature.contentText }}</pre>
               </div>
               <Button variant="ghost" class="h-8 rounded-xl text-xs text-red-600 hover:text-red-700" @click="deleteSignature(signature)">删除</Button>
             </div>
@@ -161,7 +176,7 @@ function getErrorMessage(error: unknown) {
             <Input v-model="templateForm.name" class="rounded-xl bg-white/70 dark:bg-white/5" placeholder="模板名称" />
             <Input v-model="templateForm.category" class="rounded-xl bg-white/70 dark:bg-white/5" placeholder="分类" />
             <Input v-model="templateForm.subject" class="rounded-xl bg-white/70 dark:bg-white/5" placeholder="默认主题" />
-            <textarea v-model="templateForm.bodyText" class="min-h-32 rounded-xl border border-input bg-white/70 px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-white/5" placeholder="模板正文" />
+            <RichTextEditor v-model:body-html="templateForm.bodyHtml" v-model:body-text="templateForm.bodyText" min-height-class="min-h-[220px]" />
             <Button class="h-10 rounded-xl" type="submit">保存模板</Button>
           </form>
 
@@ -174,7 +189,12 @@ function getErrorMessage(error: unknown) {
                   <Badge v-if="template.category" variant="secondary" class="text-[10px]">{{ template.category }}</Badge>
                 </div>
                 <div v-if="template.subject" class="mt-1 text-xs text-muted-foreground">{{ template.subject }}</div>
-                <pre class="mt-2 whitespace-pre-wrap text-xs text-muted-foreground">{{ template.bodyText }}</pre>
+                <div
+                  v-if="template.bodyHtml"
+                  class="prose prose-sm mt-2 max-w-none text-xs dark:prose-invert"
+                  v-html="template.bodyHtml"
+                />
+                <pre v-else class="mt-2 whitespace-pre-wrap text-xs text-muted-foreground">{{ template.bodyText }}</pre>
               </div>
               <Button variant="ghost" class="h-8 rounded-xl text-xs text-red-600 hover:text-red-700" @click="deleteTemplate(template)">删除</Button>
             </div>

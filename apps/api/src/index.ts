@@ -3294,6 +3294,7 @@ router.post('/api/signatures', async (ctx) => {
       accountId: payload.accountId,
       name: payload.name,
       contentText: payload.contentText,
+      contentHtml: payload.contentHtml,
       isDefault: payload.isDefault,
     },
   })
@@ -3394,6 +3395,7 @@ router.post('/api/templates', async (ctx) => {
       category: payload.category,
       subject: payload.subject,
       bodyText: payload.bodyText,
+      bodyHtml: payload.bodyHtml,
     },
   })
 
@@ -4811,6 +4813,7 @@ function serializeSignature(signature: {
   accountId: string | null
   name: string
   contentText: string
+  contentHtml: string | null
   isDefault: boolean
   createdAt: Date
   updatedAt: Date
@@ -4821,6 +4824,7 @@ function serializeSignature(signature: {
     accountId: signature.accountId,
     name: signature.name,
     contentText: signature.contentText,
+    contentHtml: signature.contentHtml,
     isDefault: signature.isDefault,
     createdAt: signature.createdAt,
     updatedAt: signature.updatedAt,
@@ -4834,6 +4838,7 @@ function serializeTemplate(template: {
   category: string | null
   subject: string | null
   bodyText: string
+  bodyHtml: string | null
   createdAt: Date
   updatedAt: Date
 }) {
@@ -4844,6 +4849,7 @@ function serializeTemplate(template: {
     category: template.category,
     subject: template.subject,
     bodyText: template.bodyText,
+    bodyHtml: template.bodyHtml,
     createdAt: template.createdAt,
     updatedAt: template.updatedAt,
   }
@@ -9756,6 +9762,7 @@ function normalizeSignaturePayload(input: unknown) {
     name: normalizeRequiredPlainText(body.name, '签名名称', 80),
     accountId: normalizeNullableId(body.accountId, '邮箱账号', 80),
     contentText: normalizeRequiredPlainText(body.contentText, '签名内容', 5000),
+    contentHtml: normalizeOptionalRichHtml(body.contentHtml, '签名 HTML', 20_000),
     isDefault: normalizeLooseBoolean(body.isDefault),
   }
 }
@@ -9766,12 +9773,14 @@ function normalizeSignaturePatchPayload(input: unknown) {
     name?: string
     accountId?: string | null
     contentText?: string
+    contentHtml?: string | null
     isDefault?: boolean
   } = {}
 
   if (typeof body.name !== 'undefined') result.name = normalizeRequiredPlainText(body.name, '签名名称', 80)
   if (typeof body.accountId !== 'undefined') result.accountId = normalizeNullableId(body.accountId, '邮箱账号', 80)
   if (typeof body.contentText !== 'undefined') result.contentText = normalizeRequiredPlainText(body.contentText, '签名内容', 5000)
+  if (typeof body.contentHtml !== 'undefined') result.contentHtml = normalizeOptionalRichHtml(body.contentHtml, '签名 HTML', 20_000)
   if (typeof body.isDefault !== 'undefined') result.isDefault = normalizeLooseBoolean(body.isDefault)
 
   return result
@@ -9784,6 +9793,7 @@ function normalizeTemplatePayload(input: unknown) {
     category: normalizeOptionalPlainText(body.category, '模板分类', 60),
     subject: normalizeOptionalPlainText(body.subject, '模板主题', 200),
     bodyText: normalizeRequiredPlainText(body.bodyText, '模板正文', 10000),
+    bodyHtml: normalizeOptionalRichHtml(body.bodyHtml, '模板 HTML', 50_000),
   }
 }
 
@@ -9794,12 +9804,14 @@ function normalizeTemplatePatchPayload(input: unknown) {
     category?: string | null
     subject?: string | null
     bodyText?: string
+    bodyHtml?: string | null
   } = {}
 
   if (typeof body.name !== 'undefined') result.name = normalizeRequiredPlainText(body.name, '模板名称', 80)
   if (typeof body.category !== 'undefined') result.category = normalizeOptionalPlainText(body.category, '模板分类', 60)
   if (typeof body.subject !== 'undefined') result.subject = normalizeOptionalPlainText(body.subject, '模板主题', 200)
   if (typeof body.bodyText !== 'undefined') result.bodyText = normalizeRequiredPlainText(body.bodyText, '模板正文', 10000)
+  if (typeof body.bodyHtml !== 'undefined') result.bodyHtml = normalizeOptionalRichHtml(body.bodyHtml, '模板 HTML', 50_000)
 
   return result
 }
@@ -10270,6 +10282,19 @@ function normalizeOptionalPlainText(value: unknown, field: string, maxLength: nu
   if (value === null || value === '') return null
   if (typeof value === 'undefined') return undefined
   return normalizeRequiredPlainText(value, field, maxLength)
+}
+
+function normalizeOptionalRichHtml(value: unknown, field: string, maxLength: number) {
+  if (value === null || value === '') return null
+  if (typeof value === 'undefined') return undefined
+  if (typeof value !== 'string') {
+    throw createHttpError(400, `${field}必须是字符串`, 'FIELD_INVALID', { field })
+  }
+  if (value.length > maxLength) {
+    throw createHttpError(400, `${field}不能超过 ${maxLength} 个字符`, 'FIELD_TOO_LONG', { field, maxLength })
+  }
+  const sanitized = sanitizeEmailHtml(value).trim()
+  return sanitized || null
 }
 
 function normalizeNullableId(value: unknown, field: string, maxLength: number) {

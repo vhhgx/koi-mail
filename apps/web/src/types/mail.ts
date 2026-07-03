@@ -334,6 +334,7 @@ export type MailSignatureItem = {
   accountId?: string | null
   name: string
   contentText: string
+  contentHtml?: string | null
   isDefault: boolean
   createdAt: string
   updatedAt: string
@@ -346,6 +347,7 @@ export type MailTemplateItem = {
   category?: string | null
   subject?: string | null
   bodyText: string
+  bodyHtml?: string | null
   createdAt: string
   updatedAt: string
 }

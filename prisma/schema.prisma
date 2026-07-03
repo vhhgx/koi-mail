@@ -400,6 +400,7 @@ model MailSignature {
   accountId   String?
   name        String
   contentText String
+  contentHtml String?
   isDefault   Boolean  @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -418,6 +419,7 @@ model MailTemplate {
   category  String?
   subject   String?
   bodyText  String
+  bodyHtml  String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

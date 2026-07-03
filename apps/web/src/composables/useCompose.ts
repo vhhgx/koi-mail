@@ -635,12 +635,12 @@ export async function useCompose() {
     if (appliedDefaultSignatureKey.value === key) return
 
     compose.value.bodyText = signature.contentText
-    compose.value.bodyHtml = textToHtml(signature.contentText)
+    compose.value.bodyHtml = signature.contentHtml || textToHtml(signature.contentText)
     appliedDefaultSignatureKey.value = key
   }
 
   function insertSignature(signature: MailSignatureItem) {
-    if (!signature.contentText.trim()) {
+    if (!signature.contentText.trim() && !signature.contentHtml?.trim()) {
       operationNotice.value = '签名内容为空'
       return
     }
@@ -651,7 +651,7 @@ export async function useCompose() {
     if (!compose.value.subject && template.subject) {
       compose.value.subject = template.subject
     }
-    if (!template.bodyText.trim()) {
+    if (!template.bodyText.trim() && !template.bodyHtml?.trim()) {
       operationNotice.value = template.subject ? '模板主题已填入' : '模板内容为空'
       return
     }

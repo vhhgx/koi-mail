@@ -1,0 +1,53 @@
+import { readFileSync } from 'node:fs'
+
+const schema = readFileSync('prisma/schema.prisma', 'utf8')
+const api = readFileSync('apps/api/src/index.ts', 'utf8')
+const types = readFileSync('apps/web/src/types/mail.ts', 'utf8')
+const compose = readFileSync('apps/web/src/composables/useCompose.ts', 'utf8')
+const form = readFileSync('apps/web/src/components/compose/ComposeForm.vue', 'utf8')
+const editor = readFileSync('apps/web/src/components/compose/RichTextEditor.vue', 'utf8')
+const templatesPage = readFileSync('apps/web/src/pages/templates.vue', 'utf8')
+
+assertIncludes(schema, 'contentHtml String?', 'signature html schema field')
+assertIncludes(schema, 'bodyHtml  String?', 'template html schema field')
+
+assertIncludes(api, 'contentHtml: payload.contentHtml', 'signature create stores html')
+assertIncludes(api, 'bodyHtml: payload.bodyHtml', 'template create stores html')
+assertIncludes(api, 'contentHtml: signature.contentHtml', 'signature serializer returns html')
+assertIncludes(api, 'bodyHtml: template.bodyHtml', 'template serializer returns html')
+assertIncludes(api, "contentHtml: normalizeOptionalRichHtml(body.contentHtml, '签名 HTML', 20_000)", 'signature html validation')
+assertIncludes(api, "bodyHtml: normalizeOptionalRichHtml(body.bodyHtml, '模板 HTML', 50_000)", 'template html validation')
+assertIncludes(api, 'function normalizeOptionalRichHtml', 'rich html sanitizer helper')
+assertIncludes(api, 'sanitizeEmailHtml(value).trim()', 'server-side html sanitizing')
+
+assertIncludes(types, 'contentHtml?: string | null', 'signature html type')
+assertIncludes(types, 'bodyHtml?: string | null', 'template html type')
+
+assertIncludes(editor, 'function insertHtml(value: string)', 'editor exposes html insertion')
+assertIncludes(editor, 'const content = sanitizePastedHtml(value)', 'inserted html is sanitized client-side')
+assertIncludes(editor, 'defineExpose({', 'editor exposes insert helpers')
+assertIncludes(editor, 'insertHtml,', 'insert html is exposed')
+
+assertIncludes(form, 'template.bodyHtml?.trim()', 'compose inserts template html first')
+assertIncludes(form, 'richTextEditor.value?.insertHtml(template.bodyHtml)', 'template html insertion')
+assertIncludes(form, 'signature.contentHtml?.trim()', 'compose inserts signature html first')
+assertIncludes(form, 'richTextEditor.value?.insertHtml(signature.contentHtml)', 'signature html insertion')
+assertIncludes(compose, 'compose.value.bodyHtml = signature.contentHtml || textToHtml(signature.contentText)', 'default signature preserves html')
+assertIncludes(compose, "!signature.contentText.trim() && !signature.contentHtml?.trim()", 'signature empty check accepts html')
+assertIncludes(compose, "!template.bodyText.trim() && !template.bodyHtml?.trim()", 'template empty check accepts html')
+
+assertIncludes(templatesPage, "import RichTextEditor from '~/components/compose/RichTextEditor.vue'", 'templates page uses rich text editor')
+assertIncludes(templatesPage, 'contentHtml: signatureForm.contentHtml', 'signature form posts html')
+assertIncludes(templatesPage, 'bodyHtml: templateForm.bodyHtml', 'template form posts html')
+assertIncludes(templatesPage, 'v-model:body-html="signatureForm.contentHtml"', 'signature rich editor binding')
+assertIncludes(templatesPage, 'v-model:body-html="templateForm.bodyHtml"', 'template rich editor binding')
+assertIncludes(templatesPage, 'v-html="signature.contentHtml"', 'signature html preview')
+assertIncludes(templatesPage, 'v-html="template.bodyHtml"', 'template html preview')
+
+console.log('rich text compose verification ok')
+
+function assertIncludes(source, expected, label) {
+  if (!source.includes(expected)) {
+    throw new Error(`missing ${label}: ${expected}`)
+  }
+}

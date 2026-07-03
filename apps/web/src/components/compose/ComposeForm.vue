@@ -117,12 +117,20 @@ function onDropAttachments(event: DragEvent) {
 }
 
 function insertSelectedTemplate(template: MailTemplateItem) {
-  richTextEditor.value?.insertPlainText(template.bodyText)
+  if (template.bodyHtml?.trim()) {
+    richTextEditor.value?.insertHtml(template.bodyHtml)
+  } else {
+    richTextEditor.value?.insertPlainText(template.bodyText)
+  }
   emit('insertTemplate', template)
 }
 
 function insertSelectedSignature(signature: MailSignatureItem) {
-  richTextEditor.value?.insertPlainText(signature.contentText)
+  if (signature.contentHtml?.trim()) {
+    richTextEditor.value?.insertHtml(signature.contentHtml)
+  } else {
+    richTextEditor.value?.insertPlainText(signature.contentText)
+  }
   emit('insertSignature', signature)
 }
 
