@@ -32,6 +32,7 @@
     "verify:pdf-send-flow": "node scripts/verify-pdf-send-flow.mjs",
     "verify:rich-text-compose": "node scripts/verify-rich-text-compose.mjs",
     "verify:rich-text-toolbar": "node scripts/verify-rich-text-toolbar.mjs",
+    "verify:template-variables": "node scripts/verify-template-variables.mjs",
     "verify:recipient-chips": "node scripts/verify-recipient-chips.mjs",
     "verify:draft-save-status": "node scripts/verify-draft-save-status.mjs",
     "verify:draft-list": "node scripts/verify-draft-list.mjs",

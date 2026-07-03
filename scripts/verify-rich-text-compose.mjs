@@ -38,8 +38,9 @@ assertIncludes(editor, "v-show=\"previewMode === 'html'\"", 'html preview panel'
 assertIncludes(editor, "v-show=\"previewMode === 'text'\"", 'plain text preview panel')
 assertIncludes(editor, 'v-html="previewHtml"', 'rendered html preview')
 
-assertIncludes(form, 'template.bodyHtml?.trim()', 'compose inserts template html first')
-assertIncludes(form, 'richTextEditor.value?.insertHtml(template.bodyHtml)', 'template html insertion')
+assertIncludes(form, 'const rendered = renderTemplate(template)', 'compose renders template before insertion')
+assertIncludes(form, 'rendered.bodyHtml.trim()', 'compose inserts rendered template html first')
+assertIncludes(form, 'richTextEditor.value?.insertHtml(rendered.bodyHtml)', 'template html insertion')
 assertIncludes(form, 'signature.contentHtml?.trim()', 'compose inserts signature html first')
 assertIncludes(form, 'richTextEditor.value?.insertHtml(signature.contentHtml)', 'signature html insertion')
 assertIncludes(compose, 'compose.value.bodyHtml = signature.contentHtml || textToHtml(signature.contentText)', 'default signature preserves html')

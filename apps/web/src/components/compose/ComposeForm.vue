@@ -64,6 +64,11 @@ const suggestedContacts = computed(() => {
 })
 const selectedSignature = computed(() => props.signatures.find((signature) => signature.id === selectedSignatureId.value) ?? null)
 const selectedTemplate = computed(() => props.templates.find((template) => template.id === selectedTemplateId.value) ?? null)
+const defaultSignature = computed(() => {
+  return props.signatures.find((signature) => signature.isDefault && signature.accountId === composeAccountId.value)
+    ?? props.signatures.find((signature) => signature.isDefault && !signature.accountId)
+    ?? null
+})
 const hasBlockingAttachments = computed(() => compose.value.attachments.some((attachment) => !attachment.id || attachment.status === 'queued' || attachment.status === 'uploading' || attachment.status === 'scanning' || attachment.status === 'error' || attachment.status === 'blocked'))
 const sendSummary = computed(() => {
   const attachments = compose.value.attachments
@@ -221,12 +226,86 @@ function replaceAttachmentInput(index: number, event: Event) {
 }
 
 function insertSelectedTemplate(template: MailTemplateItem) {
-  if (template.bodyHtml?.trim()) {
-    richTextEditor.value?.insertHtml(template.bodyHtml)
+  const rendered = renderTemplate(template)
+  if (!compose.value.subject && rendered.subject) {
+    compose.value.subject = rendered.subject
+  }
+  if (rendered.bodyHtml.trim()) {
+    richTextEditor.value?.insertHtml(rendered.bodyHtml)
   } else {
-    richTextEditor.value?.insertPlainText(template.bodyText)
+    richTextEditor.value?.insertPlainText(rendered.bodyText)
   }
   emit('insertTemplate', template)
+}
+
+function renderTemplate(template: MailTemplateItem) {
+  return {
+    subject: renderTemplateVariables(template.subject ?? '', 'text'),
+    bodyText: renderTemplateVariables(template.bodyText ?? '', 'text'),
+    bodyHtml: renderTemplateVariables(template.bodyHtml ?? '', 'html'),
+  }
+}
+
+function renderTemplateVariables(value: string, mode: 'html' | 'text') {
+  if (!value) return ''
+  const variables = getTemplateVariables(mode)
+  return value.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (match, token: string) => {
+    const key = token.trim().toLowerCase()
+    return Object.prototype.hasOwnProperty.call(variables, key) ? variables[key] : match
+  })
+}
+
+function getTemplateVariables(mode: 'html' | 'text') {
+  const signature = selectedSignature.value ?? defaultSignature.value
+  const signatureText = signature?.contentText ?? ''
+  const signatureHtml = signature?.contentHtml?.trim() || textToHtml(signatureText)
+  const firstRecipient = splitAddressList(compose.value.to)[0] ?? recipientDrafts.to.trim()
+  const customerName = getRecipientDisplayName(firstRecipient)
+  const accountEmail = props.composeAccount?.email ?? ''
+  const accountName = props.composeAccount?.displayName || accountEmail
+  const date = new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
+  const value = (text: string, html = text) => mode === 'html' ? escapeHtml(html) : text
+  const signatureValue = mode === 'html' ? signatureHtml : signatureText
+
+  return {
+    customername: value(customerName),
+    客户名: value(customerName),
+    date: value(date),
+    日期: value(date),
+    accountemail: value(accountEmail),
+    账号邮箱: value(accountEmail),
+    accountname: value(accountName),
+    账号名: value(accountName),
+    signature: signatureValue,
+    签名: signatureValue,
+  } as Record<string, string>
+}
+
+function getRecipientDisplayName(value: string) {
+  const normalized = value.trim()
+  if (!normalized) return ''
+  const angleMatch = normalized.match(/^(.+?)\s*<[^<>]+>$/)
+  if (angleMatch?.[1]) return angleMatch[1].replace(/^"|"$/g, '').trim()
+  const email = getRecipientEmail(normalized)
+  return email.includes('@') ? email.split('@')[0] : email
+}
+
+function textToHtml(value: string) {
+  const escaped = escapeHtml(value)
+  if (!escaped.trim()) return ''
+  return escaped.split(/\n{2,}/).map((block) => `<p>${block.replace(/\n/g, '<br>')}</p>`).join('')
+}
+
+function escapeHtml(value: string) {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
 }
 
 function insertSelectedSignature(signature: MailSignatureItem) {
