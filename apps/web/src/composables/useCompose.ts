@@ -80,6 +80,20 @@ type ComposeRecoverySnapshot = {
   compose: ComposeState
 }
 
+type ComposeRecoveryConflict = {
+  localSavedAt: string
+  localSavedAtLabel: string
+  localSubject: string
+  localTo: string
+  localAttachmentCount: number
+  serverUpdatedAt: string
+  serverUpdatedAtLabel: string
+  serverSubject: string
+  serverTo: string
+  serverAttachmentCount: number
+  serverDraft: DraftMessageItem
+}
+
 export async function useCompose() {
   const route = useRoute()
   const router = useRouter()
@@ -97,12 +111,14 @@ export async function useCompose() {
   const initializedQueryKey = ref('')
   const appliedDefaultSignatureKey = ref('')
   const compose = ref<ComposeState>(createEmptyCompose())
+  const pendingRecoverySnapshot = ref<ComposeRecoverySnapshot | null>(null)
+  const recoveryConflict = ref<ComposeRecoveryConflict | null>(null)
   const retryableAttachmentFiles = new Map<string, File>()
   const restoredRecoverySnapshot = readComposeRecoverySnapshot()
   if (restoredRecoverySnapshot && !route.query.draftId && !route.query.replyTo) {
     composeAccountId.value = restoredRecoverySnapshot.composeAccountId
     selectedAccountId.value = restoredRecoverySnapshot.selectedAccountId
-    compose.value = sanitizeRecoveredCompose(restoredRecoverySnapshot.compose)
+    pendingRecoverySnapshot.value = restoredRecoverySnapshot
     appliedDefaultSignatureKey.value = 'recovered'
   }
 
@@ -252,6 +268,7 @@ export async function useCompose() {
 
   watch(draftMessagesData, () => {
     void initializeFromQuery()
+    resolvePendingRecoverySnapshot()
   }, { immediate: true })
 
   function clearCompose() {
@@ -265,6 +282,8 @@ export async function useCompose() {
   }
 
   function loadDraft(message: DraftMessageItem, updateRoute = true) {
+    pendingRecoverySnapshot.value = null
+    recoveryConflict.value = null
     composeAccountId.value = message.accountId
     selectedAccountId.value = message.accountId
     compose.value = {
@@ -469,6 +488,8 @@ export async function useCompose() {
   }
 
   function editSentMessage(message: SentMessageItem) {
+    pendingRecoverySnapshot.value = null
+    recoveryConflict.value = null
     composeAccountId.value = message.accountId
     selectedAccountId.value = message.accountId
     compose.value = {
@@ -706,6 +727,10 @@ export async function useCompose() {
   }
 
   function applyDefaultSignature() {
+    if (pendingRecoverySnapshot.value || recoveryConflict.value) {
+      return
+    }
+
     const signature = defaultSignature.value
     if (!signature || compose.value.draftId || compose.value.bodyText.trim()) {
       return
@@ -746,6 +771,83 @@ export async function useCompose() {
     return compose.value.attachments.some((attachment) => attachment.status === 'queued' || attachment.status === 'uploading' || attachment.status === 'scanning')
   }
 
+  function resolvePendingRecoverySnapshot() {
+    const snapshot = pendingRecoverySnapshot.value
+    if (!snapshot || route.query.draftId || route.query.replyTo || recoveryConflict.value) {
+      return
+    }
+
+    if (!hasComposeContent(snapshot.compose)) {
+      pendingRecoverySnapshot.value = null
+      clearComposeRecoverySnapshot()
+      return
+    }
+
+    const drafts = draftMessagesData.value?.drafts ?? []
+    const serverDraft = findRecoveryServerDraft(snapshot, drafts)
+    if (!serverDraft) {
+      applyRecoverySnapshot(snapshot, '已恢复本地草稿')
+      return
+    }
+
+    if (isRecoveredComposeEquivalentToDraft(snapshot.compose, serverDraft)) {
+      pendingRecoverySnapshot.value = null
+      clearComposeRecoverySnapshot()
+      loadDraft(serverDraft, false)
+      operationNotice.value = '已恢复服务端草稿'
+      return
+    }
+
+    recoveryConflict.value = createRecoveryConflict(snapshot, serverDraft)
+  }
+
+  function resolveRecoveryConflict(action: 'local' | 'server' | 'discard') {
+    const snapshot = pendingRecoverySnapshot.value
+    const serverDraft = recoveryConflict.value?.serverDraft
+
+    if (action === 'local' && snapshot) {
+      applyRecoverySnapshot(snapshot, '已恢复本地版本')
+      return
+    }
+
+    if (action === 'server' && serverDraft) {
+      pendingRecoverySnapshot.value = null
+      recoveryConflict.value = null
+      clearComposeRecoverySnapshot()
+      loadDraft(serverDraft)
+      operationNotice.value = '已使用服务端草稿'
+      return
+    }
+
+    pendingRecoverySnapshot.value = null
+    recoveryConflict.value = null
+    clearComposeRecoverySnapshot()
+    retryableAttachmentFiles.clear()
+    compose.value = createEmptyCompose()
+    initializedQueryKey.value = ''
+    appliedDefaultSignatureKey.value = ''
+    draftSaveStatus.value = 'idle'
+    draftSaveError.value = ''
+    lastDraftSavedAt.value = null
+    operationNotice.value = '已丢弃本地恢复内容'
+    void router.replace({ query: composeAccountId.value ? { accountId: composeAccountId.value } : {} })
+  }
+
+  function applyRecoverySnapshot(snapshot: ComposeRecoverySnapshot, notice: string) {
+    pendingRecoverySnapshot.value = null
+    recoveryConflict.value = null
+    composeAccountId.value = snapshot.composeAccountId
+    selectedAccountId.value = snapshot.selectedAccountId
+    compose.value = sanitizeRecoveredCompose(snapshot.compose)
+    retryableAttachmentFiles.clear()
+    initializedQueryKey.value = compose.value.draftId ? `recovered:${compose.value.draftId}` : 'recovered:local'
+    appliedDefaultSignatureKey.value = 'recovered'
+    lastDraftSavedAt.value = snapshot.savedAt
+    draftSaveStatus.value = 'pending'
+    draftSaveError.value = ''
+    operationNotice.value = notice
+  }
+
   const saveLocalRecovery = useDebounceFn(() => {
     writeComposeRecoverySnapshot({
       version: 1,
@@ -771,6 +873,10 @@ export async function useCompose() {
   watch(
     [compose, composeAccountId, selectedAccountId],
     () => {
+      if (pendingRecoverySnapshot.value || recoveryConflict.value) {
+        return
+      }
+
       if (hasComposeContent(compose.value)) {
         if (draftSaveStatus.value !== 'saving') {
           draftSaveStatus.value = hasPendingAttachments() ? 'blocked' : 'pending'
@@ -805,6 +911,7 @@ export async function useCompose() {
     compose,
     sentMessages,
     draftMessages,
+    recoveryConflict,
     contacts,
     signatures,
     templates,
@@ -815,6 +922,7 @@ export async function useCompose() {
     deleteDraft,
     retrySentMessage,
     editSentMessage,
+    resolveRecoveryConflict,
     addAttachments,
     removeAttachment,
     replaceAttachment,
@@ -837,6 +945,63 @@ function hasComposeContent(compose: ComposeState) {
     || compose.bodyHtml
     || compose.attachments.length,
   )
+}
+
+function findRecoveryServerDraft(snapshot: ComposeRecoverySnapshot, drafts: DraftMessageItem[]) {
+  const draftId = snapshot.compose.draftId
+  if (draftId) {
+    const matchingDraft = drafts.find((draft) => draft.id === draftId)
+    if (matchingDraft) return matchingDraft
+  }
+
+  const accountId = snapshot.composeAccountId ?? snapshot.selectedAccountId
+  return drafts
+    .filter((draft) => !accountId || draft.accountId === accountId)
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())[0] ?? null
+}
+
+function isRecoveredComposeEquivalentToDraft(local: ComposeState, server: DraftMessageItem) {
+  return normalizeDraftText(local.to) === normalizeDraftText(server.to)
+    && normalizeDraftText(local.cc) === normalizeDraftText(server.cc)
+    && normalizeDraftText(local.bcc) === normalizeDraftText(server.bcc)
+    && normalizeDraftText(local.subject) === normalizeDraftText(server.subject)
+    && normalizeDraftText(local.bodyText) === normalizeDraftText(server.bodyText)
+    && normalizeDraftText(local.bodyHtml) === normalizeDraftText(server.bodyHtml)
+    && getComposeAttachmentIds(local).join('|') === getDraftAttachmentIds(server).join('|')
+}
+
+function createRecoveryConflict(snapshot: ComposeRecoverySnapshot, serverDraft: DraftMessageItem): ComposeRecoveryConflict {
+  return {
+    localSavedAt: snapshot.savedAt,
+    localSavedAtLabel: formatEmailDate(snapshot.savedAt),
+    localSubject: snapshot.compose.subject || '（无主题）',
+    localTo: snapshot.compose.to || '（无收件人）',
+    localAttachmentCount: snapshot.compose.attachments.length,
+    serverUpdatedAt: serverDraft.updatedAt,
+    serverUpdatedAtLabel: formatEmailDate(serverDraft.updatedAt),
+    serverSubject: serverDraft.subject || '（无主题）',
+    serverTo: serverDraft.to || '（无收件人）',
+    serverAttachmentCount: serverDraft.attachments?.length ?? 0,
+    serverDraft,
+  }
+}
+
+function normalizeDraftText(value: string | null | undefined) {
+  return (value ?? '').trim()
+}
+
+function getComposeAttachmentIds(compose: ComposeState) {
+  return compose.attachments
+    .map((attachment) => attachment.id)
+    .filter((id): id is string => Boolean(id))
+    .sort()
+}
+
+function getDraftAttachmentIds(draft: DraftMessageItem) {
+  return (draft.attachments ?? [])
+    .map((attachment) => attachment.id)
+    .filter((id): id is string => Boolean(id))
+    .sort()
 }
 
 function readComposeRecoverySnapshot(): ComposeRecoverySnapshot | null {

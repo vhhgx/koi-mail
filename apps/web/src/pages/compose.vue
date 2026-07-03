@@ -16,6 +16,7 @@ const {
   compose,
   sentMessages,
   draftMessages,
+  recoveryConflict,
   contacts,
   signatures,
   templates,
@@ -26,6 +27,7 @@ const {
   deleteDraft,
   retrySentMessage,
   editSentMessage,
+  resolveRecoveryConflict,
   addAttachments,
   removeAttachment,
   replaceAttachment,
@@ -67,6 +69,36 @@ function draftStatusClass(status: string) {
 
       <div v-if="operationNotice" class="rounded-xl border border-indigo-500/20 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-700 dark:text-indigo-300">
         {{ operationNotice }}
+      </div>
+
+      <div v-if="recoveryConflict" class="rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 text-amber-900 dark:text-amber-200">
+        <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 text-sm font-medium">
+              <AlertCircle class="h-4 w-4 shrink-0" />
+              <span>发现本地恢复内容与服务端草稿不一致</span>
+            </div>
+            <div class="mt-2 grid gap-1.5 text-xs text-amber-900/80 dark:text-amber-100/80">
+              <div class="min-w-0 truncate">
+                本地版本 · {{ recoveryConflict.localSavedAtLabel }} · {{ recoveryConflict.localSubject }} · {{ recoveryConflict.localTo }} · {{ recoveryConflict.localAttachmentCount }} 个附件
+              </div>
+              <div class="min-w-0 truncate">
+                服务端草稿 · {{ recoveryConflict.serverUpdatedAtLabel }} · {{ recoveryConflict.serverSubject }} · {{ recoveryConflict.serverTo }} · {{ recoveryConflict.serverAttachmentCount }} 个附件
+              </div>
+            </div>
+          </div>
+          <div class="flex shrink-0 flex-wrap gap-2">
+            <Button class="h-8 rounded-lg bg-amber-900 px-3 text-xs text-white hover:bg-amber-800 dark:bg-amber-200 dark:text-amber-950 dark:hover:bg-amber-100" @click="resolveRecoveryConflict('local')">
+              恢复本地版本
+            </Button>
+            <Button variant="outline" class="h-8 rounded-lg border-amber-500/30 bg-background/70 px-3 text-xs" @click="resolveRecoveryConflict('server')">
+              使用服务端草稿
+            </Button>
+            <Button variant="ghost" class="h-8 rounded-lg px-3 text-xs text-amber-900 hover:bg-amber-500/15 dark:text-amber-100" @click="resolveRecoveryConflict('discard')">
+              丢弃本地版本
+            </Button>
+          </div>
+        </div>
       </div>
 
       <div

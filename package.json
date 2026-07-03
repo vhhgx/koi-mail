@@ -34,6 +34,7 @@
     "verify:recipient-chips": "node scripts/verify-recipient-chips.mjs",
     "verify:draft-save-status": "node scripts/verify-draft-save-status.mjs",
     "verify:draft-list": "node scripts/verify-draft-list.mjs",
+    "verify:draft-recovery-conflict": "node scripts/verify-draft-recovery-conflict.mjs",
     "verify:real-mail": "node scripts/verify-real-mail.mjs",
     "verify:web-smoke": "node scripts/verify-web-smoke.mjs",
     "verify:mail-rendering": "node scripts/verify-mail-rendering.mjs"
