@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import {
   Bold,
+  Code2,
   Eraser,
+  FileText,
   Heading1,
   Heading2,
   Italic,
@@ -9,6 +11,7 @@ import {
   List,
   ListOrdered,
   Minus,
+  PencilLine,
   Quote,
   Redo2,
   Strikethrough,
@@ -33,6 +36,9 @@ const props = withDefaults(defineProps<{
 const isLinkDialogOpen = ref(false)
 const linkUrl = ref('')
 const linkError = ref('')
+const previewMode = ref<'edit' | 'html' | 'text'>('edit')
+const previewHtml = computed(() => bodyHtml.value || textToHtml(bodyText.value))
+const previewText = computed(() => bodyText.value || htmlToPlainText(bodyHtml.value))
 
 const editor = useEditor({
   content: bodyHtml.value || textToHtml(bodyText.value),
@@ -134,6 +140,7 @@ function insertPlainText(value: string) {
 function insertHtml(value: string) {
   const instance = editor.value
   if (!instance || !value.trim()) return
+  previewMode.value = 'edit'
 
   const content = sanitizePastedHtml(value)
   if (!content.trim()) return
@@ -172,6 +179,12 @@ function textToHtml(value: string) {
 
 function normalizeEmptyHtml(value: string) {
   return value === '<p></p>' || value === '<p><br></p>' ? '' : value
+}
+
+function htmlToPlainText(value: string) {
+  if (!value || typeof window === 'undefined') return ''
+  const document = new DOMParser().parseFromString(value, 'text/html')
+  return document.body.textContent?.trim() ?? ''
 }
 
 function escapeHtml(value: string) {
@@ -467,6 +480,47 @@ defineExpose({
       <Button type="button" variant="ghost" size="icon" class="h-8 w-8 shrink-0 rounded-lg" :disabled="!canRun('clearFormatting')" aria-label="清除格式" title="清除格式" @click="clearFormatting">
         <Eraser class="h-4 w-4" />
       </Button>
+
+      <div class="mx-1 h-5 w-px bg-border" />
+
+      <div class="ml-auto flex shrink-0 items-center gap-1 rounded-lg border border-border bg-background/70 p-0.5">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          class="h-7 w-7 rounded-md"
+          :class="previewMode === 'edit' ? 'bg-muted text-foreground' : 'text-muted-foreground'"
+          aria-label="编辑正文"
+          title="编辑正文"
+          @click="previewMode = 'edit'"
+        >
+          <PencilLine class="h-3.5 w-3.5" />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          class="h-7 w-7 rounded-md"
+          :class="previewMode === 'html' ? 'bg-muted text-foreground' : 'text-muted-foreground'"
+          aria-label="HTML 预览"
+          title="HTML 预览"
+          @click="previewMode = 'html'"
+        >
+          <Code2 class="h-3.5 w-3.5" />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          class="h-7 w-7 rounded-md"
+          :class="previewMode === 'text' ? 'bg-muted text-foreground' : 'text-muted-foreground'"
+          aria-label="纯文本预览"
+          title="纯文本预览"
+          @click="previewMode = 'text'"
+        >
+          <FileText class="h-3.5 w-3.5" />
+        </Button>
+      </div>
     </div>
 
     <div
@@ -494,6 +548,23 @@ defineExpose({
       <div v-if="linkError" class="mt-2 text-xs text-red-600 dark:text-red-300">{{ linkError }}</div>
     </div>
 
-    <EditorContent :editor="editor" :class="props.minHeightClass" />
+    <EditorContent v-show="previewMode === 'edit'" :editor="editor" :class="props.minHeightClass" />
+    <div
+      v-show="previewMode === 'html'"
+      :class="[
+        props.minHeightClass,
+        'prose prose-sm max-w-none overflow-auto px-3 py-2 dark:prose-invert',
+      ]"
+      aria-label="HTML 预览"
+      v-html="previewHtml"
+    />
+    <pre
+      v-show="previewMode === 'text'"
+      :class="[
+        props.minHeightClass,
+        'whitespace-pre-wrap overflow-auto px-3 py-2 text-sm leading-6 text-foreground',
+      ]"
+      aria-label="纯文本预览"
+    >{{ previewText || '暂无纯文本内容' }}</pre>
   </div>
 </template>
