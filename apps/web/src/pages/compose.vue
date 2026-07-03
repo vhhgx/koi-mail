@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft } from 'lucide-vue-next'
+import { AlertCircle, ArrowLeft, CheckCircle2, Clock, Loader2 } from 'lucide-vue-next'
 
 const {
   accounts,
@@ -9,6 +9,8 @@ const {
   operationNotice,
   isSending,
   isSavingDraft,
+  draftSaveStatus,
+  draftSaveLabel,
   deletingDraftId,
   retryingSentMessageId,
   compose,
@@ -32,6 +34,14 @@ const {
   insertSignature,
   insertTemplate,
 } = await useCompose()
+
+function draftStatusClass(status: string) {
+  if (status === 'saved') return 'border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+  if (status === 'error') return 'border-red-500/20 bg-red-500/10 text-red-700 dark:text-red-300'
+  if (status === 'saving') return 'border-sky-500/20 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+  if (status === 'blocked') return 'border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+  return 'border-border bg-background/70 text-muted-foreground'
+}
 </script>
 
 <template>
@@ -57,6 +67,18 @@ const {
 
       <div v-if="operationNotice" class="rounded-xl border border-indigo-500/20 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-700 dark:text-indigo-300">
         {{ operationNotice }}
+      </div>
+
+      <div
+        v-if="draftSaveStatus !== 'idle'"
+        class="inline-flex w-fit max-w-full items-center gap-2 rounded-xl border px-3 py-2 text-xs"
+        :class="draftStatusClass(draftSaveStatus)"
+      >
+        <Loader2 v-if="draftSaveStatus === 'saving'" class="h-3.5 w-3.5 shrink-0 animate-spin" />
+        <CheckCircle2 v-else-if="draftSaveStatus === 'saved'" class="h-3.5 w-3.5 shrink-0" />
+        <AlertCircle v-else-if="draftSaveStatus === 'error' || draftSaveStatus === 'blocked'" class="h-3.5 w-3.5 shrink-0" />
+        <Clock v-else class="h-3.5 w-3.5 shrink-0" />
+        <span class="truncate">{{ draftSaveLabel }}</span>
       </div>
 
       <div class="grid gap-4 xl:grid-cols-[1fr_360px]">

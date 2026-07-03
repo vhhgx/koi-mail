@@ -89,6 +89,9 @@ export async function useCompose() {
   const operationNotice = ref('')
   const isSending = ref(false)
   const isSavingDraft = ref(false)
+  const draftSaveStatus = ref<'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'blocked'>('idle')
+  const draftSaveError = ref('')
+  const lastDraftSavedAt = ref<string | null>(null)
   const deletingDraftId = ref<string | null>(null)
   const retryingSentMessageId = ref<string | null>(null)
   const initializedQueryKey = ref('')
@@ -146,6 +149,14 @@ export async function useCompose() {
   const contacts = computed(() => contactsData.value?.contacts ?? [])
   const signatures = computed(() => signaturesData.value?.signatures ?? [])
   const templates = computed(() => templatesData.value?.templates ?? [])
+  const draftSaveLabel = computed(() => {
+    if (draftSaveStatus.value === 'saving') return '正在保存'
+    if (draftSaveStatus.value === 'pending') return '等待自动保存'
+    if (draftSaveStatus.value === 'saved') return lastDraftSavedAt.value ? `已自动保存 ${formatTime(lastDraftSavedAt.value)}` : '已自动保存'
+    if (draftSaveStatus.value === 'error') return draftSaveError.value ? `保存失败：${draftSaveError.value}` : '保存失败'
+    if (draftSaveStatus.value === 'blocked') return draftSaveError.value || '等待附件上传完成'
+    return '尚未保存'
+  })
   const defaultSignature = computed(() => {
     const accountId = composeAccountId.value
     return signatures.value.find((signature) => signature.isDefault && signature.accountId === accountId)
@@ -271,6 +282,9 @@ export async function useCompose() {
     retryableAttachmentFiles.clear()
     operationNotice.value = '草稿已载入'
     appliedDefaultSignatureKey.value = ''
+    lastDraftSavedAt.value = message.updatedAt
+    draftSaveStatus.value = 'saved'
+    draftSaveError.value = ''
     if (updateRoute) {
       initializedQueryKey.value = `draft:${message.id}`
       void router.replace({ query: { draftId: message.id } })
@@ -282,6 +296,8 @@ export async function useCompose() {
     if (!accountId) return
 
     if (hasPendingAttachments()) {
+      draftSaveStatus.value = 'blocked'
+      draftSaveError.value = '附件仍在上传或扫描，稍后自动保存'
       if (!options.silent) {
         operationNotice.value = '附件仍在上传或扫描，稍后再保存草稿'
       }
@@ -290,12 +306,16 @@ export async function useCompose() {
 
     const hasContent = compose.value.to || compose.value.cc || compose.value.bcc || compose.value.subject || compose.value.bodyText || compose.value.bodyHtml || compose.value.attachments.length
     if (!hasContent) {
+      draftSaveStatus.value = 'idle'
+      draftSaveError.value = ''
       if (!options.silent) {
         operationNotice.value = '草稿为空'
       }
       return
     }
 
+    draftSaveStatus.value = 'saving'
+    draftSaveError.value = ''
     if (!options.silent) {
       isSavingDraft.value = true
     }
@@ -340,7 +360,12 @@ export async function useCompose() {
       if (options.updateRoute !== false) {
         void router.replace({ query: { draftId: response.draft.id } })
       }
+      lastDraftSavedAt.value = new Date().toISOString()
+      draftSaveStatus.value = 'saved'
+      draftSaveError.value = ''
     } catch (error) {
+      draftSaveStatus.value = 'error'
+      draftSaveError.value = getErrorMessage(error)
       if (!options.silent) {
         operationNotice.value = `保存草稿失败：${getErrorMessage(error)}`
       }
@@ -732,7 +757,12 @@ export async function useCompose() {
   }, 250)
 
   const saveServerDraft = useDebounceFn(() => {
-    if (isSending.value || isSavingDraft.value || hasPendingAttachments() || !hasComposeContent(compose.value)) {
+    if (isSending.value || isSavingDraft.value || !hasComposeContent(compose.value)) {
+      return
+    }
+    if (hasPendingAttachments()) {
+      draftSaveStatus.value = 'blocked'
+      draftSaveError.value = '附件仍在上传或扫描，稍后自动保存'
       return
     }
     void saveDraft({ silent: true, updateRoute: false })
@@ -742,9 +772,16 @@ export async function useCompose() {
     [compose, composeAccountId, selectedAccountId],
     () => {
       if (hasComposeContent(compose.value)) {
+        if (draftSaveStatus.value !== 'saving') {
+          draftSaveStatus.value = hasPendingAttachments() ? 'blocked' : 'pending'
+          draftSaveError.value = hasPendingAttachments() ? '附件仍在上传或扫描，稍后自动保存' : ''
+        }
         saveLocalRecovery()
         saveServerDraft()
       } else {
+        draftSaveStatus.value = 'idle'
+        draftSaveError.value = ''
+        lastDraftSavedAt.value = null
         clearComposeRecoverySnapshot()
       }
     },
@@ -759,6 +796,10 @@ export async function useCompose() {
     operationNotice,
     isSending,
     isSavingDraft,
+    draftSaveStatus,
+    draftSaveLabel,
+    draftSaveError,
+    lastDraftSavedAt,
     deletingDraftId,
     retryingSentMessageId,
     compose,
@@ -969,6 +1010,15 @@ function formatBytes(bytes: number) {
   return bytes >= 1024 * 1024
     ? `${Math.round(bytes / 1024 / 1024)}MB`
     : `${Math.round(bytes / 1024)}KB`
+}
+
+function formatTime(value: string) {
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  return date.toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 }
 
 function uploadAttachmentFile(accountId: string, file: File, onProgress?: (progress: number) => void) {
