@@ -1,6 +1,6 @@
 # Lumina Mail
 
-Lumina Mail 是一个基于 Nuxt 4、Vue 3、Prisma 和 SQLite 的多邮箱客户端 MVP。当前实现已从前端 mock 升级为 Nuxt API + SQLite 数据流，并支持真实邮箱接入所需的账号、同步、发信、日志和诊断能力。
+Lumina Mail 是一个基于 Vue 3、Vite、Koa、Prisma 和 SQLite 的多邮箱客户端 MVP。当前实现已从前端 mock 升级为独立 Vue3 前端 + Koa API + SQLite 数据流，并支持真实邮箱接入所需的账号、同步、发信、日志和诊断能力。
 
 ## 功能范围
 
@@ -29,7 +29,8 @@ npm run dev
 默认访问地址：
 
 ```text
-http://localhost:3000
+Web: http://localhost:5173
+API: http://localhost:4000
 ```
 
 `npm run db:seed` 会写入 demo 账号和邮件。当前 demo 数据来自 SQLite，不是前端硬编码 mock。

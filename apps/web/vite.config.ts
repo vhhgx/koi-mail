@@ -1,14 +1,82 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import AutoImport from 'unplugin-auto-import/vite'
+import Components from 'unplugin-vue-components/vite'
+import { fileURLToPath, URL } from 'node:url'
 
 const allowedHosts = (process.env.VITE_ALLOWED_HOSTS ?? 'nas.vhhg.pub')
   .split(',')
   .map((host) => host.trim())
   .filter(Boolean)
 
+const appRoot = fileURLToPath(new URL('./src', import.meta.url))
+
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    AutoImport({
+      imports: [
+        'vue',
+        'vue-router',
+        {
+          '@vueuse/core': [
+            'useDark',
+            'useDebounceFn',
+            'useIntervalFn',
+            'useToggle',
+            'useVModel',
+          ],
+          'reka-ui': [
+            'useForwardProps',
+            'useForwardPropsEmits',
+          ],
+          '#nuxt-compat': [
+            '$fetch',
+            'navigateTo',
+            'refreshNuxtData',
+            'useAsyncData',
+            'useFetch',
+            'useState',
+          ],
+          '~/composables/useAccounts': ['useAccounts'],
+          '~/composables/useCompose': ['useCompose'],
+          '~/composables/useDiagnostics': ['useDiagnostics'],
+          '~/composables/useMailFormatters': [
+            'escapeHtml',
+            'formatAccountStatus',
+            'formatAttachmentSize',
+            'formatBackendMessage',
+            'formatEmailDate',
+            'formatSentStatus',
+            'getErrorMessage',
+          ],
+          '~/composables/useMailbox': ['useMailbox'],
+          '~/composables/useMailSync': ['useMailSync'],
+        },
+      ],
+      dts: false,
+      vueTemplate: true,
+    }),
+    Components({
+      dirs: [fileURLToPath(new URL('./src/components', import.meta.url))],
+      extensions: ['vue'],
+      deep: true,
+      dts: false,
+    }),
+  ],
   root: 'apps/web',
+  resolve: {
+    alias: {
+      '~': appRoot,
+      '@': appRoot,
+      '#imports': fileURLToPath(new URL('./src/nuxt-compat.ts', import.meta.url)),
+      '#nuxt-compat': fileURLToPath(new URL('./src/nuxt-compat.ts', import.meta.url)),
+    },
+  },
+  define: {
+    'import.meta.client': 'true',
+    'import.meta.server': 'false',
+  },
   server: {
     port: 5173,
     allowedHosts,
@@ -22,5 +90,8 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+  },
+  css: {
+    postcss: fileURLToPath(new URL('../../postcss.config.js', import.meta.url)),
   },
 })

@@ -18,15 +18,11 @@
     "db:seed": "tsx prisma/seed.ts",
     "dev": "concurrently -n api,web -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "PORT=4000 tsx watch apps/api/src/index.ts",
-    "dev:nuxt": "nuxt dev --host 0.0.0.0",
     "dev:web": "vite --config apps/web/vite.config.ts --host 0.0.0.0",
-    "generate": "nuxt generate",
     "forward:gateway": "tsx scripts/lumina-forward-gateway.ts",
     "inbound:smtp": "tsx scripts/lumina-inbound-smtp.ts",
     "mcp:stdio": "tsx scripts/mcp-stdio.ts",
-    "preview": "nuxt preview",
     "postinstall": "prisma generate",
-    "prepare:nuxt": "nuxt prepare",
     "start": "node dist/api/apps/api/src/index.js",
     "verify:real-mail": "node scripts/verify-real-mail.mjs",
     "verify:mail-rendering": "node scripts/verify-mail-rendering.mjs"
@@ -45,6 +41,7 @@
     "class-variance-authority": "^0.7.1",
     "dotenv": "^17.4.2",
     "googleapis": "^173.0.0",
+    "h3": "^2.0.1-rc.22",
     "imapflow": "^1.4.3",
     "koa": "^3.2.1",
     "koa-bodyparser": "^4.4.1",
@@ -53,14 +50,12 @@
     "mailparser": "^3.9.12",
     "multer": "^2.2.0",
     "nodemailer": "^9.0.1",
-    "nuxt": "^4.4.2",
     "reka-ui": "^2.9.2",
     "tailwindcss-animate": "^1.0.7",
     "vue": "^3.5.30",
     "vue-router": "^5.0.4"
   },
   "devDependencies": {
-    "@nuxtjs/tailwindcss": "^6.14.0",
     "@types/koa": "^3.0.3",
     "@types/koa__cors": "^5.0.1",
     "@types/koa__multer": "^2.0.8",
@@ -72,8 +67,6 @@
     "@types/multer": "^2.1.0",
     "@types/nodemailer": "^8.0.1",
     "@vitejs/plugin-vue": "^6.0.7",
-    "@vueuse/motion": "^3.0.3",
-    "@vueuse/nuxt": "^14.2.1",
     "autoprefixer": "^10.4.27",
     "clsx": "^2.1.1",
     "concurrently": "^10.0.3",
@@ -81,10 +74,11 @@
     "postcss": "^8.5.8",
     "prisma": "^6.11.1",
     "radix-vue": "^1.9.17",
-    "shadcn-nuxt": "^2.4.3",
     "tailwind-merge": "^3.5.0",
     "tailwindcss": "3.4.17",
     "tsx": "^4.16.5",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "unplugin-auto-import": "^21.0.0",
+    "unplugin-vue-components": "^32.1.0"
   }
 }
