@@ -54,6 +54,8 @@ assertIncludes(form, 'sendSummary.riskyAttachments', 'confirmation displays risk
 assertIncludes(form, '@click="confirmSend"', 'confirmation send button')
 assertIncludes(form, '?preview=1', 'pdf preview link in attachment list')
 assertIncludes(form, 'aria-label="下载附件"', 'download link in attachment list')
+assertIncludes(form, 'aria-label="重新上传附件"', 'replace upload link in attachment list')
+assertIncludes(compose, 'async function replaceAttachment(index: number, file: File)', 'replace saved attachment action')
 
 assertIncludes(types, "status?: 'queued' | 'uploading' | 'scanning' | 'saved' | 'error' | 'blocked'", 'typed attachment lifecycle')
 assertIncludes(sentList, '<span>重新编辑</span>', 'failed send edit entry remains available')

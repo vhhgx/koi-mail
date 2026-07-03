@@ -27,6 +27,7 @@ const emit = defineEmits<{
   insertTemplate: [template: MailTemplateItem]
   addAttachments: [files: FileList | File[]]
   removeAttachment: [index: number]
+  replaceAttachment: [index: number, file: File]
   retryAttachment: [index: number]
 }>()
 
@@ -114,6 +115,15 @@ function onDropAttachments(event: DragEvent) {
   if (files?.length) {
     emit('addAttachments', files)
   }
+}
+
+function replaceAttachmentInput(index: number, event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (file) {
+    emit('replaceAttachment', index, file)
+  }
+  input.value = ''
 }
 
 function insertSelectedTemplate(template: MailTemplateItem) {
@@ -323,6 +333,15 @@ function isPreviewSafeContentType(contentType: string) {
               >
                 <Download class="h-4 w-4" />
               </a>
+              <label
+                v-if="attachment.id && attachment.status === 'saved'"
+                class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+                aria-label="重新上传附件"
+                title="重新上传附件"
+              >
+                <Upload class="h-4 w-4" />
+                <input class="hidden" type="file" @change="event => replaceAttachmentInput(index, event)">
+              </label>
               <Button
                 v-if="attachment.status === 'error' && attachment.canRetry"
                 variant="ghost"

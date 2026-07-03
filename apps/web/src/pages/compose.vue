@@ -26,6 +26,7 @@ const {
   editSentMessage,
   addAttachments,
   removeAttachment,
+  replaceAttachment,
   retryAttachment,
   addRecipient,
   insertSignature,
@@ -77,6 +78,7 @@ const {
           @insert-template="insertTemplate"
           @add-attachments="addAttachments"
           @remove-attachment="removeAttachment"
+          @replace-attachment="replaceAttachment"
           @retry-attachment="retryAttachment"
         />
 

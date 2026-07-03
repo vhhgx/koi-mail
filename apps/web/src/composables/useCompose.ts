@@ -547,6 +547,61 @@ export async function useCompose() {
     }
   }
 
+  async function replaceAttachment(index: number, file: File) {
+    const accountId = composeAccountId.value || selectedAccountId.value
+    if (!accountId) {
+      operationNotice.value = '请先选择发件邮箱'
+      return
+    }
+
+    const current = compose.value.attachments[index]
+    if (!current) return
+
+    const accepted = compose.value.attachments.filter((item, itemIndex) => itemIndex !== index && item.status !== 'error')
+    const currentCount = accepted.length
+    const currentTotal = accepted.reduce((total, item) => total + (item.size || 0), 0)
+    const validationError = validateAttachmentFile(file, currentCount, currentTotal)
+    const replacement = {
+      filename: file.name || 'attachment',
+      contentType: file.type || 'application/octet-stream',
+      size: file.size,
+      status: validationError ? 'error' as const : 'uploading' as const,
+      error: validationError,
+      canRetry: Boolean(validationError),
+      progress: validationError ? 0 : 1,
+      ...classifyAttachmentRisk(file.name || 'attachment', file.type || 'application/octet-stream'),
+    }
+    compose.value.attachments[index] = replacement
+
+    if (validationError) {
+      retryableAttachmentFiles.set(getAttachmentRetryKey(replacement), file)
+      operationNotice.value = validationError
+      return
+    }
+
+    try {
+      const uploaded = await uploadAttachmentFile(accountId, file, (progress) => {
+        compose.value.attachments[index] = {
+          ...compose.value.attachments[index],
+          status: progress >= 100 ? 'scanning' : 'uploading',
+          progress: Math.min(progress, 95),
+        }
+      })
+      compose.value.attachments[index] = mapStoredAttachmentToCompose(uploaded)
+      retryableAttachmentFiles.delete(getAttachmentRetryKey(current))
+      operationNotice.value = `附件 ${uploaded.filename} 已替换`
+    } catch (error) {
+      compose.value.attachments[index] = {
+        ...replacement,
+        status: 'error',
+        error: getErrorMessage(error),
+        canRetry: true,
+      }
+      retryableAttachmentFiles.set(getAttachmentRetryKey(compose.value.attachments[index]), file)
+      operationNotice.value = `附件替换失败：${getErrorMessage(error)}`
+    }
+  }
+
   async function retryAttachment(index: number) {
     const accountId = composeAccountId.value || selectedAccountId.value
     if (!accountId) {
@@ -721,6 +776,7 @@ export async function useCompose() {
     editSentMessage,
     addAttachments,
     removeAttachment,
+    replaceAttachment,
     retryAttachment,
     addRecipient,
     insertSignature,
