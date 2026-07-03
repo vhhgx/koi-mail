@@ -34,6 +34,7 @@ const focusedRecipientField = ref<'to' | 'cc' | 'bcc'>('to')
 const selectedSignatureId = ref('')
 const selectedTemplateId = ref('')
 const isDraggingAttachment = ref(false)
+const isSendConfirmOpen = ref(false)
 const richTextEditor = ref<InstanceType<typeof RichTextEditor> | null>(null)
 const recipientQuery = computed(() => {
   const value = compose.value[focusedRecipientField.value] ?? ''
@@ -53,6 +54,59 @@ const suggestedContacts = computed(() => {
 const selectedSignature = computed(() => props.signatures.find((signature) => signature.id === selectedSignatureId.value) ?? null)
 const selectedTemplate = computed(() => props.templates.find((template) => template.id === selectedTemplateId.value) ?? null)
 const hasBlockingAttachments = computed(() => compose.value.attachments.some((attachment) => !attachment.id || attachment.status === 'queued' || attachment.status === 'uploading' || attachment.status === 'scanning' || attachment.status === 'error' || attachment.status === 'blocked'))
+const sendSummary = computed(() => {
+  const attachments = compose.value.attachments
+  const riskyAttachments = attachments.filter((attachment) => attachment.riskLevel || attachment.scanStatus === 'skipped')
+  return {
+    to: splitAddressList(compose.value.to),
+    cc: splitAddressList(compose.value.cc),
+    bcc: splitAddressList(compose.value.bcc),
+    attachmentCount: attachments.length,
+    pdfCount: attachments.filter(isPdfAttachment).length,
+    totalBytes: attachments.reduce((total, attachment) => total + (attachment.size || 0), 0),
+    skippedScanCount: attachments.filter((attachment) => attachment.scanStatus === 'skipped').length,
+    riskyAttachments,
+  }
+})
+const shouldConfirmSend = computed(() => {
+  return sendSummary.value.attachmentCount > 0
+    || sendSummary.value.pdfCount > 0
+    || sendSummary.value.skippedScanCount > 0
+    || sendSummary.value.riskyAttachments.length > 0
+})
+const canSubmit = computed(() => {
+  return !props.isSending
+    && !hasBlockingAttachments.value
+    && Boolean(composeAccountId.value)
+    && Boolean(compose.value.to)
+    && Boolean(compose.value.subject)
+    && Boolean(compose.value.bodyText || compose.value.bodyHtml || compose.value.attachments.length)
+})
+
+function splitAddressList(value: string) {
+  return value
+    .split(/[,;]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+function isPdfAttachment(attachment: ComposeState['attachments'][number]) {
+  return attachment.contentType.toLowerCase() === 'application/pdf' || attachment.filename.toLowerCase().endsWith('.pdf')
+}
+
+function sendButtonClick() {
+  if (!canSubmit.value) return
+  if (shouldConfirmSend.value) {
+    isSendConfirmOpen.value = true
+    return
+  }
+  emit('send')
+}
+
+function confirmSend() {
+  isSendConfirmOpen.value = false
+  emit('send')
+}
 
 function onDropAttachments(event: DragEvent) {
   isDraggingAttachment.value = false
@@ -286,12 +340,91 @@ function isPreviewSafeContentType(contentType: string) {
           <Button variant="outline" class="h-9 rounded-xl" :disabled="props.isSavingDraft || !composeAccountId" @click="emit('saveDraft')">
             {{ props.isSavingDraft ? '保存中' : compose.draftId ? '更新草稿' : '保存草稿' }}
           </Button>
-          <Button class="h-9 rounded-xl" :disabled="props.isSending || hasBlockingAttachments || !composeAccountId || !compose.to || !compose.subject || (!compose.bodyText && !compose.bodyHtml && !compose.attachments.length)" @click="emit('send')">
+          <Button class="h-9 rounded-xl" :disabled="!canSubmit" @click="sendButtonClick">
             <Send class="h-4 w-4" />
             <span>{{ props.isSending ? '发送中' : '发送邮件' }}</span>
           </Button>
         </div>
       </div>
     </div>
+    <Dialog v-model:open="isSendConfirmOpen">
+      <DialogContent class="max-w-xl rounded-xl">
+        <DialogHeader>
+          <DialogTitle>确认发送邮件</DialogTitle>
+          <DialogDescription>
+            {{ props.composeAccount?.email ?? '当前邮箱' }} 将发送给 {{ sendSummary.to.length }} 个收件人。
+          </DialogDescription>
+        </DialogHeader>
+        <div class="grid gap-3">
+          <div class="grid gap-2 rounded-lg border border-border/70 bg-muted/30 p-3 text-sm">
+            <div class="flex min-w-0 items-center justify-between gap-3">
+              <span class="shrink-0 text-muted-foreground">收件人</span>
+              <span class="min-w-0 truncate text-right font-medium">{{ sendSummary.to.join(', ') }}</span>
+            </div>
+            <div v-if="sendSummary.cc.length" class="flex min-w-0 items-center justify-between gap-3">
+              <span class="shrink-0 text-muted-foreground">抄送</span>
+              <span class="min-w-0 truncate text-right">{{ sendSummary.cc.join(', ') }}</span>
+            </div>
+            <div v-if="sendSummary.bcc.length" class="flex min-w-0 items-center justify-between gap-3">
+              <span class="shrink-0 text-muted-foreground">密送</span>
+              <span class="min-w-0 truncate text-right">{{ sendSummary.bcc.join(', ') }}</span>
+            </div>
+            <div class="flex min-w-0 items-center justify-between gap-3">
+              <span class="shrink-0 text-muted-foreground">主题</span>
+              <span class="min-w-0 truncate text-right font-medium">{{ compose.subject }}</span>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div class="rounded-lg border border-border/70 p-3">
+              <div class="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Paperclip class="h-3.5 w-3.5" />
+                附件
+              </div>
+              <div class="mt-1 text-lg font-semibold tabular-nums">{{ sendSummary.attachmentCount }}</div>
+            </div>
+            <div class="rounded-lg border border-border/70 p-3">
+              <div class="text-xs text-muted-foreground">PDF</div>
+              <div class="mt-1 text-lg font-semibold tabular-nums">{{ sendSummary.pdfCount }}</div>
+            </div>
+            <div class="rounded-lg border border-border/70 p-3">
+              <div class="text-xs text-muted-foreground">总大小</div>
+              <div class="mt-1 text-lg font-semibold tabular-nums">{{ formatAttachmentSize(sendSummary.totalBytes) }}</div>
+            </div>
+            <div class="rounded-lg border border-border/70 p-3">
+              <div class="text-xs text-muted-foreground">需确认</div>
+              <div class="mt-1 text-lg font-semibold tabular-nums">{{ sendSummary.riskyAttachments.length }}</div>
+            </div>
+          </div>
+          <div v-if="sendSummary.riskyAttachments.length" class="rounded-lg border border-amber-300/70 bg-amber-50 p-3 text-sm dark:border-amber-500/30 dark:bg-amber-950/20">
+            <div class="flex items-center gap-2 font-medium text-amber-800 dark:text-amber-200">
+              <ShieldAlert class="h-4 w-4" />
+              <span>附件需要显式确认</span>
+            </div>
+            <div class="mt-2 grid gap-1.5">
+              <div
+                v-for="attachment in sendSummary.riskyAttachments"
+                :key="attachment.id || `${attachment.filename}-${attachment.size}`"
+                class="flex min-w-0 items-center justify-between gap-3 text-xs"
+              >
+                <span class="min-w-0 truncate">{{ attachment.filename }}</span>
+                <Badge variant="outline" class="shrink-0 rounded-md bg-background/70">
+                  {{ attachment.scanStatus === 'skipped' ? '扫描跳过' : attachment.riskReason || '风险附件' }}
+                </Badge>
+              </div>
+            </div>
+          </div>
+          <div v-else class="rounded-lg border border-emerald-300/60 bg-emerald-50 p-3 text-sm text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-950/20 dark:text-emerald-200">
+            附件已上传完成，未发现需要阻止发送的风险。
+          </div>
+        </div>
+        <DialogFooter class="gap-2">
+          <Button variant="outline" class="h-9 rounded-lg" @click="isSendConfirmOpen = false">取消</Button>
+          <Button class="h-9 rounded-lg" :disabled="props.isSending" @click="confirmSend">
+            <Send class="h-4 w-4" />
+            <span>{{ props.isSending ? '发送中' : '确认发送' }}</span>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </main>
 </template>
