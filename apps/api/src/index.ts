@@ -1551,6 +1551,66 @@ router.post('/api/admin/attachments/cleanup', async (ctx) => {
   ctx.body = { result }
 })
 
+router.get('/api/admin/attachments/summary', async (ctx) => {
+  await requireAdmin(ctx)
+  const [
+    total,
+    stored,
+    pdf,
+    infected,
+    skipped,
+    bySource,
+    sizeAggregate,
+    downloadCount,
+    recentDownloads,
+  ] = await Promise.all([
+    prisma.mailAttachment.count(),
+    prisma.mailAttachment.count({ where: { content: { not: null } } }),
+    prisma.mailAttachment.count({ where: { contentType: 'application/pdf' } }),
+    prisma.mailAttachment.count({ where: { scanStatus: 'infected' } }),
+    prisma.mailAttachment.count({ where: { scanStatus: 'skipped' } }),
+    prisma.mailAttachment.groupBy({
+      by: ['source'],
+      _count: { _all: true },
+      _sum: { size: true },
+    }),
+    prisma.mailAttachment.aggregate({ _sum: { size: true } }),
+    prisma.auditLog.count({ where: buildAuditActionFilter(null, 'attachment_downloads') }),
+    prisma.auditLog.findMany({
+      where: buildAuditActionFilter(null, 'attachment_downloads'),
+      orderBy: { createdAt: 'desc' },
+      take: 8,
+    }),
+  ])
+
+  ctx.body = {
+    summary: {
+      total,
+      stored,
+      pdf,
+      infected,
+      skipped,
+      totalBytes: sizeAggregate._sum.size ?? 0,
+      downloadCount,
+    },
+    bySource: bySource.map((item) => ({
+      source: item.source,
+      count: item._count._all,
+      bytes: item._sum.size ?? 0,
+    })),
+    recentDownloads: recentDownloads.map((log) => ({
+      id: log.id,
+      action: log.action,
+      actorEmail: log.actorEmail,
+      accountId: log.accountId,
+      status: log.status,
+      errorSummary: log.errorSummary,
+      createdAt: log.createdAt,
+      metadata: parseJsonObject(log.metadataJson),
+    })),
+  }
+})
+
 router.get('/api/admin/account-health', async (ctx) => {
   const admin = await requireAdmin(ctx)
   const health = await buildAccountHealth(ctx)

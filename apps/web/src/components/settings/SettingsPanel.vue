@@ -5,9 +5,11 @@ import {
   Bot,
   BookOpen,
   Contact,
+  Download,
   FileText,
   HeartPulse,
   ListChecks,
+  Paperclip,
   ScrollText,
   Settings,
   ShieldCheck,
@@ -16,6 +18,7 @@ import {
 } from 'lucide-vue-next'
 import { ref } from 'vue'
 import type { Component } from 'vue'
+import { formatAttachmentSize } from '~/composables/useMailFormatters'
 import type {
   ContactItem,
   ContactsResponse,
@@ -45,6 +48,33 @@ type SystemSettings = {
   orphanDraftAttachmentTtlDays: number
   oversizedAttachmentContentTtlDays: number
   agentRateLimitPerMinute: number
+}
+
+type AttachmentSummaryResponse = {
+  summary: {
+    total: number
+    stored: number
+    pdf: number
+    infected: number
+    skipped: number
+    totalBytes: number
+    downloadCount: number
+  }
+  bySource: Array<{
+    source: string
+    count: number
+    bytes: number
+  }>
+  recentDownloads: Array<{
+    id: string
+    action: string
+    actorEmail?: string | null
+    accountId?: string | null
+    status: string
+    errorSummary?: string | null
+    createdAt: string
+    metadata: Record<string, unknown>
+  }>
 }
 
 type SectionId =
@@ -186,6 +216,22 @@ const { data: systemData, pending: systemPending, refresh: refreshSystemSettings
   }),
 })
 const systemForm = reactive<SystemSettings>({ ...systemData.value.settings })
+const { data: attachmentSummaryData, refresh: refreshAttachmentSummary } = await useFetch<AttachmentSummaryResponse>('/api/admin/attachments/summary', {
+  default: () => ({
+    summary: {
+      total: 0,
+      stored: 0,
+      pdf: 0,
+      infected: 0,
+      skipped: 0,
+      totalBytes: 0,
+      downloadCount: 0,
+    },
+    bySource: [],
+    recentDownloads: [],
+  }),
+})
+const attachmentSummary = computed(() => attachmentSummaryData.value.summary)
 
 const { data: healthData } = await useFetch<{
   summary: {
@@ -352,6 +398,7 @@ async function runAttachmentCleanup(dryRun: boolean) {
     })
     attachmentCleanupResult.value = result.result
     systemNotice.value = dryRun ? '附件清理预览已生成' : '附件清理已执行'
+    await refreshAttachmentSummary()
   } catch (error) {
     systemNotice.value = getErrorMessage(error)
   }
@@ -605,6 +652,20 @@ function scopeLabel(scope: string) {
 function accountLabel(accountId?: string | null) {
   if (!accountId) return '全部邮箱'
   return accounts.value.find((account) => account.id === accountId)?.email ?? '指定邮箱'
+}
+
+function attachmentSourceLabel(source: string) {
+  if (source === 'incoming') return '收信'
+  if (source === 'outgoing') return '发信'
+  if (source === 'draft') return '草稿'
+  return source || '未知'
+}
+
+function attachmentDownloadDetail(log: AttachmentSummaryResponse['recentDownloads'][number]) {
+  const metadata = log.metadata ?? {}
+  const filename = typeof metadata.filename === 'string' ? metadata.filename : '附件'
+  const size = typeof metadata.size === 'number' ? formatAttachmentSize(metadata.size) : ''
+  return [filename, size].filter(Boolean).join(' / ')
 }
 
 function ruleConditionText(rule: MailRuleItem) {
@@ -865,7 +926,64 @@ function normalizeSectionId(value: unknown): SectionId {
             <div class="rounded-lg border border-border bg-background p-4">
               <h3 class="text-sm font-semibold">附件保留与清理</h3>
               <p class="mt-1 text-xs text-muted-foreground">清理过期未绑定草稿附件，并释放超过下载上限的旧收信附件内容。</p>
+              <div class="mt-4 grid gap-3 md:grid-cols-4">
+                <div class="rounded-lg border border-border/60 bg-slate-50 p-3 dark:bg-white/5">
+                  <div class="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Paperclip class="size-3.5" />
+                    附件总数
+                  </div>
+                  <div class="mt-2 text-xl font-semibold tabular-nums">{{ attachmentSummary.total }}</div>
+                  <div class="mt-1 text-xs text-muted-foreground">已存内容 {{ attachmentSummary.stored }} 个</div>
+                </div>
+                <div class="rounded-lg border border-border/60 bg-slate-50 p-3 dark:bg-white/5">
+                  <div class="text-xs text-muted-foreground">占用空间</div>
+                  <div class="mt-2 text-xl font-semibold tabular-nums">{{ formatAttachmentSize(attachmentSummary.totalBytes) }}</div>
+                  <div class="mt-1 text-xs text-muted-foreground">PDF {{ attachmentSummary.pdf }} 个</div>
+                </div>
+                <div class="rounded-lg border border-border/60 bg-slate-50 p-3 dark:bg-white/5">
+                  <div class="text-xs text-muted-foreground">扫描风险</div>
+                  <div class="mt-2 text-xl font-semibold tabular-nums">{{ attachmentSummary.infected }}</div>
+                  <div class="mt-1 text-xs text-muted-foreground">跳过扫描 {{ attachmentSummary.skipped }} 个</div>
+                </div>
+                <div class="rounded-lg border border-border/60 bg-slate-50 p-3 dark:bg-white/5">
+                  <div class="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Download class="size-3.5" />
+                    下载审计
+                  </div>
+                  <div class="mt-2 text-xl font-semibold tabular-nums">{{ attachmentSummary.downloadCount }}</div>
+                  <div class="mt-1 text-xs text-muted-foreground">最近记录 {{ attachmentSummaryData.recentDownloads.length }} 条</div>
+                </div>
+              </div>
+              <div v-if="attachmentSummaryData.bySource.length" class="mt-3 flex flex-wrap gap-2">
+                <Badge
+                  v-for="item in attachmentSummaryData.bySource"
+                  :key="item.source"
+                  variant="secondary"
+                  class="rounded-md px-2 py-1 text-[11px]"
+                >
+                  {{ attachmentSourceLabel(item.source) }} {{ item.count }} 个 / {{ formatAttachmentSize(item.bytes) }}
+                </Badge>
+              </div>
+              <div v-if="attachmentSummaryData.recentDownloads.length" class="mt-4 rounded-lg border border-border/60">
+                <div class="border-b border-border/60 px-3 py-2 text-xs font-medium text-muted-foreground">最近附件下载</div>
+                <div class="divide-y divide-border/60">
+                  <div
+                    v-for="log in attachmentSummaryData.recentDownloads.slice(0, 5)"
+                    :key="log.id"
+                    class="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                  >
+                    <div class="min-w-0">
+                      <div class="truncate font-medium">{{ attachmentDownloadDetail(log) }}</div>
+                      <div class="mt-0.5 truncate text-muted-foreground">{{ log.actorEmail || '未知用户' }} · {{ log.action }}</div>
+                    </div>
+                    <Badge variant="secondary" class="rounded-md text-[10px]" :class="log.status === 'success' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-red-500/10 text-red-700 dark:text-red-300'">
+                      {{ log.status === 'success' ? '成功' : '失败' }}
+                    </Badge>
+                  </div>
+                </div>
+              </div>
               <div class="mt-4 flex flex-wrap gap-2">
+                <Button variant="outline" class="h-9 rounded-lg" @click="refreshAttachmentSummary()">刷新统计</Button>
                 <Button variant="outline" class="h-9 rounded-lg" @click="runAttachmentCleanup(true)">预览清理</Button>
                 <Button class="h-9 rounded-lg" @click="runAttachmentCleanup(false)">执行清理</Button>
               </div>

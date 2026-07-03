@@ -23,6 +23,7 @@ const {
   sendMessage,
   deleteDraft,
   retrySentMessage,
+  editSentMessage,
   addAttachments,
   removeAttachment,
   retryAttachment,
@@ -91,6 +92,7 @@ const {
             :sent-messages="sentMessages"
             :retrying-sent-message-id="retryingSentMessageId"
             @retry="retrySentMessage"
+            @edit="editSentMessage"
           />
         </aside>
       </div>

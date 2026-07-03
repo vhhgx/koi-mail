@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Paperclip, Send } from 'lucide-vue-next'
+import { FilePenLine, Paperclip, Send } from 'lucide-vue-next'
 import { formatAttachmentSize, formatBackendMessage, formatEmailDate, formatSentStatus } from '~/composables/useMailFormatters'
 import type { SentMessageItem } from '~/types/mail'
 
@@ -10,6 +10,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   retry: [message: SentMessageItem]
+  edit: [message: SentMessageItem]
 }>()
 </script>
 
@@ -48,10 +49,16 @@ const emit = defineEmits<{
             +{{ message.attachments.length - 3 }}
           </span>
         </div>
-        <Button v-if="message.status !== 'sent'" variant="outline" class="mt-2 h-8 rounded-xl text-xs" :disabled="props.retryingSentMessageId === message.id" @click="emit('retry', message)">
-          <Send class="h-3.5 w-3.5" />
-          <span>{{ props.retryingSentMessageId === message.id ? '重试中' : '重试发送' }}</span>
-        </Button>
+        <div v-if="message.status !== 'sent'" class="mt-2 flex flex-wrap gap-2">
+          <Button variant="outline" class="h-8 rounded-xl text-xs" :disabled="props.retryingSentMessageId === message.id" @click="emit('retry', message)">
+            <Send class="h-3.5 w-3.5" />
+            <span>{{ props.retryingSentMessageId === message.id ? '重试中' : '重试发送' }}</span>
+          </Button>
+          <Button variant="ghost" class="h-8 rounded-xl text-xs" @click="emit('edit', message)">
+            <FilePenLine class="h-3.5 w-3.5" />
+            <span>重新编辑</span>
+          </Button>
+        </div>
       </div>
     </div>
     <div v-else class="rounded-xl border border-dashed border-border/70 p-4 text-sm text-muted-foreground">

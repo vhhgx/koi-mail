@@ -443,6 +443,28 @@ export async function useCompose() {
     }
   }
 
+  function editSentMessage(message: SentMessageItem) {
+    composeAccountId.value = message.accountId
+    selectedAccountId.value = message.accountId
+    compose.value = {
+      draftId: '',
+      to: message.to,
+      cc: message.cc ?? '',
+      bcc: message.bcc ?? '',
+      subject: message.subject,
+      bodyText: message.bodyText ?? '',
+      bodyHtml: message.bodyHtml ?? '',
+      attachments: message.attachments?.map(mapStoredAttachmentToCompose) ?? [],
+      inReplyTo: undefined,
+      references: [],
+    }
+    retryableAttachmentFiles.clear()
+    initializedQueryKey.value = `sent:${message.id}`
+    appliedDefaultSignatureKey.value = 'sent-edit'
+    operationNotice.value = '已载入发送记录，可修改后重新发送'
+    void router.replace({ query: { accountId: message.accountId } })
+  }
+
   async function addAttachments(files: FileList | File[]) {
     const list = Array.from(files)
     if (!list.length) return
@@ -487,7 +509,13 @@ export async function useCompose() {
           status: 'uploading',
           progress: 35,
         }
-        const uploaded = await uploadAttachmentFile(accountId, file)
+        const uploaded = await uploadAttachmentFile(accountId, file, (progress) => {
+          compose.value.attachments[startIndex + index] = {
+            ...compose.value.attachments[startIndex + index],
+            status: progress >= 100 ? 'scanning' : 'uploading',
+            progress: Math.min(progress, 95),
+          }
+        })
         compose.value.attachments[startIndex + index] = mapStoredAttachmentToCompose(uploaded)
       } catch (error) {
         compose.value.attachments[startIndex + index] = {
@@ -557,26 +585,18 @@ export async function useCompose() {
       status: 'uploading',
       error: '',
       canRetry: false,
+      progress: 1,
     }
 
     try {
-      const uploaded = await uploadAttachmentFile(accountId, file)
-      compose.value.attachments[index] = {
-        id: uploaded.id,
-        filename: uploaded.filename,
-        contentType: uploaded.contentType,
-        size: uploaded.size ?? file.size,
-        downloadable: uploaded.downloadable,
-        downloadUnavailableReason: uploaded.downloadUnavailableReason,
-        scanStatus: uploaded.scanStatus,
-        scanVerdict: uploaded.scanVerdict,
-        scanDetail: uploaded.scanDetail,
-        status: uploaded.scanStatus === 'infected' ? 'blocked' : 'saved',
-        canRetry: false,
-        progress: 100,
-        uploadedAt: new Date().toISOString(),
-        ...classifyAttachmentRisk(uploaded.filename, uploaded.contentType),
-      }
+      const uploaded = await uploadAttachmentFile(accountId, file, (progress) => {
+        compose.value.attachments[index] = {
+          ...compose.value.attachments[index],
+          status: progress >= 100 ? 'scanning' : 'uploading',
+          progress: Math.min(progress, 95),
+        }
+      })
+      compose.value.attachments[index] = mapStoredAttachmentToCompose(uploaded)
       retryableAttachmentFiles.delete(retryKey)
       operationNotice.value = `附件 ${uploaded.filename} 已重新上传`
     } catch (error) {
@@ -698,6 +718,7 @@ export async function useCompose() {
     sendMessage,
     deleteDraft,
     retrySentMessage,
+    editSentMessage,
     addAttachments,
     removeAttachment,
     retryAttachment,
@@ -894,28 +915,80 @@ function formatBytes(bytes: number) {
     : `${Math.round(bytes / 1024)}KB`
 }
 
-async function uploadAttachmentFile(accountId: string, file: File) {
+function uploadAttachmentFile(accountId: string, file: File, onProgress?: (progress: number) => void) {
   const form = new FormData()
   form.set('accountId', accountId)
   form.set('file', file, file.name || 'attachment')
-  const response = await $fetch<{
-    attachment: {
-      id?: string
-      filename: string
-      contentType: string
-      size: number | null
-      downloadable?: boolean
-      downloadUnavailableReason?: string | null
-      scanStatus?: string | null
-      scanVerdict?: string | null
-      scanDetail?: string | null
-    }
-  }>('/api/attachments', {
-    method: 'POST',
-    body: form,
+
+  return new Promise<{
+    id?: string
+    filename: string
+    contentType: string
+    size: number | null
+    downloadable?: boolean
+    downloadUnavailableReason?: string | null
+    scanStatus?: string | null
+    scanVerdict?: string | null
+    scanDetail?: string | null
+  }>((resolve, reject) => {
+    const request = new XMLHttpRequest()
+    request.open('POST', '/api/attachments')
+    request.withCredentials = true
+    request.setRequestHeader('x-lumina-action', 'true')
+
+    request.upload.addEventListener('progress', (event) => {
+      if (!event.lengthComputable) return
+      onProgress?.(Math.max(1, Math.round((event.loaded / event.total) * 100)))
+    })
+    request.upload.addEventListener('load', () => {
+      onProgress?.(100)
+    })
+    request.addEventListener('load', () => {
+      const contentType = request.getResponseHeader('content-type') ?? ''
+      const payload = contentType.includes('application/json')
+        ? safeJsonParse(request.responseText)
+        : { error: { message: request.responseText || '附件上传失败' } }
+
+      if (request.status < 200 || request.status >= 300) {
+        reject(createUploadError(payload, request.statusText || '附件上传失败'))
+        return
+      }
+
+      const attachment = (payload as { attachment?: {
+        id?: string
+        filename: string
+        contentType: string
+        size: number | null
+        downloadable?: boolean
+        downloadUnavailableReason?: string | null
+        scanStatus?: string | null
+        scanVerdict?: string | null
+        scanDetail?: string | null
+      } }).attachment
+      if (!attachment?.id) {
+        reject(new Error('附件上传失败'))
+        return
+      }
+      resolve(attachment)
+    })
+    request.addEventListener('error', () => reject(new Error('附件上传失败')))
+    request.addEventListener('abort', () => reject(new Error('附件上传已取消')))
+    request.send(form)
   })
-  if (!response.attachment.id) {
-    throw new Error('附件上传失败')
+}
+
+function safeJsonParse(value: string) {
+  try {
+    return JSON.parse(value || '{}')
+  } catch {
+    return {}
   }
-  return response.attachment
+}
+
+function createUploadError(payload: unknown, fallback: string) {
+  if (payload && typeof payload === 'object') {
+    const record = payload as { error?: { message?: string }, message?: string }
+    return new Error(record.error?.message || record.message || fallback)
+  }
+  return new Error(fallback)
 }

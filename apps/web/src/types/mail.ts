@@ -224,7 +224,12 @@ export type SentMessageItem = {
   id: string
   accountId: string
   to: string
+  cc?: string | null
+  bcc?: string | null
   subject: string
+  bodyText?: string | null
+  bodyHtml?: string | null
+  messageId?: string | null
   status: string
   error?: string | null
   sentAt: string
