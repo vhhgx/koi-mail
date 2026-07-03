@@ -509,6 +509,8 @@ function isPreviewSafeContentType(contentType: string) {
                   <template v-else>
                     {{ attachment.contentType || '未知类型' }} · {{ formatAttachmentSize(attachment.size) }}
                     <span>· {{ attachmentStatusLabel(attachment) }}</span>
+                    <span v-if="attachment.status === 'uploading' && attachment.uploadSpeedText">· {{ attachment.uploadSpeedText }}</span>
+                    <span v-if="attachment.status === 'uploading' && attachment.uploadEtaText">· 剩余 {{ attachment.uploadEtaText }}</span>
                     <span v-if="attachment.scanStatus && attachment.scanStatus !== 'clean'">· {{ attachment.scanStatus === 'skipped' ? '扫描跳过' : attachment.scanStatus }}</span>
                   </template>
                 </div>

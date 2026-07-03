@@ -38,6 +38,7 @@ const MAX_ATTACHMENT_COUNT = 20
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 const MAX_TOTAL_ATTACHMENT_BYTES = 50 * 1024 * 1024
 const MAX_ATTACHMENT_FILENAME_LENGTH = 255
+const MAX_CONCURRENT_ATTACHMENT_UPLOADS = 2
 const HIGH_RISK_ATTACHMENT_EXTENSIONS = new Set([
   'app',
   'bat',
@@ -92,6 +93,14 @@ type ComposeRecoveryConflict = {
   serverTo: string
   serverAttachmentCount: number
   serverDraft: DraftMessageItem
+}
+
+type UploadProgressSnapshot = {
+  progress: number
+  loaded: number
+  total: number
+  speedBytesPerSecond: number
+  remainingSeconds: number | null
 }
 
 export async function useCompose() {
@@ -536,14 +545,15 @@ export async function useCompose() {
         status: error ? 'error' as const : 'queued' as const,
         error,
         canRetry: Boolean(error),
-        progress: error ? 0 : 1,
+        progress: error ? 0 : 0,
         ...classifyAttachmentRisk(file.name || 'attachment', file.type || 'application/octet-stream'),
       }
     })
 
     const startIndex = compose.value.attachments.length
     compose.value.attachments = [...compose.value.attachments, ...pending]
-    await Promise.all(pending.map(async (attachment, index) => {
+    const uploadPendingAttachment = async (index: number) => {
+      const attachment = pending[index]
       const file = list[index]
       if (attachment.error) {
         retryableAttachmentFiles.set(getAttachmentRetryKey(attachment), file)
@@ -553,15 +563,11 @@ export async function useCompose() {
         compose.value.attachments[startIndex + index] = {
           ...attachment,
           status: 'uploading',
-          progress: 35,
+          progress: 1,
+          uploadSpeedText: '',
+          uploadEtaText: '',
         }
-        const uploaded = await uploadAttachmentFile(accountId, file, (progress) => {
-          compose.value.attachments[startIndex + index] = {
-            ...compose.value.attachments[startIndex + index],
-            status: progress >= 100 ? 'scanning' : 'uploading',
-            progress: Math.min(progress, 95),
-          }
-        })
+        const uploaded = await uploadAttachmentFile(accountId, file, (progress) => updateAttachmentUploadProgress(startIndex + index, progress))
         compose.value.attachments[startIndex + index] = mapStoredAttachmentToCompose(uploaded)
       } catch (error) {
         compose.value.attachments[startIndex + index] = {
@@ -569,10 +575,13 @@ export async function useCompose() {
           status: 'error',
           error: getErrorMessage(error),
           canRetry: true,
+          uploadSpeedText: '',
+          uploadEtaText: '',
         }
         retryableAttachmentFiles.set(getAttachmentRetryKey(compose.value.attachments[startIndex + index]), file)
       }
-    }))
+    }
+    await runLimitedAttachmentUploads(pending.length, uploadPendingAttachment)
 
     const completedAttachments = compose.value.attachments.slice(startIndex, startIndex + pending.length)
     const addedCount = completedAttachments.filter((attachment) => attachment.status === 'saved').length
@@ -615,6 +624,8 @@ export async function useCompose() {
       error: validationError,
       canRetry: Boolean(validationError),
       progress: validationError ? 0 : 1,
+      uploadSpeedText: '',
+      uploadEtaText: '',
       ...classifyAttachmentRisk(file.name || 'attachment', file.type || 'application/octet-stream'),
     }
     compose.value.attachments[index] = replacement
@@ -626,13 +637,7 @@ export async function useCompose() {
     }
 
     try {
-      const uploaded = await uploadAttachmentFile(accountId, file, (progress) => {
-        compose.value.attachments[index] = {
-          ...compose.value.attachments[index],
-          status: progress >= 100 ? 'scanning' : 'uploading',
-          progress: Math.min(progress, 95),
-        }
-      })
+      const uploaded = await uploadAttachmentFile(accountId, file, (progress) => updateAttachmentUploadProgress(index, progress))
       compose.value.attachments[index] = mapStoredAttachmentToCompose(uploaded)
       retryableAttachmentFiles.delete(getAttachmentRetryKey(current))
       operationNotice.value = `附件 ${uploaded.filename} 已替换`
@@ -642,6 +647,8 @@ export async function useCompose() {
         status: 'error',
         error: getErrorMessage(error),
         canRetry: true,
+        uploadSpeedText: '',
+        uploadEtaText: '',
       }
       retryableAttachmentFiles.set(getAttachmentRetryKey(compose.value.attachments[index]), file)
       operationNotice.value = `附件替换失败：${getErrorMessage(error)}`
@@ -687,16 +694,12 @@ export async function useCompose() {
       error: '',
       canRetry: false,
       progress: 1,
+      uploadSpeedText: '',
+      uploadEtaText: '',
     }
 
     try {
-      const uploaded = await uploadAttachmentFile(accountId, file, (progress) => {
-        compose.value.attachments[index] = {
-          ...compose.value.attachments[index],
-          status: progress >= 100 ? 'scanning' : 'uploading',
-          progress: Math.min(progress, 95),
-        }
-      })
+      const uploaded = await uploadAttachmentFile(accountId, file, (progress) => updateAttachmentUploadProgress(index, progress))
       compose.value.attachments[index] = mapStoredAttachmentToCompose(uploaded)
       retryableAttachmentFiles.delete(retryKey)
       operationNotice.value = `附件 ${uploaded.filename} 已重新上传`
@@ -706,6 +709,8 @@ export async function useCompose() {
         status: 'error',
         error: getErrorMessage(error),
         canRetry: true,
+        uploadSpeedText: '',
+        uploadEtaText: '',
       }
       retryableAttachmentFiles.set(retryKey, file)
       operationNotice.value = `附件重试失败：${getErrorMessage(error)}`
@@ -769,6 +774,19 @@ export async function useCompose() {
 
   function hasPendingAttachments() {
     return compose.value.attachments.some((attachment) => attachment.status === 'queued' || attachment.status === 'uploading' || attachment.status === 'scanning')
+  }
+
+  function updateAttachmentUploadProgress(index: number, snapshot: UploadProgressSnapshot) {
+    const attachment = compose.value.attachments[index]
+    if (!attachment) return
+
+    compose.value.attachments[index] = {
+      ...attachment,
+      status: snapshot.progress >= 100 ? 'scanning' : 'uploading',
+      progress: Math.min(snapshot.progress, 95),
+      uploadSpeedText: snapshot.speedBytesPerSecond > 0 ? formatUploadSpeed(snapshot.speedBytesPerSecond) : '',
+      uploadEtaText: snapshot.remainingSeconds === null ? '' : formatDuration(snapshot.remainingSeconds),
+    }
   }
 
   function resolvePendingRecoverySnapshot() {
@@ -1157,6 +1175,18 @@ function getAttachmentRetryKey(attachment: Pick<ComposeState['attachments'][numb
   return `${attachment.filename}:${attachment.size}:${attachment.contentType}`
 }
 
+async function runLimitedAttachmentUploads(total: number, upload: (index: number) => Promise<void>) {
+  let nextIndex = 0
+  const workerCount = Math.min(MAX_CONCURRENT_ATTACHMENT_UPLOADS, total)
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < total) {
+      const index = nextIndex
+      nextIndex += 1
+      await upload(index)
+    }
+  }))
+}
+
 function textToHtml(value: string) {
   const escaped = escapeHtml(value)
   if (!escaped.trim()) return ''
@@ -1177,6 +1207,26 @@ function formatBytes(bytes: number) {
     : `${Math.round(bytes / 1024)}KB`
 }
 
+function formatUploadSpeed(bytesPerSecond: number) {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return ''
+  if (bytesPerSecond >= 1024 * 1024) {
+    return `${(bytesPerSecond / 1024 / 1024).toFixed(1)}MB/s`
+  }
+  if (bytesPerSecond >= 1024) {
+    return `${Math.round(bytesPerSecond / 1024)}KB/s`
+  }
+  return `${Math.round(bytesPerSecond)}B/s`
+}
+
+function formatDuration(seconds: number) {
+  if (!Number.isFinite(seconds) || seconds < 0) return ''
+  const rounded = Math.ceil(seconds)
+  if (rounded < 60) return `${rounded}s`
+  const minutes = Math.floor(rounded / 60)
+  const remainder = rounded % 60
+  return remainder ? `${minutes}m${remainder}s` : `${minutes}m`
+}
+
 function formatTime(value: string) {
   const date = new Date(value)
   if (!Number.isFinite(date.getTime())) return ''
@@ -1186,10 +1236,11 @@ function formatTime(value: string) {
   })
 }
 
-function uploadAttachmentFile(accountId: string, file: File, onProgress?: (progress: number) => void) {
+function uploadAttachmentFile(accountId: string, file: File, onProgress?: (progress: UploadProgressSnapshot) => void) {
   const form = new FormData()
   form.set('accountId', accountId)
   form.set('file', file, file.name || 'attachment')
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
 
   return new Promise<{
     id?: string
@@ -1209,10 +1260,25 @@ function uploadAttachmentFile(accountId: string, file: File, onProgress?: (progr
 
     request.upload.addEventListener('progress', (event) => {
       if (!event.lengthComputable) return
-      onProgress?.(Math.max(1, Math.round((event.loaded / event.total) * 100)))
+      const elapsedSeconds = Math.max(0.25, ((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt) / 1000)
+      const speedBytesPerSecond = event.loaded / elapsedSeconds
+      const remainingBytes = Math.max(0, event.total - event.loaded)
+      onProgress?.({
+        progress: Math.max(1, Math.round((event.loaded / event.total) * 100)),
+        loaded: event.loaded,
+        total: event.total,
+        speedBytesPerSecond,
+        remainingSeconds: speedBytesPerSecond > 0 ? remainingBytes / speedBytesPerSecond : null,
+      })
     })
     request.upload.addEventListener('load', () => {
-      onProgress?.(100)
+      onProgress?.({
+        progress: 100,
+        loaded: file.size,
+        total: file.size,
+        speedBytesPerSecond: 0,
+        remainingSeconds: 0,
+      })
     })
     request.addEventListener('load', () => {
       const contentType = request.getResponseHeader('content-type') ?? ''

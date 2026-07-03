@@ -298,6 +298,8 @@ export type ComposeState = {
     error?: string
     canRetry?: boolean
     progress?: number
+    uploadSpeedText?: string
+    uploadEtaText?: string
     uploadedAt?: string
     riskLevel?: 'warning' | 'danger'
     riskReason?: string
