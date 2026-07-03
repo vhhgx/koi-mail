@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { PrismaClient } from '@prisma/client'
 
 const api = readFileSync('apps/api/src/index.ts', 'utf8')
 const compose = readFileSync('apps/web/src/composables/useCompose.ts', 'utf8')
@@ -59,8 +60,325 @@ assertIncludes(sentList, '<span>重新编辑</span>', 'failed send edit entry re
 
 console.log('pdf send flow contract verification ok')
 
+if (process.env.RUN_PDF_RUNTIME === '1') {
+  await runPdfRuntimeVerification()
+} else {
+  console.log('runtime pdf flow skipped; set RUN_PDF_RUNTIME=1 with a running API to execute it')
+}
+
 function assertIncludes(source, expected, label) {
   if (!source.includes(expected)) {
     throw new Error(`missing ${label}: ${expected}`)
   }
+}
+
+async function runPdfRuntimeVerification() {
+  const prisma = new PrismaClient()
+  const baseUrl = (process.env.BASE_URL || process.env.APP_BASE_URL || 'http://127.0.0.1:4000').replace(/\/$/, '')
+  const loginEmail = process.env.LOGIN_EMAIL || 'admin@example.com'
+  const loginPassword = process.env.LOGIN_PASSWORD || 'password123'
+  const marker = `pdf-flow-${Date.now()}`
+  const pdfFilename = `${marker}.pdf`
+  let cookie = ''
+  let accountId = ''
+  let attachmentId = ''
+  let draftId = ''
+  let failedSentMessageId = ''
+
+  try {
+    cookie = await login(baseUrl, loginEmail, loginPassword)
+    accountId = await createIsolatedFailureAccount(prisma, marker)
+
+    const uploaded = await uploadPdf(baseUrl, cookie, accountId, pdfFilename)
+    attachmentId = uploaded.id
+    assertEqual(uploaded.filename, pdfFilename, 'uploaded pdf filename')
+    assertEqual(uploaded.contentType, 'application/pdf', 'uploaded pdf content type')
+    assertEqual(uploaded.downloadable, true, 'uploaded pdf is downloadable')
+    if (!['clean', 'skipped'].includes(uploaded.scanStatus || '')) {
+      throw new Error(`unexpected uploaded scan status: ${uploaded.scanStatus || 'missing'}`)
+    }
+
+    const createdDraft = await requestJson(baseUrl, '/api/drafts', {
+      method: 'POST',
+      cookie,
+      body: {
+        accountId,
+        to: 'runtime-pdf-recipient@example.com',
+        subject: marker,
+        bodyText: 'Runtime PDF draft fixture.',
+        bodyHtml: '<p><strong>Runtime PDF</strong> draft fixture.</p>',
+        draftAttachmentIds: [attachmentId],
+      },
+    })
+    draftId = createdDraft?.draft?.id || ''
+    if (!draftId) throw new Error('draft create response did not include id')
+    assertDraftHasPdf(createdDraft.draft, attachmentId, pdfFilename)
+
+    const draftList = await requestJson(baseUrl, `/api/drafts?accountId=${encodeURIComponent(accountId)}&limit=20`, { cookie })
+    const listedDraft = draftList?.drafts?.find((draft) => draft.id === draftId)
+    if (!listedDraft) throw new Error('created draft was not returned by draft list')
+    assertDraftHasPdf(listedDraft, attachmentId, pdfFilename)
+
+    const preview = await requestRaw(baseUrl, `/api/attachments/${attachmentId}?preview=1`, { cookie })
+    if (!preview.headers.get('content-type')?.includes('application/pdf')) {
+      throw new Error(`preview did not return application/pdf: ${preview.headers.get('content-type') || 'missing'}`)
+    }
+    if (preview.headers.get('x-lumina-attachment-preview') !== 'safe-inline') {
+      throw new Error('preview response did not mark safe-inline')
+    }
+    if (!preview.headers.get('content-disposition')?.toLowerCase().includes('inline')) {
+      throw new Error('preview response did not use inline content disposition')
+    }
+
+    const download = await requestRaw(baseUrl, `/api/attachments/${attachmentId}`, { cookie })
+    if (!download.headers.get('content-disposition')?.toLowerCase().includes('attachment')) {
+      throw new Error('download response did not use attachment content disposition')
+    }
+
+    await expectRequestFailure(baseUrl, '/api/send', {
+      method: 'POST',
+      cookie,
+      body: {
+        accountId,
+        to: 'runtime-pdf-recipient@example.com',
+        subject: marker,
+        bodyText: 'Runtime PDF send fixture.',
+        bodyHtml: '<p>Runtime PDF send fixture.</p>',
+        draftId,
+        draftAttachmentIds: [attachmentId],
+      },
+    }, 'BRIDGE_FAILED')
+
+    const sentPayload = await requestJson(baseUrl, `/api/sent?accountId=${encodeURIComponent(accountId)}&limit=20`, { cookie })
+    const failedSent = sentPayload?.messages?.find((message) => message.subject === marker)
+    if (!failedSent) throw new Error('failed send record was not found in sent list')
+    failedSentMessageId = failedSent.id
+    if (failedSent.status !== 'error') throw new Error(`failed send status should be error, got ${failedSent.status}`)
+    assertSentHasPdf(failedSent, pdfFilename)
+
+    const auditActions = await prisma.auditLog.findMany({
+      where: {
+        OR: [
+          { action: 'attachment.upload', targetId: attachmentId },
+          { action: 'attachment.download', targetId: attachmentId },
+          { action: 'mail.send.failure', accountId },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+    })
+    assertAuditAction(auditActions, 'attachment.upload')
+    assertAuditAction(auditActions, 'attachment.download')
+    assertAuditAction(auditActions, 'mail.send.failure')
+
+    console.log('runtime pdf flow verification ok')
+  } finally {
+    await cleanupRuntimeFixtures(prisma, {
+      draftId,
+      attachmentId,
+      failedSentMessageId,
+      marker,
+      accountId,
+    })
+    await prisma.$disconnect()
+    if (cookie) {
+      await requestJson(baseUrl, '/api/auth/logout', { method: 'POST', cookie }).catch(() => undefined)
+    }
+  }
+}
+
+async function login(baseUrl, email, password) {
+  const response = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  })
+  const text = await response.text()
+  if (!response.ok) {
+    throw new Error(`login failed: ${response.status} ${text}`)
+  }
+  const cookie = response.headers.get('set-cookie')?.split(';')[0]
+  if (!cookie) throw new Error('login response did not include session cookie')
+  return cookie
+}
+
+async function createIsolatedFailureAccount(prisma, marker) {
+  const account = await prisma.account.create({
+    data: {
+      email: `${marker}@lumina.test`,
+      displayName: 'Runtime PDF Fixture',
+      provider: 'custom',
+      authType: 'password',
+      status: 'connected',
+      host: '127.0.0.1',
+      port: 993,
+      tls: true,
+      username: `${marker}@lumina.test`,
+      password: 'runtime-invalid-password',
+      smtpHost: '127.0.0.1',
+      smtpPort: 9,
+      smtpTls: false,
+      smtpUsername: `${marker}@lumina.test`,
+    },
+  })
+  return account.id
+}
+
+async function uploadPdf(baseUrl, cookie, accountId, filename) {
+  const pdf = new Blob([minimalPdfBytes()], { type: 'application/pdf' })
+  const form = new FormData()
+  form.set('accountId', accountId)
+  form.set('file', pdf, filename)
+  const response = await fetch(`${baseUrl}/api/attachments`, {
+    method: 'POST',
+    headers: {
+      cookie,
+      'x-lumina-action': 'true',
+    },
+    body: form,
+  })
+  const payload = await parseResponseBody(response)
+  if (!response.ok) {
+    throw new Error(`upload pdf failed: ${response.status} ${JSON.stringify(payload)}`)
+  }
+  if (!payload?.attachment?.id) throw new Error('upload response did not include attachment id')
+  return payload.attachment
+}
+
+async function requestJson(baseUrl, path, options = {}) {
+  const response = await fetch(`${baseUrl}${path}`, {
+    method: options.method || 'GET',
+    headers: {
+      ...(options.cookie ? { cookie: options.cookie } : {}),
+      ...(options.body ? { 'content-type': 'application/json' } : {}),
+    },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  })
+  const payload = await parseResponseBody(response)
+  if (!response.ok) {
+    const message = typeof payload === 'object' && payload && ('message' in payload || 'statusMessage' in payload)
+      ? payload.message || payload.statusMessage
+      : JSON.stringify(payload)
+    throw new Error(`${response.status} ${message}`)
+  }
+  return payload
+}
+
+async function requestRaw(baseUrl, path, options = {}) {
+  const response = await fetch(`${baseUrl}${path}`, {
+    method: options.method || 'GET',
+    headers: {
+      ...(options.cookie ? { cookie: options.cookie } : {}),
+    },
+  })
+  if (!response.ok) {
+    throw new Error(`${path} returned ${response.status}: ${await response.text()}`)
+  }
+  await response.arrayBuffer()
+  return response
+}
+
+async function expectRequestFailure(baseUrl, path, options, expectedMessage) {
+  try {
+    await requestJson(baseUrl, path, options)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (message.includes(expectedMessage)) return
+    throw error
+  }
+  throw new Error(`${path} unexpectedly succeeded`)
+}
+
+async function parseResponseBody(response) {
+  const text = await response.text()
+  if (!text) return null
+  try {
+    return JSON.parse(text)
+  } catch {
+    return text
+  }
+}
+
+function assertDraftHasPdf(draft, attachmentId, filename) {
+  const attachment = draft?.attachments?.find((item) => item.id === attachmentId)
+  if (!attachment) throw new Error('draft does not include uploaded pdf attachment')
+  assertEqual(attachment.filename, filename, 'draft pdf filename')
+  assertEqual(attachment.contentType, 'application/pdf', 'draft pdf content type')
+  assertEqual(attachment.downloadable, true, 'draft pdf downloadable')
+}
+
+function assertSentHasPdf(message, filename) {
+  const attachment = message?.attachments?.find((item) => item.filename === filename)
+  if (!attachment) throw new Error('failed sent record does not include pdf attachment')
+  assertEqual(attachment.contentType, 'application/pdf', 'failed sent pdf content type')
+  assertEqual(attachment.downloadable, true, 'failed sent pdf downloadable')
+}
+
+function assertAuditAction(logs, action) {
+  if (!logs.some((log) => log.action === action)) {
+    throw new Error(`missing audit action ${action}`)
+  }
+}
+
+function assertEqual(actual, expected, label) {
+  if (actual !== expected) {
+    throw new Error(`${label} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`)
+  }
+}
+
+async function cleanupRuntimeFixtures(prisma, fixture) {
+  await prisma.retryJob.deleteMany({
+    where: {
+      OR: [
+        fixture.failedSentMessageId ? { targetId: fixture.failedSentMessageId } : {},
+        { targetId: { in: await findSentMessageIdsByMarker(prisma, fixture.marker) } },
+        { summaryJson: { contains: fixture.marker } },
+      ].filter((item) => Object.keys(item).length),
+    },
+  }).catch(() => undefined)
+  if (fixture.draftId) {
+    await prisma.draftMessage.deleteMany({ where: { id: fixture.draftId } }).catch(() => undefined)
+  }
+  if (fixture.failedSentMessageId) {
+    await prisma.sentMessage.deleteMany({ where: { id: fixture.failedSentMessageId } }).catch(() => undefined)
+  }
+  await prisma.sentMessage.deleteMany({ where: { subject: { contains: fixture.marker } } }).catch(() => undefined)
+  await prisma.mailAttachment.deleteMany({
+    where: {
+      OR: [
+        fixture.attachmentId ? { id: fixture.attachmentId } : {},
+        { filename: { contains: fixture.marker } },
+      ].filter((item) => Object.keys(item).length),
+    },
+  }).catch(() => undefined)
+  if (fixture.accountId) {
+    await prisma.account.deleteMany({ where: { id: fixture.accountId } }).catch(() => undefined)
+  }
+}
+
+async function findSentMessageIdsByMarker(prisma, marker) {
+  const messages = await prisma.sentMessage.findMany({
+    where: { subject: { contains: marker } },
+    select: { id: true },
+  }).catch(() => [])
+  return messages.map((message) => message.id)
+}
+
+function minimalPdfBytes() {
+  return new TextEncoder().encode([
+    '%PDF-1.4',
+    '1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj',
+    '2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj',
+    '3 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 200 80] /Contents 4 0 R>> endobj',
+    '4 0 obj <</Length 44>> stream',
+    'BT /F1 12 Tf 20 40 Td (Lumina PDF fixture) Tj ET',
+    'endstream endobj',
+    'xref',
+    '0 5',
+    '0000000000 65535 f ',
+    'trailer <</Root 1 0 R /Size 5>>',
+    'startxref',
+    '0',
+    '%%EOF',
+  ].join('\n'))
 }
