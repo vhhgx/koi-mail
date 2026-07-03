@@ -37,9 +37,19 @@ const selectedTemplateId = ref('')
 const isDraggingAttachment = ref(false)
 const isSendConfirmOpen = ref(false)
 const richTextEditor = ref<InstanceType<typeof RichTextEditor> | null>(null)
+type RecipientField = 'to' | 'cc' | 'bcc'
+const recipientDrafts = reactive<Record<RecipientField, string>>({
+  to: '',
+  cc: '',
+  bcc: '',
+})
+const recipientFieldDefs: Array<{ id: RecipientField, label: string, placeholder: string }> = [
+  { id: 'to', label: '收件人', placeholder: '输入邮箱，回车添加' },
+  { id: 'cc', label: '抄送', placeholder: '抄送' },
+  { id: 'bcc', label: '密送', placeholder: '密送' },
+]
 const recipientQuery = computed(() => {
-  const value = compose.value[focusedRecipientField.value] ?? ''
-  return value.split(/[,;]/).pop()?.trim().toLowerCase() ?? ''
+  return recipientDrafts[focusedRecipientField.value].trim().toLowerCase()
 })
 const suggestedContacts = computed(() => {
   const query = recipientQuery.value
@@ -78,10 +88,21 @@ const shouldConfirmSend = computed(() => {
 const canSubmit = computed(() => {
   return !props.isSending
     && !hasBlockingAttachments.value
+    && !hasInvalidRecipients.value
     && Boolean(composeAccountId.value)
-    && Boolean(compose.value.to)
+    && hasValidToRecipient.value
     && Boolean(compose.value.subject)
     && Boolean(compose.value.bodyText || compose.value.bodyHtml || compose.value.attachments.length)
+})
+const hasInvalidRecipients = computed(() => {
+  return recipientFieldDefs.some((field) => {
+    const invalidChip = getRecipientChips(field.id).some((recipient) => !isValidRecipient(recipient))
+    const draft = recipientDrafts[field.id].trim()
+    return invalidChip || Boolean(draft && !isValidRecipient(draft))
+  })
+})
+const hasValidToRecipient = computed(() => {
+  return getRecipientChips('to').some(isValidRecipient) || isValidRecipient(recipientDrafts.to.trim())
 })
 
 function splitAddressList(value: string) {
@@ -91,11 +112,84 @@ function splitAddressList(value: string) {
     .filter(Boolean)
 }
 
+function getRecipientChips(field: RecipientField) {
+  return splitAddressList(compose.value[field] ?? '')
+}
+
+function getRecipientEmail(value: string) {
+  const angleMatch = value.match(/<([^<>]+)>$/)
+  return (angleMatch?.[1] ?? value).trim()
+}
+
+function isValidRecipient(value: string) {
+  const address = getRecipientEmail(value)
+  return /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(address)
+}
+
+function addRecipientValues(field: RecipientField, values: string[]) {
+  const existing = getRecipientChips(field)
+  const seen = new Set(existing.map((recipient) => getRecipientEmail(recipient).toLowerCase()))
+  const next = [...existing]
+  for (const value of values.map((item) => item.trim()).filter(Boolean)) {
+    const key = getRecipientEmail(value).toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    next.push(value)
+  }
+  compose.value[field] = next.join(', ')
+}
+
+function removeRecipientChip(field: RecipientField, index: number) {
+  const next = getRecipientChips(field)
+  next.splice(index, 1)
+  compose.value[field] = next.join(', ')
+}
+
+function commitRecipientDraft(field: RecipientField) {
+  const draft = recipientDrafts[field].trim()
+  if (!draft) return
+  addRecipientValues(field, draft.split(/[\n\r,;]+/))
+  recipientDrafts[field] = ''
+}
+
+function commitAllRecipientDrafts() {
+  recipientFieldDefs.forEach((field) => commitRecipientDraft(field.id))
+}
+
+function onRecipientKeydown(field: RecipientField, event: KeyboardEvent) {
+  if (event.key === 'Enter' || event.key === 'Tab' || event.key === ',' || event.key === ';') {
+    event.preventDefault()
+    commitRecipientDraft(field)
+    return
+  }
+  if (event.key === 'Backspace' && !recipientDrafts[field]) {
+    const chips = getRecipientChips(field)
+    if (chips.length) {
+      removeRecipientChip(field, chips.length - 1)
+    }
+  }
+}
+
+function onRecipientPaste(field: RecipientField, event: ClipboardEvent) {
+  const text = event.clipboardData?.getData('text') ?? ''
+  if (!text) return
+  event.preventDefault()
+  addRecipientValues(field, text.split(/[\n\r,;]+/))
+  recipientDrafts[field] = ''
+}
+
+function addContactRecipient(field: RecipientField, contact: ContactItem) {
+  const label = contact.displayName ? `${contact.displayName} <${contact.email}>` : contact.email
+  addRecipientValues(field, [label])
+  recipientDrafts[field] = ''
+}
+
 function isPdfAttachment(attachment: ComposeState['attachments'][number]) {
   return attachment.contentType.toLowerCase() === 'application/pdf' || attachment.filename.toLowerCase().endsWith('.pdf')
 }
 
 function sendButtonClick() {
+  commitAllRecipientDrafts()
   if (!canSubmit.value) return
   if (shouldConfirmSend.value) {
     isSendConfirmOpen.value = true
@@ -181,25 +275,65 @@ function isPreviewSafeContentType(contentType: string) {
         </SelectContent>
       </Select>
 
-      <div class="grid gap-2">
-        <Input v-model="compose.to" class="rounded-xl bg-white/70 dark:bg-white/5" placeholder="收件人" @focus="focusedRecipientField = 'to'" />
-        <div v-if="suggestedContacts.length" class="flex flex-wrap gap-2">
-          <button
-            v-for="contact in suggestedContacts"
-            :key="contact.id"
-            type="button"
-            class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-background/80 px-2.5 py-1 text-xs hover:bg-muted"
-            @click="emit('addRecipient', focusedRecipientField, contact)"
+      <div class="grid gap-3">
+        <div
+          v-for="field in recipientFieldDefs"
+          :key="field.id"
+          class="grid gap-2"
+        >
+          <div
+            class="flex min-h-10 flex-wrap items-center gap-1.5 rounded-xl border border-input bg-white/70 px-2 py-1.5 text-sm dark:bg-white/5"
+            :class="focusedRecipientField === field.id ? 'ring-2 ring-ring ring-offset-2 ring-offset-background' : ''"
+            @click="focusedRecipientField = field.id"
           >
-            <span class="truncate">{{ contact.displayName || contact.email }}</span>
-            <span class="shrink-0 text-muted-foreground">{{ contact.email }}</span>
-            <Badge v-if="contact.scope === 'shared'" variant="secondary" class="h-4 px-1 text-[10px]">共享</Badge>
-          </button>
+            <span class="shrink-0 px-1 text-xs font-medium text-muted-foreground">{{ field.label }}</span>
+            <span
+              v-for="(recipient, index) in getRecipientChips(field.id)"
+              :key="`${field.id}-${recipient}-${index}`"
+              class="inline-flex max-w-full items-center gap-1 rounded-lg border px-2 py-1 text-xs"
+              :class="isValidRecipient(recipient) ? 'border-border bg-background text-foreground' : 'border-destructive/40 bg-destructive/10 text-destructive'"
+              :title="isValidRecipient(recipient) ? getRecipientEmail(recipient) : '邮箱地址无效'"
+            >
+              <span class="max-w-[220px] truncate">{{ recipient }}</span>
+              <button
+                type="button"
+                class="rounded-sm text-muted-foreground hover:text-foreground"
+                aria-label="移除收件人"
+                @click.stop="removeRecipientChip(field.id, index)"
+              >
+                <X class="h-3 w-3" />
+              </button>
+            </span>
+            <input
+              v-model="recipientDrafts[field.id]"
+              class="min-w-[160px] flex-1 bg-transparent px-1 py-1 outline-none placeholder:text-muted-foreground"
+              :placeholder="getRecipientChips(field.id).length ? '' : field.placeholder"
+              @focus="focusedRecipientField = field.id"
+              @blur="commitRecipientDraft(field.id)"
+              @keydown="event => onRecipientKeydown(field.id, event)"
+              @paste="event => onRecipientPaste(field.id, event)"
+            >
+          </div>
+          <div v-if="focusedRecipientField === field.id && suggestedContacts.length" class="flex flex-wrap gap-2">
+            <button
+              v-for="contact in suggestedContacts"
+              :key="contact.id"
+              type="button"
+              class="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-background/80 px-2.5 py-1 text-xs hover:bg-muted"
+              @mousedown.prevent="addContactRecipient(field.id, contact)"
+            >
+              <span class="truncate">{{ contact.displayName || contact.email }}</span>
+              <span class="shrink-0 text-muted-foreground">{{ contact.email }}</span>
+              <Badge v-if="contact.scope === 'shared'" variant="secondary" class="h-4 px-1 text-[10px]">共享</Badge>
+            </button>
+          </div>
+          <div
+            v-if="getRecipientChips(field.id).some(recipient => !isValidRecipient(recipient)) || (recipientDrafts[field.id].trim() && !isValidRecipient(recipientDrafts[field.id].trim()))"
+            class="text-xs text-destructive"
+          >
+            {{ field.label }}包含无效邮箱地址
+          </div>
         </div>
-      </div>
-      <div class="grid gap-3 sm:grid-cols-2">
-        <Input v-model="compose.cc" class="rounded-xl bg-white/70 dark:bg-white/5" placeholder="抄送" @focus="focusedRecipientField = 'cc'" />
-        <Input v-model="compose.bcc" class="rounded-xl bg-white/70 dark:bg-white/5" placeholder="密送" @focus="focusedRecipientField = 'bcc'" />
       </div>
       <Input v-model="compose.subject" class="rounded-xl bg-white/70 dark:bg-white/5" placeholder="主题" />
       <div class="grid gap-2 rounded-xl border border-border/50 bg-white/50 p-3 dark:bg-white/5 lg:grid-cols-2">

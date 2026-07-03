@@ -31,6 +31,7 @@
     "verify:failed-send-recovery": "node scripts/verify-failed-send-recovery.mjs",
     "verify:pdf-send-flow": "node scripts/verify-pdf-send-flow.mjs",
     "verify:rich-text-compose": "node scripts/verify-rich-text-compose.mjs",
+    "verify:recipient-chips": "node scripts/verify-recipient-chips.mjs",
     "verify:real-mail": "node scripts/verify-real-mail.mjs",
     "verify:web-smoke": "node scripts/verify-web-smoke.mjs",
     "verify:mail-rendering": "node scripts/verify-mail-rendering.mjs"
