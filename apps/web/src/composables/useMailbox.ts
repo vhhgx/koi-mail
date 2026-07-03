@@ -2,11 +2,13 @@ import { useDebounceFn, useIntervalFn } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
 import { escapeHtml, getErrorMessage } from '~/composables/useMailFormatters'
 import type {
+  AccountSummary,
   AccountsResponse,
   EmailDetail,
   EmailDetailResponse,
   EmailListItem,
   EmailsResponse,
+  FolderItem,
   FoldersResponse,
   NotificationRulesResponse,
   TicketHistoryResponse,
@@ -15,6 +17,25 @@ import type {
 type MailboxView = 'new' | 'all' | 'history' | 'starred'
 
 const MAILBOX_STATE_KEY = 'lumina-mailbox-state'
+const MAILBOX_CACHE_KEY = 'lumina-mailbox-cache-v1'
+const MAILBOX_CACHE_VERSION = 1
+const MAILBOX_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+const MAILBOX_CACHE_MAX_EMAILS = 120
+
+type MailboxStateSnapshot = {
+  view: MailboxView
+  accountId: string | null
+  folder: string
+}
+
+type MailboxCacheSnapshot = {
+  version: typeof MAILBOX_CACHE_VERSION
+  savedAt: string
+  state: MailboxStateSnapshot
+  accounts: AccountSummary[]
+  emails: EmailListItem[]
+  folders: FolderItem[]
+}
 
 function normalizeMailboxView(value: unknown): MailboxView | null {
   return value === 'new' || value === 'all' || value === 'history' || value === 'starred'
@@ -40,6 +61,65 @@ function readStoredMailboxState() {
   }
 }
 
+function readStoredMailboxCache(expectedState: MailboxStateSnapshot): MailboxCacheSnapshot | null {
+  if (!import.meta.client) {
+    return null
+  }
+
+  try {
+    const parsed = JSON.parse(localStorage.getItem(MAILBOX_CACHE_KEY) || 'null') as Partial<MailboxCacheSnapshot> | null
+    if (!parsed || parsed.version !== MAILBOX_CACHE_VERSION || !parsed.savedAt) {
+      return null
+    }
+
+    const savedAt = new Date(parsed.savedAt)
+    if (!Number.isFinite(savedAt.getTime()) || Date.now() - savedAt.getTime() > MAILBOX_CACHE_MAX_AGE_MS) {
+      return null
+    }
+
+    if (
+      parsed.state?.view !== expectedState.view
+      || (parsed.state.accountId ?? null) !== expectedState.accountId
+      || (parsed.state.folder || 'all') !== expectedState.folder
+      || !Array.isArray(parsed.accounts)
+      || !Array.isArray(parsed.emails)
+      || !Array.isArray(parsed.folders)
+    ) {
+      return null
+    }
+
+    return {
+      version: MAILBOX_CACHE_VERSION,
+      savedAt: parsed.savedAt,
+      state: expectedState,
+      accounts: parsed.accounts,
+      emails: parsed.emails,
+      folders: parsed.folders,
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeStoredMailboxCache(snapshot: Omit<MailboxCacheSnapshot, 'version' | 'savedAt'>) {
+  if (!import.meta.client) {
+    return
+  }
+
+  try {
+    localStorage.setItem(MAILBOX_CACHE_KEY, JSON.stringify({
+      version: MAILBOX_CACHE_VERSION,
+      savedAt: new Date().toISOString(),
+      state: snapshot.state,
+      accounts: snapshot.accounts,
+      emails: snapshot.emails.slice(0, MAILBOX_CACHE_MAX_EMAILS),
+      folders: snapshot.folders,
+    } satisfies MailboxCacheSnapshot))
+  } catch {
+    // Browser storage may be disabled or full; the live API path remains authoritative.
+  }
+}
+
 export function useMailbox() {
   const route = useRoute()
   const router = useRouter()
@@ -54,6 +134,12 @@ export function useMailbox() {
   const initialFolder = typeof route.query.folder === 'string'
     ? route.query.folder
     : storedState?.folder ?? 'all'
+  const initialMailboxState = {
+    view: initialView,
+    accountId: initialView === 'history' ? initialAccountId : null,
+    folder: initialFolder,
+  } satisfies MailboxStateSnapshot
+  const bootCache = readStoredMailboxCache(initialMailboxState)
 
   const searchInput = ref('')
   const searchQuery = ref('')
@@ -86,6 +172,7 @@ export function useMailbox() {
   const remoteImagesEnabledEmailIds = ref<Set<string>>(new Set())
   const remoteImagesRefreshKey = ref(0)
   const notificationRules = ref<NotificationRulesResponse['rules']>([])
+  const hasBootCache = ref(Boolean(bootCache))
 
   watch(() => route.query, (query) => {
     const oauth = typeof query.oauth === 'string' ? query.oauth : ''
@@ -175,7 +262,7 @@ export function useMailbox() {
       : null)
 
   const accountsFetch = useFetch<AccountsResponse>('/api/accounts', {
-    default: () => ({ accounts: [] }),
+    default: () => ({ accounts: bootCache?.accounts ?? [] }),
   })
 
   const emailsFetch = useFetch<EmailsResponse>('/api/emails', {
@@ -200,7 +287,7 @@ export function useMailbox() {
       sort: agentQueueFilters.value.sort !== 'date_desc' ? agentQueueFilters.value.sort : undefined,
     })),
     watch: [mailboxView, selectedAccountId, selectedFolder, searchQuery, advancedFilters, agentQueueFilters],
-    default: () => ({ emails: [] }),
+    default: () => ({ emails: bootCache?.emails ?? [] }),
   })
 
   const selectedEmailFetch = useAsyncData<EmailDetailResponse | null>(
@@ -250,7 +337,7 @@ export function useMailbox() {
     },
     {
       watch: [folderAccountId],
-      default: () => ({ folders: [] }),
+      default: () => ({ folders: bootCache?.folders ?? [] }),
     },
   )
 
@@ -309,6 +396,7 @@ export function useMailbox() {
   const selectedEmail = computed(() => selectedEmailData.value?.email ?? emails.value.find((email) => email.id === selectedEmailId.value) ?? null)
   const selectedTicketHistory = computed(() => ticketHistoryData.value?.history ?? [])
   const folders = computed(() => foldersData.value?.folders ?? [])
+  const isRefreshingBootCache = computed(() => Boolean(hasBootCache.value && (accountsPending.value || emailsPending.value)))
   const selectedEmailHasRemoteImages = computed(() => Boolean(selectedEmail.value?.remoteImages?.length))
   const selectedEmailLoadsRemoteImages = computed(() => Boolean(
     selectedEmail.value && (remoteImagesEnabledEmailIds.value.has(selectedEmail.value.id) || selectedEmail.value.remoteImagesAutoLoaded),
@@ -332,6 +420,33 @@ export function useMailbox() {
     return selectedAccount.value?.email ?? '邮箱'
   })
   const visibleEmails = computed(() => emails.value.filter((email) => !email.isDeleted))
+
+  watch([accountsPending, emailsPending], ([isLoadingAccounts, isLoadingEmails]) => {
+    if (!isLoadingAccounts && !isLoadingEmails) {
+      hasBootCache.value = false
+    }
+  })
+
+  watch(
+    [accounts, emails, folders, mailboxView, selectedAccountId, selectedFolder],
+    ([accountList, emailList, folderList]) => {
+      if (!accountList.length && !emailList.length && !folderList.length) {
+        return
+      }
+
+      writeStoredMailboxCache({
+        state: {
+          view: mailboxView.value,
+          accountId: mailboxView.value === 'history' ? selectedAccountId.value : null,
+          folder: selectedFolder.value,
+        },
+        accounts: accountList,
+        emails: emailList,
+        folders: folderList,
+      })
+    },
+    { deep: true },
+  )
 
   function updateNewMailMonitor(list: EmailListItem[], notify = true) {
     const ids = new Set(list.map((email) => email.id))
@@ -806,6 +921,7 @@ export function useMailbox() {
     accountsPending,
     emailsPending,
     detailPending,
+    isRefreshingBootCache,
     accounts,
     selectedAccount,
     dedicatedAgentAccounts,

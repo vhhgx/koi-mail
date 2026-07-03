@@ -5,6 +5,7 @@ import {
   Download,
   Eye,
   Image as ImageIcon,
+  Loader2,
   Mail,
   MailOpen,
   MoreVertical,
@@ -267,9 +268,18 @@ function getFileExtension(filename: string) {
           <Trash2 class="h-4 w-4" />
         </Button>
       </div>
-      <Button variant="ghost" size="icon" class="size-8 rounded-md text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-white/10" aria-label="更多">
-        <MoreVertical class="h-4 w-4" />
-      </Button>
+      <div class="flex items-center gap-2">
+        <div
+          v-if="props.detailPending && props.selectedEmail"
+          class="inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-1 text-[11px] font-medium text-muted-foreground dark:bg-white/10"
+        >
+          <Loader2 class="size-3 animate-spin" />
+          <span>更新正文</span>
+        </div>
+        <Button variant="ghost" size="icon" class="size-8 rounded-md text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-white/10" aria-label="更多">
+          <MoreVertical class="h-4 w-4" />
+        </Button>
+      </div>
     </header>
 
     <ScrollArea class="min-h-0 flex-1">

@@ -13,6 +13,7 @@ const props = defineProps<{
   selectedBatchEmailIds: Set<string>
   accountsPending: boolean
   emailsPending: boolean
+  isRefreshingBootCache: boolean
 }>()
 
 const selectedFolder = defineModel<string>('selectedFolder', { required: true })
@@ -116,6 +117,10 @@ function submitBatchTicketOperation() {
     slaAt: batchTicketSlaAt.value ? new Date(batchTicketSlaAt.value).toISOString() : undefined,
   })
 }
+
+const hasVisibleContent = computed(() => props.visibleEmails.length > 0)
+const isLoadingWithoutContent = computed(() => (props.accountsPending || props.emailsPending) && !hasVisibleContent.value)
+const isRefreshingWithContent = computed(() => (props.accountsPending || props.emailsPending) && hasVisibleContent.value)
 </script>
 
 <template>
@@ -124,6 +129,13 @@ function submitBatchTicketOperation() {
       <div class="mb-3 flex items-center justify-between gap-3">
         <div class="min-w-0">
           <h2 class="truncate text-lg font-semibold">{{ viewTitle }}</h2>
+        </div>
+        <div
+          v-if="isRefreshingWithContent"
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-slate-100 px-2 py-1 text-[11px] font-medium text-muted-foreground dark:bg-white/10"
+        >
+          <Loader2 class="size-3 animate-spin" />
+          <span>{{ props.isRefreshingBootCache ? '恢复后刷新' : '后台刷新' }}</span>
         </div>
       </div>
       <div class="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
@@ -245,8 +257,20 @@ function submitBatchTicketOperation() {
           </div>
         </div>
 
-        <div v-if="accountsPending || emailsPending" class="flex h-56 items-center justify-center text-muted-foreground">
-          <Loader2 class="size-5 animate-spin" />
+        <div v-if="isLoadingWithoutContent" class="grid gap-2">
+          <div
+            v-for="item in 6"
+            :key="item"
+            class="rounded-lg border border-transparent p-3.5"
+          >
+            <div class="mb-3 flex items-center gap-2">
+              <div class="size-6 rounded-full bg-slate-200 dark:bg-white/10" />
+              <div class="h-3 w-28 rounded bg-slate-200 dark:bg-white/10" />
+              <div class="ml-auto h-3 w-12 rounded bg-slate-200 dark:bg-white/10" />
+            </div>
+            <div class="ml-14 h-3 w-4/5 rounded bg-slate-200 dark:bg-white/10" />
+            <div class="ml-14 mt-3 h-3 w-2/3 rounded bg-slate-100 dark:bg-white/5" />
+          </div>
         </div>
 
         <template v-else>

@@ -18,6 +18,7 @@ const {
   accountsPending,
   emailsPending,
   detailPending,
+  isRefreshingBootCache,
   accounts,
   selectedAccount,
   dedicatedAgentAccounts,
@@ -86,6 +87,7 @@ const {
           :selected-batch-email-ids="selectedBatchEmailIds"
           :accounts-pending="accountsPending"
           :emails-pending="emailsPending"
+          :is-refreshing-boot-cache="isRefreshingBootCache"
           @select-email="selectEmail"
           @toggle-batch-email="toggleBatchEmail"
           @clear-batch-selection="clearBatchSelection"

@@ -25,6 +25,7 @@
     "postinstall": "prisma generate",
     "start": "node dist/api/apps/api/src/index.js",
     "verify:production-static": "node scripts/verify-production-static.mjs",
+    "verify:mailbox-cache": "node scripts/verify-mailbox-cache.mjs",
     "verify:real-mail": "node scripts/verify-real-mail.mjs",
     "verify:web-smoke": "node scripts/verify-web-smoke.mjs",
     "verify:mail-rendering": "node scripts/verify-mail-rendering.mjs"
