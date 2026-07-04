@@ -70,6 +70,20 @@ const defaultSignature = computed(() => {
     ?? null
 })
 const hasBlockingAttachments = computed(() => compose.value.attachments.some((attachment) => !attachment.id || attachment.status === 'queued' || attachment.status === 'uploading' || attachment.status === 'scanning' || attachment.status === 'error' || attachment.status === 'blocked'))
+const blockingAttachmentReason = computed(() => {
+  const queuedCount = compose.value.attachments.filter((attachment) => attachment.status === 'queued').length
+  const uploadingCount = compose.value.attachments.filter((attachment) => attachment.status === 'uploading').length
+  const scanningCount = compose.value.attachments.filter((attachment) => attachment.status === 'scanning').length
+  const failedCount = compose.value.attachments.filter((attachment) => attachment.status === 'error').length
+  const blockedCount = compose.value.attachments.filter((attachment) => attachment.status === 'blocked').length
+
+  if (blockedCount) return `${blockedCount} 个附件被安全扫描拦截，请移除后再发送`
+  if (failedCount) return `${failedCount} 个附件上传失败，请重试或移除`
+  if (uploadingCount) return `${uploadingCount} 个附件正在上传，请等待完成`
+  if (queuedCount) return `${queuedCount} 个附件等待上传，请等待队列完成`
+  if (scanningCount) return `${scanningCount} 个附件正在扫描，请稍后发送`
+  return ''
+})
 const sendSummary = computed(() => {
   const attachments = compose.value.attachments
   const riskyAttachments = attachments.filter((attachment) => attachment.riskLevel || attachment.scanStatus === 'skipped')
@@ -578,14 +592,20 @@ function isPreviewSafeContentType(contentType: string) {
         <Button variant="ghost" class="h-9 rounded-xl text-xs" @click="emit('clear')">
           清空
         </Button>
-        <div class="grid gap-2 sm:grid-cols-2">
-          <Button variant="outline" class="h-9 rounded-xl" :disabled="props.isSavingDraft || !composeAccountId" @click="emit('saveDraft')">
-            {{ props.isSavingDraft ? '保存中' : compose.draftId ? '更新草稿' : '保存草稿' }}
-          </Button>
-          <Button class="h-9 rounded-xl" :disabled="!canSubmit" @click="sendButtonClick">
-            <Send class="h-4 w-4" />
-            <span>{{ props.isSending ? '发送中' : '发送邮件' }}</span>
-          </Button>
+        <div class="grid gap-2">
+          <div v-if="blockingAttachmentReason" class="flex max-w-full items-center gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+            <AlertCircle class="h-3.5 w-3.5 shrink-0" />
+            <span class="min-w-0 truncate">{{ blockingAttachmentReason }}</span>
+          </div>
+          <div class="grid gap-2 sm:grid-cols-2">
+            <Button variant="outline" class="h-9 rounded-xl" :disabled="props.isSavingDraft || !composeAccountId" @click="emit('saveDraft')">
+              {{ props.isSavingDraft ? '保存中' : compose.draftId ? '更新草稿' : '保存草稿' }}
+            </Button>
+            <Button class="h-9 rounded-xl" :disabled="!canSubmit" :title="blockingAttachmentReason || undefined" @click="sendButtonClick">
+              <Send class="h-4 w-4" />
+              <span>{{ props.isSending ? '发送中' : '发送邮件' }}</span>
+            </Button>
+          </div>
         </div>
       </div>
     </div>
