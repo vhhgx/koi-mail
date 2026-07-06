@@ -92,6 +92,7 @@ try {
   else if (command === 'mark') await mark(args)
   else if (command === 'archive') await archive(args)
   else if (command === 'delete') await deleteMessage(args)
+  else if (command === 'batch') await batch(args)
   else if (command === 'mcp-config') await mcpConfig(args)
   else if (command === 'token') await token(args)
   else if (command === 'mcp') await mcp()
@@ -449,6 +450,22 @@ async function deleteMessage(args: string[]) {
   stdout.write(`邮件已删除：${id}\n`)
 }
 
+async function batch(args: string[]) {
+  const action = parseOption(args, '--action')
+  const ids = positionalArgs(args)
+  if (!action || !ids.length) {
+    throw new Error('用法：lumina-agent batch --action mark-read|mark-unread|flag|unflag|archive|delete <messageId...> [--operation-id id] [--json]')
+  }
+  const result = await callMcpTool('batch_messages', {
+    ids,
+    action,
+    operationId: parseOption(args, '--operation-id') || undefined,
+  })
+  if (handleConfirmation(result, args)) return
+  if (shouldPrintJson(args)) return printJson(result)
+  stdout.write(`批量操作完成：action=${action} success=${Number(result.successCount || 0)} failure=${Number(result.failureCount || 0)}\n`)
+}
+
 async function callMcpTool(name: string, toolArgs: Record<string, unknown>) {
   const config = readLuminaAgentConfig()
   const baseUrl = resolveBaseUrl(config)
@@ -590,6 +607,19 @@ function firstPositional(args: string[]) {
     return value
   }
   return null
+}
+
+function positionalArgs(args: string[]) {
+  const values: string[] = []
+  for (let index = 0; index < args.length; index += 1) {
+    const value = args[index]
+    if (!value || value.startsWith('--')) {
+      if (value?.startsWith('--') && optionConsumesValue(args, index)) index += 1
+      continue
+    }
+    values.push(value)
+  }
+  return values
 }
 
 function optionConsumesValue(args: string[], index: number) {
@@ -812,6 +842,7 @@ Usage:
   lumina-agent mark <messageId> [--read true|false] [--flagged true|false] [--json]
   lumina-agent archive <messageId> [--json]
   lumina-agent delete <messageId> [--operation-id id] [--json]
+  lumina-agent batch --action archive <messageId...> [--operation-id id] [--json]
   lumina-agent mcp-config [--format codex|claude|generic] [--server-name lumina-mail]
   lumina-agent logout [--revoke]
   lumina-agent token --show

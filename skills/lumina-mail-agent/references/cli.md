@@ -132,6 +132,8 @@ lumina-agent mark <messageId> --flagged true
 lumina-agent archive <messageId>
 lumina-agent delete <messageId>
 lumina-agent delete <messageId> --operation-id <operationId>
+lumina-agent batch --action archive <messageId1> <messageId2>
+lumina-agent batch --action delete <messageId1> <messageId2> --operation-id <operationId>
 ```
 
 Most commands support `--json` for scripting. If a write or risky attachment operation prints a confirmation URL, the user must confirm in Lumina Mail and then retry with `--operation-id`.

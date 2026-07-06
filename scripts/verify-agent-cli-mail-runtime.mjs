@@ -170,6 +170,19 @@ function mockToolPayload(toolName, toolArgs) {
     }
   }
 
+  if (toolName === 'batch_messages') {
+    assert(toolArgs.action === 'archive', 'batch should pass action')
+    assert(Array.isArray(toolArgs.ids) && toolArgs.ids.includes('msg_1') && toolArgs.ids.includes('msg_2'), 'batch should pass ids')
+    return {
+      ok: false,
+      status: 'requires_confirmation',
+      tool: toolName,
+      requiresConfirmation: true,
+      operationId: 'op_batch',
+      confirmationUrl: 'http://127.0.0.1/settings?section=agents&operationId=op_batch',
+    }
+  }
+
   return {
     ok: false,
     status: 'failed',
@@ -223,8 +236,12 @@ async function main() {
     assertIncludes(send.stdout, '需要在 Lumina Mail 中确认', 'send confirmation output')
     assertIncludes(send.stdout, 'operationId：op_123', 'send operation id output')
 
+    const batch = await execFileAsync('node', [cli, 'batch', '--action', 'archive', 'msg_1', 'msg_2'], { env })
+    assertIncludes(batch.stdout, '需要在 Lumina Mail 中确认', 'batch confirmation output')
+    assertIncludes(batch.stdout, 'operationId：op_batch', 'batch operation id output')
+
     const toolNames = calls.map((call) => call.toolName)
-    for (const expected of ['list_mailboxes', 'list_messages', 'analyze_message', 'read_thread', 'download_attachment', 'send_message']) {
+    for (const expected of ['list_mailboxes', 'list_messages', 'analyze_message', 'read_thread', 'download_attachment', 'send_message', 'batch_messages']) {
       assert(toolNames.includes(expected), `missing runtime MCP call ${expected}`)
     }
   } finally {

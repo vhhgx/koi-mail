@@ -31,6 +31,7 @@ for (const phrase of [
   'mark <messageId>',
   'archive <messageId>',
   'delete <messageId>',
+  'batch --action',
 ]) {
   assertIncludes(help, phrase, `help command ${phrase}`)
 }
@@ -50,6 +51,7 @@ for (const tool of [
   'mark_message',
   'archive_message',
   'delete_message',
+  'batch_messages',
 ]) {
   assertIncludes(source, `'${tool}'`, `MCP tool ${tool}`)
 }

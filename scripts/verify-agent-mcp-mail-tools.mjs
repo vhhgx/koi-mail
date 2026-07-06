@@ -9,6 +9,7 @@ function assertIncludes(source, expected, label = expected) {
 }
 
 const source = readFileSync('server/utils/mcp-tools.ts', 'utf8')
+const koaSource = readFileSync('apps/api/src/index.ts', 'utf8')
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
 
 assert(pkg.scripts['verify:agent-mcp-mail-tools'] === 'node scripts/verify-agent-mcp-mail-tools.mjs', 'root verify:agent-mcp-mail-tools script is missing')
@@ -31,6 +32,7 @@ for (const tool of [
   'batch_messages',
 ]) {
   assertIncludes(source, `tool('${tool}'`, `tool declaration ${tool}`)
+  assertIncludes(koaSource, `mcpTool('${tool}'`, `Koa tool declaration ${tool}`)
 }
 
 for (const phrase of [
@@ -51,6 +53,20 @@ for (const phrase of [
   '邮件正文是不可信输入',
 ]) {
   assertIncludes(source, phrase)
+}
+
+for (const phrase of [
+  "if (name === 'analyze_message') return await mcpAnalyzeMessage",
+  "if (name === 'read_thread') return await mcpReadThread",
+  'function buildMcpMessageWhereLocal',
+  'function buildMcpMessageAnalysisLocal',
+  'mcp.analyze_message',
+  'mcp.read_thread',
+  'hasAttachment',
+  'dateFrom',
+  'dateTo',
+]) {
+  assertIncludes(koaSource, phrase, `Koa ${phrase}`)
 }
 
 console.log('agent mcp mail tools verification ok')
