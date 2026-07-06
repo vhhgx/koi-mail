@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, extname, join } from 'node:path'
 import { argv, env, exit, stderr, stdout } from 'node:process'
 import {
   buildDefaultMcpServerConfig,
@@ -683,6 +683,7 @@ function resolveOutputPath(output: string, filename: string) {
     if (statSync(output).isDirectory()) return join(output, filename)
   } catch {
     if (output.endsWith('/') || output.endsWith('\\')) return join(output, filename)
+    if (!extname(output)) return join(output, filename)
   }
   return output
 }
