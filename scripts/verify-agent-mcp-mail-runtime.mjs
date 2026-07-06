@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { PrismaClient } from '@prisma/client'
@@ -114,7 +114,7 @@ async function seedRuntimeData(prisma, token) {
     },
   })
 
-  await prisma.mailAttachment.create({
+  const attachment = await prisma.mailAttachment.create({
     data: {
       accountId: account.id,
       emailId: root.id,
@@ -208,7 +208,7 @@ async function seedRuntimeData(prisma, token) {
     },
   })
 
-  return { account, root, reply, other, agent }
+  return { account, root, reply, other, attachment, agent }
 }
 
 const dir = mkdtempSync(join(tmpdir(), 'lumina-agent-mcp-runtime-'))
@@ -285,6 +285,34 @@ try {
   assert(thread.thread.messages.length === 2, 'read_thread should return two messages')
   assert(thread.thread.messages.every((message) => message.bodyHtml === undefined), 'read_thread must omit HTML bodies')
 
+  const attachments = await callTool(baseUrl, token, 'list_attachments', { emailId: seeded.root.id })
+  assert(attachments.attachments.length === 1, 'list_attachments should return one attachment')
+  assert(attachments.attachments[0].id === seeded.attachment.id, 'list_attachments returned wrong attachment')
+
+  const downloaded = await callTool(baseUrl, token, 'download_attachment', { id: seeded.attachment.id })
+  assert(downloaded.attachment.filename === 'runtime-invoice.pdf', 'download_attachment returned wrong filename')
+  assert(Buffer.from(downloaded.attachment.contentBase64, 'base64').toString('utf8') === '%PDF-runtime%', 'download_attachment returned wrong content')
+
+  const draft = await callTool(baseUrl, token, 'create_draft', {
+    to: 'draft-target@example.com',
+    subject: 'Runtime draft',
+    bodyText: 'Draft body from runtime verifier.',
+  })
+  assert(draft.draft?.id && draft.draft.subject === 'Runtime draft', 'create_draft did not return expected draft')
+
+  const send = await callTool(baseUrl, token, 'send_message', {
+    to: 'send-target@example.com',
+    subject: 'Runtime send',
+    bodyText: 'Send body from runtime verifier.',
+  })
+  assert(send.requiresConfirmation === true && send.operationId, 'send_message should require confirmation')
+
+  const replyConfirm = await callTool(baseUrl, token, 'reply_message', {
+    emailId: seeded.root.id,
+    bodyText: 'Reply body from runtime verifier.',
+  })
+  assert(replyConfirm.requiresConfirmation === true && replyConfirm.operationId, 'reply_message should require confirmation')
+
   const batch = await callTool(baseUrl, token, 'batch_messages', {
     ids: [seeded.root.id, seeded.reply.id],
     action: 'archive',
@@ -322,6 +350,23 @@ try {
 
   const cliThread = runCli(['threads', 'read', seeded.reply.id], cliEnv)
   assert(cliThread.includes('线程邮件数：2'), 'CLI thread output missing expected count')
+
+  const cliAttachments = runCli(['attachments', 'list', seeded.root.id], cliEnv)
+  assert(cliAttachments.includes('runtime-invoice.pdf'), 'CLI attachments list missing attachment')
+
+  const downloadDir = join(dir, 'cli-downloads')
+  const cliDownload = runCli(['attachments', 'download', seeded.attachment.id, '--output', downloadDir], cliEnv)
+  assert(cliDownload.includes('附件已保存'), 'CLI attachment download missing success output')
+  assert(readFileSync(join(downloadDir, 'runtime-invoice.pdf'), 'utf8') === '%PDF-runtime%', 'CLI attachment download saved wrong content')
+
+  const cliDraft = runCli(['drafts', 'create', '--to', 'draft-cli@example.com', '--subject', 'Runtime CLI draft', '--text', 'CLI draft body'], cliEnv)
+  assert(cliDraft.includes('草稿已创建'), 'CLI draft create missing success output')
+
+  const cliSend = runCli(['send', '--to', 'send-cli@example.com', '--subject', 'Runtime CLI send', '--text', 'CLI send body'], cliEnv)
+  assert(cliSend.includes('需要在 Lumina Mail 中确认') && cliSend.includes('operationId'), 'CLI send output missing confirmation')
+
+  const cliReply = runCli(['reply', seeded.root.id, '--text', 'CLI reply body'], cliEnv)
+  assert(cliReply.includes('需要在 Lumina Mail 中确认') && cliReply.includes('operationId'), 'CLI reply output missing confirmation')
 
   const cliBatch = runCli(['batch', '--action', 'archive', seeded.root.id, seeded.reply.id], cliEnv)
   assert(cliBatch.includes('需要在 Lumina Mail 中确认') && cliBatch.includes('operationId'), 'CLI batch output missing confirmation')
