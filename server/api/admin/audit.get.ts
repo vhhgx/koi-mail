@@ -67,6 +67,8 @@ function buildActionFilter(action: string | null, category: string | null) {
       action: {
         in: [
           'attachment.download',
+          'attachment.download_all',
+          'attachment.download_all.partial',
           'agent.attachment.download',
           'mcp.download_attachment',
           'agent.attachment.download.pending',

@@ -56,6 +56,16 @@ const ticketAssignee = ref('')
 const ticketNote = ref('')
 const ticketClosedReason = ref('')
 const ticketSlaAt = ref('')
+const previewAttachment = ref<MailAttachmentItem | null>(null)
+const previewLoading = ref(false)
+const attachmentActionError = ref('')
+const downloadingKey = ref('')
+const pendingDownload = ref<{
+  type: 'single' | 'all'
+  attachment?: MailAttachmentItem
+} | null>(null)
+
+const LARGE_ATTACHMENT_CONFIRM_BYTES = 10 * 1024 * 1024
 
 const ticketStatusOptions = [
   { value: 'open', label: '待处理' },
@@ -199,6 +209,37 @@ const attachmentGroups = computed(() => {
   return groups.filter((group) => group.items.length)
 })
 
+const downloadableAttachments = computed(() => (
+  props.selectedEmail?.attachments?.filter((attachment) => attachment.id && attachment.downloadable) ?? []
+))
+
+const downloadAllSkippedCount = computed(() => {
+  const total = props.selectedEmail?.attachments?.length ?? 0
+  return Math.max(0, total - downloadableAttachments.value.length)
+})
+
+const downloadAllNeedsConfirmation = computed(() => (
+  downloadableAttachments.value.some((attachment) => attachmentNeedsDownloadConfirmation(attachment))
+))
+
+const pendingDownloadReasons = computed(() => {
+  if (!pendingDownload.value) return []
+  if (pendingDownload.value.type === 'single' && pendingDownload.value.attachment) {
+    return attachmentDownloadConfirmationReasons(pendingDownload.value.attachment)
+  }
+
+  const reasons = new Set<string>()
+  for (const attachment of downloadableAttachments.value) {
+    for (const reason of attachmentDownloadConfirmationReasons(attachment)) {
+      reasons.add(reason)
+    }
+  }
+  if (downloadAllSkippedCount.value) {
+    reasons.add(`${downloadAllSkippedCount.value} 个附件不可下载或将被跳过，zip 内会包含 manifest 说明。`)
+  }
+  return [...reasons]
+})
+
 function attachmentRisk(filename: string, contentType: string) {
   const extension = getFileExtension(filename)
   const normalizedContentType = contentType.toLowerCase()
@@ -255,6 +296,22 @@ function canPreviewAttachment(attachment: MailAttachmentItem) {
     && attachment.previewStatus !== 'unavailable'
 }
 
+function previewAttachmentUrl(attachment: MailAttachmentItem | null) {
+  return attachment?.id ? `/api/attachments/${attachment.id}?preview=1` : ''
+}
+
+function openPreviewAttachment(attachment: MailAttachmentItem) {
+  if (!attachment.id || !canPreviewAttachment(attachment)) return
+  attachmentActionError.value = ''
+  previewAttachment.value = attachment
+  previewLoading.value = true
+}
+
+function closePreviewAttachment() {
+  previewAttachment.value = null
+  previewLoading.value = false
+}
+
 function isPdfAttachment(attachment: MailAttachmentItem) {
   return (attachment.contentType || '').toLowerCase() === 'application/pdf'
     || (attachment.filename || '').toLowerCase().endsWith('.pdf')
@@ -280,6 +337,123 @@ function attachmentTypeGroup(attachment: MailAttachmentItem) {
     || contentType === 'application/x-rar-compressed'
     || contentType === 'application/x-tar') return 'archive'
   return 'other'
+}
+
+function attachmentNeedsDownloadConfirmation(attachment: MailAttachmentItem) {
+  return Boolean(
+    (attachment.size ?? 0) > LARGE_ATTACHMENT_CONFIRM_BYTES
+    || attachment.scanStatus === 'skipped'
+    || attachmentRisk(attachment.filename || '附件', attachment.contentType || ''),
+  )
+}
+
+function attachmentDownloadConfirmationReasons(attachment: MailAttachmentItem) {
+  const reasons: string[] = []
+  if ((attachment.size ?? 0) > LARGE_ATTACHMENT_CONFIRM_BYTES) {
+    reasons.push(`文件较大：${formatAttachmentSize(attachment.size)}。`)
+  }
+  if (attachment.scanStatus === 'skipped') {
+    reasons.push('安全扫描已跳过，请确认来源可信。')
+  }
+  const risk = attachmentRisk(attachment.filename || '附件', attachment.contentType || '')
+  if (risk) {
+    reasons.push(`${risk.label}：${risk.message}。`)
+  }
+  return reasons
+}
+
+function prepareAttachmentDownload(attachment: MailAttachmentItem) {
+  if (!attachment.id || !attachment.downloadable) return
+  attachmentActionError.value = ''
+  if (attachmentNeedsDownloadConfirmation(attachment)) {
+    pendingDownload.value = { type: 'single', attachment }
+    return
+  }
+  void downloadAttachment(attachment)
+}
+
+function prepareDownloadAll() {
+  if (!props.selectedEmail?.id) return
+  attachmentActionError.value = ''
+  if (downloadAllNeedsConfirmation.value || downloadAllSkippedCount.value) {
+    pendingDownload.value = { type: 'all' }
+    return
+  }
+  void downloadAllAttachments()
+}
+
+async function confirmPendingDownload() {
+  const pending = pendingDownload.value
+  pendingDownload.value = null
+  if (!pending) return
+  if (pending.type === 'single' && pending.attachment) {
+    await downloadAttachment(pending.attachment)
+    return
+  }
+  await downloadAllAttachments()
+}
+
+async function downloadAttachment(attachment: MailAttachmentItem) {
+  if (!attachment.id) return
+  downloadingKey.value = attachment.id
+  try {
+    await downloadBlob(`/api/attachments/${attachment.id}`, attachment.filename || 'attachment')
+  } catch (error) {
+    attachmentActionError.value = getDownloadErrorMessage(error)
+  } finally {
+    downloadingKey.value = ''
+  }
+}
+
+async function downloadAllAttachments() {
+  if (!props.selectedEmail?.id) return
+  downloadingKey.value = 'all'
+  try {
+    await downloadBlob(`/api/emails/${props.selectedEmail.id}/attachments/download-all`, `attachments-${props.selectedEmail.id}.zip`)
+  } catch (error) {
+    attachmentActionError.value = getDownloadErrorMessage(error)
+  } finally {
+    downloadingKey.value = ''
+  }
+}
+
+async function downloadBlob(url: string, fallbackFilename: string) {
+  const response = await fetch(url, { credentials: 'include' })
+  if (!response.ok) {
+    const text = await response.text().catch(() => '')
+    throw new Error(parseDownloadError(text) || `下载失败：HTTP ${response.status}`)
+  }
+
+  const blob = await response.blob()
+  const objectUrl = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = objectUrl
+  link.download = filenameFromContentDisposition(response.headers.get('content-disposition')) || fallbackFilename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+}
+
+function parseDownloadError(text: string) {
+  if (!text) return ''
+  try {
+    const parsed = JSON.parse(text)
+    return parsed?.message || parsed?.statusMessage || parsed?.data?.message || ''
+  } catch {
+    return text.slice(0, 200)
+  }
+}
+
+function filenameFromContentDisposition(value: string | null) {
+  if (!value) return ''
+  const encoded = value.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  if (encoded) return decodeURIComponent(encoded)
+  return value.match(/filename="([^"]+)"/i)?.[1] ?? ''
+}
+
+function getDownloadErrorMessage(error: unknown) {
+  return error instanceof Error ? error.message : '下载失败'
 }
 
 function getFileExtension(filename: string) {
@@ -389,6 +563,28 @@ function getFileExtension(filename: string) {
           </div>
 
           <div v-if="props.selectedEmail.attachments?.length" class="grid gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-slate-50 px-3 py-2 dark:bg-white/5">
+              <div class="min-w-0">
+                <div class="text-sm font-semibold">附件</div>
+                <div class="mt-0.5 text-xs text-muted-foreground">
+                  共 {{ props.selectedEmail.attachments.length }} 个，可下载 {{ downloadableAttachments.length }} 个
+                  <span v-if="downloadAllSkippedCount">，{{ downloadAllSkippedCount }} 个将写入 manifest 跳过说明</span>
+                </div>
+              </div>
+              <Button
+                variant="outline"
+                class="h-8 rounded-lg px-2 text-xs"
+                :disabled="downloadingKey === 'all'"
+                @click="prepareDownloadAll"
+              >
+                <Loader2 v-if="downloadingKey === 'all'" class="h-3.5 w-3.5 animate-spin" />
+                <Download v-else class="h-3.5 w-3.5" />
+                下载全部
+              </Button>
+            </div>
+            <div v-if="attachmentActionError" class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200">
+              {{ attachmentActionError }}
+            </div>
             <div class="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200">
               <ShieldAlert class="mt-0.5 h-4 w-4 shrink-0" />
               <span class="text-pretty">附件来自邮件外部输入，Lumina 默认以下载方式打开；只有白名单类型可作为安全预览候选，未知类型不内嵌预览。</span>
@@ -456,25 +652,25 @@ function getFileExtension(filename: string) {
                     {{ formatAttachmentSize(attachment.size) }}
                   </div>
                   <div v-if="attachment.id && attachment.downloadable" class="flex shrink-0 items-center gap-1">
-                    <a
+                    <Button
                       v-if="canPreviewAttachment(attachment)"
-                      :href="`/api/attachments/${attachment.id}?preview=1`"
-                      class="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-2 text-xs font-medium hover:bg-muted"
-                      target="_blank"
-                      rel="noopener noreferrer"
+                      variant="outline"
+                      class="h-8 rounded-lg px-2 text-xs"
+                      @click="openPreviewAttachment(attachment)"
                     >
                       <Eye class="h-3.5 w-3.5" />
                       预览
-                    </a>
-                    <a
-                      :href="`/api/attachments/${attachment.id}`"
-                      class="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-2 text-xs font-medium hover:bg-muted"
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    </Button>
+                    <Button
+                      variant="outline"
+                      class="h-8 rounded-lg px-2 text-xs"
+                      :disabled="downloadingKey === attachment.id"
+                      @click="prepareAttachmentDownload(attachment)"
                     >
-                      <Download class="h-3.5 w-3.5" />
+                      <Loader2 v-if="downloadingKey === attachment.id" class="h-3.5 w-3.5 animate-spin" />
+                      <Download v-else class="h-3.5 w-3.5" />
                       下载
-                    </a>
+                    </Button>
                   </div>
                   <div v-else class="max-w-36 shrink-0 text-right text-xs text-muted-foreground">
                     {{ attachment.downloadUnavailableReason || '不可下载' }}
@@ -666,5 +862,70 @@ function getFileExtension(filename: string) {
         </div>
       </div>
     </ScrollArea>
+
+    <Dialog :open="Boolean(previewAttachment)" @update:open="(open) => { if (!open) closePreviewAttachment() }">
+      <DialogContent class="max-w-5xl rounded-xl p-0">
+        <DialogHeader class="border-b border-border px-4 py-3">
+          <DialogTitle class="text-base">附件预览</DialogTitle>
+          <DialogDescription class="truncate text-xs">
+            {{ previewAttachment?.filename || '附件' }}
+          </DialogDescription>
+        </DialogHeader>
+        <div class="relative h-[76vh] bg-slate-100 dark:bg-zinc-950">
+          <div v-if="previewLoading" class="absolute inset-0 z-10 flex items-center justify-center bg-background/70 text-sm text-muted-foreground">
+            <Loader2 class="mr-2 h-4 w-4 animate-spin" />
+            正在加载预览
+          </div>
+          <iframe
+            v-if="previewAttachment"
+            class="h-full w-full border-0"
+            :src="previewAttachmentUrl(previewAttachment)"
+            title="附件预览"
+            @load="previewLoading = false"
+          />
+        </div>
+        <DialogFooter class="gap-2 border-t border-border px-4 py-3">
+          <Button variant="outline" class="h-8 rounded-lg text-xs" @click="previewAttachment && prepareAttachmentDownload(previewAttachment)">
+            <Download class="h-3.5 w-3.5" />
+            下载原文件
+          </Button>
+          <Button class="h-8 rounded-lg text-xs" @click="closePreviewAttachment">
+            关闭
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog :open="Boolean(pendingDownload)" @update:open="(open) => { if (!open) pendingDownload = null }">
+      <DialogContent class="max-w-md rounded-xl">
+        <DialogHeader>
+          <DialogTitle>确认下载附件</DialogTitle>
+          <DialogDescription>
+            {{ pendingDownload?.type === 'all' ? '本次将打包下载邮件附件。' : '此附件需要确认后再下载。' }}
+          </DialogDescription>
+        </DialogHeader>
+        <div class="grid gap-3 text-sm">
+          <div v-if="pendingDownload?.attachment" class="rounded-lg border border-border bg-muted/40 p-3">
+            <div class="truncate font-medium">{{ pendingDownload.attachment.filename }}</div>
+            <div class="mt-1 text-xs text-muted-foreground">
+              {{ pendingDownload.attachment.contentType || '未知类型' }} / {{ formatAttachmentSize(pendingDownload.attachment.size) }}
+            </div>
+          </div>
+          <div v-else class="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+            可下载 {{ downloadableAttachments.length }} 个附件，跳过 {{ downloadAllSkippedCount }} 个。
+          </div>
+          <div class="grid gap-1.5">
+            <div v-for="reason in pendingDownloadReasons" :key="reason" class="flex gap-2 text-xs text-amber-700 dark:text-amber-300">
+              <ShieldAlert class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{{ reason }}</span>
+            </div>
+          </div>
+        </div>
+        <DialogFooter class="gap-2">
+          <Button variant="outline" class="h-8 rounded-lg text-xs" @click="pendingDownload = null">取消</Button>
+          <Button class="h-8 rounded-lg bg-indigo-500 text-xs text-white hover:bg-indigo-600" @click="confirmPendingDownload">确认下载</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </main>
 </template>
