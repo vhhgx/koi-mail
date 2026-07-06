@@ -29,6 +29,7 @@
     "verify:agent-cli-package": "node scripts/verify-agent-cli-package.mjs",
     "verify:agent-cli-status": "node scripts/verify-agent-cli-status.mjs",
     "verify:agent-cli-mcp-config": "node scripts/verify-agent-cli-mcp-config.mjs",
+    "verify:lumina-mail-agent-skill": "node scripts/verify-lumina-mail-agent-skill.mjs",
     "verify:mailbox-cache": "node scripts/verify-mailbox-cache.mjs",
     "verify:compose-attachments": "node scripts/verify-compose-attachments.mjs",
     "verify:attachment-upload-queue": "node scripts/verify-attachment-upload-queue.mjs",
