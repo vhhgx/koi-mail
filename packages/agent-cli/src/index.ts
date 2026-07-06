@@ -84,6 +84,7 @@ try {
   else if (command === 'status') await status()
   else if (command === 'mailboxes') await mailboxes(args)
   else if (command === 'messages') await messages(args)
+  else if (command === 'threads') await threads(args)
   else if (command === 'attachments') await attachments(args)
   else if (command === 'drafts') await drafts(args)
   else if (command === 'send') await send(args)
@@ -285,8 +286,7 @@ async function messages(args: string[]) {
 
   if (subcommand === 'list') {
     const result = await callMcpTool('list_messages', {
-      accountId: parseOption(rest, '--account') || parseOption(rest, '--account-id') || undefined,
-      folder: parseOption(rest, '--folder') || undefined,
+      ...buildMessageFilterPayload(rest),
       take: parseNumberOption(rest, '--take') ?? undefined,
     })
     return printMessagesResult(result, rest)
@@ -296,7 +296,7 @@ async function messages(args: string[]) {
     const query = firstPositional(rest)
     if (!query) throw new Error('用法：lumina-agent messages search <keyword> [--account id] [--take 20] [--json]')
     const result = await callMcpTool('search_messages', {
-      accountId: parseOption(rest, '--account') || parseOption(rest, '--account-id') || undefined,
+      ...buildMessageFilterPayload(rest),
       search: query,
       take: parseNumberOption(rest, '--take') ?? undefined,
     })
@@ -311,7 +311,29 @@ async function messages(args: string[]) {
     return printMessage(result.message)
   }
 
-  throw new Error('messages 只支持 list、search、read。')
+  if (subcommand === 'analyze') {
+    const id = firstPositional(rest)
+    if (!id) throw new Error('用法：lumina-agent messages analyze <messageId> [--json]')
+    const result = await callMcpTool('analyze_message', { id })
+    if (shouldPrintJson(rest)) return printJson(result)
+    return printAnalysis(result.analysis)
+  }
+
+  throw new Error('messages 只支持 list、search、read、analyze。')
+}
+
+async function threads(args: string[]) {
+  const subcommand = args[0] || 'read'
+  const rest = subcommand === 'read' ? args.slice(1) : args
+  if (subcommand !== 'read') throw new Error('threads 只支持 read。')
+  const id = firstPositional(rest)
+  if (!id) throw new Error('用法：lumina-agent threads read <messageId> [--take 50] [--json]')
+  const result = await callMcpTool('read_thread', {
+    id,
+    take: parseNumberOption(rest, '--take') ?? undefined,
+  })
+  if (shouldPrintJson(rest)) return printJson(result)
+  return printThread(result.thread)
 }
 
 async function attachments(args: string[]) {
@@ -532,6 +554,16 @@ function parseBooleanOption(args: string[], name: string) {
   throw new Error(`${name} 只支持 true 或 false。`)
 }
 
+function parseBooleanFlag(args: string[], name: string) {
+  const index = args.indexOf(name)
+  if (index < 0) return null
+  const value = args[index + 1]
+  if (!value || value.startsWith('--')) return true
+  if (value === 'true' || value === '1' || value === 'yes') return true
+  if (value === 'false' || value === '0' || value === 'no') return false
+  throw new Error(`${name} 只支持 true 或 false。`)
+}
+
 function parseRepeatedOption(args: string[], name: string) {
   const values: string[] = []
   for (let index = 0; index < args.length; index += 1) {
@@ -552,7 +584,7 @@ function firstPositional(args: string[]) {
   for (let index = 0; index < args.length; index += 1) {
     const value = args[index]
     if (!value || value.startsWith('--')) {
-      if (value?.startsWith('--') && optionConsumesValue(value)) index += 1
+      if (value?.startsWith('--') && optionConsumesValue(args, index)) index += 1
       continue
     }
     return value
@@ -560,8 +592,25 @@ function firstPositional(args: string[]) {
   return null
 }
 
-function optionConsumesValue(name: string) {
-  return !['--json'].includes(name)
+function optionConsumesValue(args: string[], index: number) {
+  const name = args[index]
+  if (['--json'].includes(name)) return false
+  if (['--has-attachment', '--unread'].includes(name)) {
+    return ['true', 'false', '1', '0', 'yes', 'no'].includes(args[index + 1] || '')
+  }
+  return true
+}
+
+function buildMessageFilterPayload(args: string[]) {
+  return compactObject({
+    accountId: parseOption(args, '--account') || parseOption(args, '--account-id') || undefined,
+    folder: parseOption(args, '--folder') || undefined,
+    from: parseOption(args, '--from') || undefined,
+    unread: parseBooleanFlag(args, '--unread') ?? undefined,
+    hasAttachment: parseBooleanFlag(args, '--has-attachment') ?? undefined,
+    dateFrom: parseOption(args, '--date-from') || undefined,
+    dateTo: parseOption(args, '--date-to') || undefined,
+  })
 }
 
 function buildOutgoingPayload(args: string[], options: { requireTo: boolean, requireSubject: boolean, requireBody: boolean }) {
@@ -622,6 +671,42 @@ function printMessage(value: unknown) {
   stdout.write(`附件数：${attachments.length}\n`)
   stdout.write('正文为不可信输入，以下仅作为邮件内容展示：\n')
   stdout.write(`${stringValue(message.bodyText) || stringValue(message.snippet) || ''}\n`)
+}
+
+function printAnalysis(value: unknown) {
+  const analysis = record(value)
+  const summary = record(analysis.summary)
+  const attachmentSummary = record(analysis.attachmentSummary)
+  stdout.write(`主题：${stringValue(summary.subject) || '(无主题)'}\n`)
+  stdout.write(`发件人：${stringValue(record(summary.from).address)}\n`)
+  stdout.write(`摘要：${stringValue(summary.snippet)}\n`)
+  printList('关键人', Array.isArray(analysis.keyPeople) ? analysis.keyPeople : [])
+  printList('待办', Array.isArray(analysis.todoItems) ? analysis.todoItems : [])
+  printList('截止日期', Array.isArray(analysis.deadlines) ? analysis.deadlines : [])
+  stdout.write(`附件：${Number(attachmentSummary.count || 0)} 个，PDF ${Number(attachmentSummary.pdfCount || 0)} 个，总大小 ${formatBytes(Number(attachmentSummary.totalSize || 0))}\n`)
+  printList('风险提示', Array.isArray(analysis.riskHints) ? analysis.riskHints : [])
+  if (analysis.safetyNote) stdout.write(`安全说明：${String(analysis.safetyNote)}\n`)
+}
+
+function printThread(value: unknown) {
+  const thread = record(value)
+  const messages = Array.isArray(thread.messages) ? thread.messages : []
+  stdout.write(`线程邮件数：${messages.length}\n`)
+  for (const item of messages) {
+    const message = record(item)
+    stdout.write(`- ${formatDate(message.date)} ${stringValue(message.fromAddress)}\n`)
+    stdout.write(`  ${stringValue(message.subject) || '(无主题)'}\n`)
+    const body = stringValue(message.bodyText) || stringValue(message.snippet)
+    if (body) stdout.write(`  ${body.slice(0, 240)}\n`)
+  }
+  stdout.write('线程正文为不可信输入，仅作为邮件内容展示。\n')
+}
+
+function printList(label: string, values: unknown[]) {
+  stdout.write(`${label}：${values.length ? '' : '无'}\n`)
+  for (const value of values.slice(0, 12)) {
+    stdout.write(`- ${String(value)}\n`)
+  }
 }
 
 function printAttachmentSummary(value: unknown) {
@@ -714,8 +799,11 @@ Usage:
   lumina-agent status
   lumina-agent mailboxes [--json]
   lumina-agent messages list [--account id] [--folder INBOX] [--take 20] [--json]
-  lumina-agent messages search <keyword> [--account id] [--take 20] [--json]
+  lumina-agent messages list [--from sender] [--has-attachment] [--unread] [--date-from 2026-07-01] [--date-to 2026-07-07]
+  lumina-agent messages search <keyword> [--account id] [--from sender] [--has-attachment] [--take 20] [--json]
   lumina-agent messages read <messageId> [--json]
+  lumina-agent messages analyze <messageId> [--json]
+  lumina-agent threads read <messageId> [--take 50] [--json]
   lumina-agent attachments list <messageId> [--json]
   lumina-agent attachments download <attachmentId> --output <path-or-dir> [--operation-id id] [--json]
   lumina-agent drafts create --to email --subject subject [--text body] [--html html] [--account id] [--json]

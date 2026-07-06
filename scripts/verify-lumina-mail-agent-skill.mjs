@@ -53,6 +53,8 @@ for (const phrase of [
   'list_messages',
   'search_messages',
   'read_message',
+  'analyze_message',
+  'read_thread',
   'list_attachments',
   'download_attachment',
   'create_draft',
@@ -64,6 +66,9 @@ for (const phrase of [
   'batch_messages',
   'requiresConfirmation',
   'operationId',
+  'hasAttachment',
+  'keyPeople',
+  'riskHints',
 ]) {
   assert(mcp.includes(phrase), `mcp-tools.md missing ${phrase}`)
 }

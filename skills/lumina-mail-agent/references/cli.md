@@ -101,8 +101,11 @@ List, search, and read messages:
 
 ```bash
 lumina-agent messages list --account <accountId> --folder INBOX --take 20
-lumina-agent messages search "invoice" --account <accountId> --take 20
+lumina-agent messages list --from sender@example.com --has-attachment --unread --date-from 2026-07-01 --date-to 2026-07-07
+lumina-agent messages search "invoice" --account <accountId> --from sender@example.com --has-attachment --take 20
 lumina-agent messages read <messageId>
+lumina-agent messages analyze <messageId>
+lumina-agent threads read <messageId>
 ```
 
 List and download attachments:
