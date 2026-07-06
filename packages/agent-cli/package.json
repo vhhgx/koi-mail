@@ -1,0 +1,19 @@
+{
+  "name": "@lumina-mail/agent",
+  "version": "0.1.0",
+  "description": "Lumina Mail Agent CLI and MCP stdio bridge",
+  "type": "module",
+  "bin": {
+    "lumina-agent": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
