@@ -33,6 +33,7 @@
     "verify:agent-cli-mail-runtime": "node scripts/verify-agent-cli-mail-runtime.mjs",
     "verify:agent-mcp-mail-tools": "node scripts/verify-agent-mcp-mail-tools.mjs",
     "verify:agent-mcp-mail-runtime": "node scripts/verify-agent-mcp-mail-runtime.mjs",
+    "verify:agent-mail-e2e": "node scripts/verify-agent-mcp-mail-runtime.mjs",
     "verify:lumina-mail-agent-skill": "node scripts/verify-lumina-mail-agent-skill.mjs",
     "verify:mailbox-cache": "node scripts/verify-mailbox-cache.mjs",
     "verify:compose-attachments": "node scripts/verify-compose-attachments.mjs",

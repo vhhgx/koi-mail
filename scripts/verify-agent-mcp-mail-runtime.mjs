@@ -56,6 +56,13 @@ function parseToolResult(result) {
   return JSON.parse(text)
 }
 
+function runCli(args, env) {
+  return execFileSync('node', ['packages/agent-cli/dist/index.js', ...args], {
+    env,
+    encoding: 'utf8',
+  })
+}
+
 async function callTool(baseUrl, token, name, args = {}) {
   return parseToolResult(await rpc(baseUrl, token, 'tools/call', {
     name,
@@ -285,6 +292,39 @@ try {
   assert(batch.requiresConfirmation === true, 'batch_messages should require confirmation')
   assert(typeof batch.operationId === 'string' && batch.operationId, 'batch_messages confirmation operationId missing')
   assert(typeof batch.confirmationUrl === 'string' && batch.confirmationUrl.includes('/settings?section=agents'), 'batch_messages confirmationUrl missing')
+
+  execFileSync('npm', ['run', 'build:agent-cli'], { stdio: 'ignore' })
+  const cliEnv = {
+    ...process.env,
+    LUMINA_AGENT_CONFIG: join(dir, 'agent-config.json'),
+    LUMINA_MAIL_URL: baseUrl,
+    LUMINA_AGENT_TOKEN: token,
+    AGENT_API_KEY: '',
+    MCP_AGENT_TOKEN: '',
+  }
+
+  const mailboxes = runCli(['mailboxes'], cliEnv)
+  assert(mailboxes.includes('agent-runtime@example.com'), 'CLI mailboxes output missing account')
+
+  const cliMessages = JSON.parse(runCli([
+    'messages',
+    'list',
+    '--from',
+    'vendor@example.com',
+    '--has-attachment',
+    '--unread',
+    '--json',
+  ], cliEnv))
+  assert(cliMessages.messages.length === 1 && cliMessages.messages[0].id === seeded.root.id, 'CLI filtered messages returned wrong result')
+
+  const cliAnalysis = runCli(['messages', 'analyze', seeded.root.id], cliEnv)
+  assert(cliAnalysis.includes('关键人') && cliAnalysis.includes('风险提示'), 'CLI analyze output missing expected sections')
+
+  const cliThread = runCli(['threads', 'read', seeded.reply.id], cliEnv)
+  assert(cliThread.includes('线程邮件数：2'), 'CLI thread output missing expected count')
+
+  const cliBatch = runCli(['batch', '--action', 'archive', seeded.root.id, seeded.reply.id], cliEnv)
+  assert(cliBatch.includes('需要在 Lumina Mail 中确认') && cliBatch.includes('operationId'), 'CLI batch output missing confirmation')
 
   console.log('agent mcp mail runtime verification ok')
 } finally {
