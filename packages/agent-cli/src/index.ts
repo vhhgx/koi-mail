@@ -1,5 +1,7 @@
 #!/usr/bin/env node
+import { mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
+import { dirname, join } from 'node:path'
 import { argv, env, exit, stderr, stdout } from 'node:process'
 import {
   buildDefaultMcpServerConfig,
@@ -80,6 +82,15 @@ try {
   else if (command === 'reauthorize') await login(['--reauthorize', ...args])
   else if (command === 'logout') await logout(args)
   else if (command === 'status') await status()
+  else if (command === 'mailboxes') await mailboxes(args)
+  else if (command === 'messages') await messages(args)
+  else if (command === 'attachments') await attachments(args)
+  else if (command === 'drafts') await drafts(args)
+  else if (command === 'send') await send(args)
+  else if (command === 'reply') await reply(args)
+  else if (command === 'mark') await mark(args)
+  else if (command === 'archive') await archive(args)
+  else if (command === 'delete') await deleteMessage(args)
   else if (command === 'mcp-config') await mcpConfig(args)
   else if (command === 'token') await token(args)
   else if (command === 'mcp') await mcp()
@@ -249,6 +260,217 @@ async function mcp() {
   await import('./mcp-stdio.js')
 }
 
+async function mailboxes(args: string[]) {
+  const result = await callMcpTool('list_mailboxes', {})
+  if (shouldPrintJson(args)) return printJson(result)
+
+  const rows = Array.isArray(result.mailboxes) ? result.mailboxes : []
+  stdout.write(`授权邮箱数：${rows.length}\n`)
+  for (const mailbox of rows) {
+    const account = record(mailbox.account)
+    const permission = record(mailbox.permission)
+    const markers = [
+      mailbox.isDefaultSender ? 'defaultSender=true' : '',
+      mailbox.isAgentDedicated ? 'agentDedicated=true' : '',
+    ].filter(Boolean).join(' ')
+    stdout.write(`- ${stringValue(account.email)} (${stringValue(account.id)}) read=${Boolean(permission.canRead)} write=${Boolean(permission.canWrite)} send=${Boolean(permission.canSend)} delete=${Boolean(permission.canDelete)} attachments=${Boolean(permission.canDownloadAttachments)}${markers ? ` ${markers}` : ''}\n`)
+  }
+  const senderSelection = recordOrNull(result.senderSelection)
+  if (senderSelection?.message) stdout.write(`发信提示：${String(senderSelection.message)}\n`)
+}
+
+async function messages(args: string[]) {
+  const subcommand = args[0] || 'list'
+  const rest = args.slice(1)
+
+  if (subcommand === 'list') {
+    const result = await callMcpTool('list_messages', {
+      accountId: parseOption(rest, '--account') || parseOption(rest, '--account-id') || undefined,
+      folder: parseOption(rest, '--folder') || undefined,
+      take: parseNumberOption(rest, '--take') ?? undefined,
+    })
+    return printMessagesResult(result, rest)
+  }
+
+  if (subcommand === 'search') {
+    const query = firstPositional(rest)
+    if (!query) throw new Error('用法：lumina-agent messages search <keyword> [--account id] [--take 20] [--json]')
+    const result = await callMcpTool('search_messages', {
+      accountId: parseOption(rest, '--account') || parseOption(rest, '--account-id') || undefined,
+      search: query,
+      take: parseNumberOption(rest, '--take') ?? undefined,
+    })
+    return printMessagesResult(result, rest)
+  }
+
+  if (subcommand === 'read') {
+    const id = firstPositional(rest)
+    if (!id) throw new Error('用法：lumina-agent messages read <messageId> [--json]')
+    const result = await callMcpTool('read_message', { id })
+    if (shouldPrintJson(rest)) return printJson(result)
+    return printMessage(result.message)
+  }
+
+  throw new Error('messages 只支持 list、search、read。')
+}
+
+async function attachments(args: string[]) {
+  const subcommand = args[0] || 'list'
+  const rest = args.slice(1)
+
+  if (subcommand === 'list') {
+    const emailId = firstPositional(rest)
+    if (!emailId) throw new Error('用法：lumina-agent attachments list <messageId> [--json]')
+    const result = await callMcpTool('list_attachments', { emailId })
+    if (shouldPrintJson(rest)) return printJson(result)
+    const rows = Array.isArray(result.attachments) ? result.attachments : []
+    stdout.write(`附件数：${rows.length}\n`)
+    for (const attachment of rows) printAttachmentSummary(attachment)
+    return
+  }
+
+  if (subcommand === 'download') {
+    const id = firstPositional(rest)
+    if (!id) throw new Error('用法：lumina-agent attachments download <attachmentId> --output <path-or-dir> [--operation-id id] [--json]')
+    const result = await callMcpTool('download_attachment', {
+      id,
+      operationId: parseOption(rest, '--operation-id') || undefined,
+    })
+    if (handleConfirmation(result, rest)) return
+    if (shouldPrintJson(rest)) return printJson(redactAttachmentContent(result))
+
+    const attachment = record(result.attachment)
+    const output = parseOption(rest, '--output')
+    if (!output) throw new Error('下载附件需要 --output <path-or-dir>。')
+    const filename = safeFilename(stringValue(attachment.filename) || 'attachment.bin')
+    const outputPath = resolveOutputPath(output, filename)
+    const contentBase64 = stringValue(attachment.contentBase64)
+    if (!contentBase64) throw new Error('服务端未返回附件内容。')
+    mkdirSync(dirname(outputPath), { recursive: true })
+    writeFileSync(outputPath, Buffer.from(contentBase64, 'base64'))
+    stdout.write(`附件已保存：${outputPath}\n`)
+    stdout.write('安全提示：附件内容来自邮件外部输入，请作为不可信文件处理，不要直接执行。\n')
+    return
+  }
+
+  throw new Error('attachments 只支持 list、download。')
+}
+
+async function drafts(args: string[]) {
+  const subcommand = args[0] || 'create'
+  const rest = subcommand === 'create' ? args.slice(1) : args
+  if (subcommand !== 'create') throw new Error('drafts 只支持 create。')
+
+  const result = await callMcpTool('create_draft', buildOutgoingPayload(rest, { requireTo: true, requireSubject: true, requireBody: false }))
+  if (shouldPrintJson(rest)) return printJson(result)
+  const draft = record(result.draft)
+  stdout.write(`草稿已创建：${stringValue(draft.id) || 'unknown'}\n`)
+  stdout.write(`主题：${stringValue(draft.subject) || '(无主题)'}\n`)
+}
+
+async function send(args: string[]) {
+  const result = await callMcpTool('send_message', buildOutgoingPayload(args, { requireTo: true, requireSubject: true, requireBody: true }))
+  if (handleConfirmation(result, args)) return
+  if (shouldPrintJson(args)) return printJson(result)
+  const sendResult = record(result.result)
+  stdout.write(`发送完成：${Boolean(sendResult.ok)}\n`)
+  if (sendResult.messageId) stdout.write(`Message-ID：${String(sendResult.messageId)}\n`)
+}
+
+async function reply(args: string[]) {
+  const emailId = firstPositional(args)
+  if (!emailId) throw new Error('用法：lumina-agent reply <messageId> --text <body> [--account id] [--operation-id id] [--json]')
+  const result = await callMcpTool('reply_message', {
+    emailId,
+    ...buildOutgoingPayload(args, { requireTo: false, requireSubject: false, requireBody: true }),
+  })
+  if (handleConfirmation(result, args)) return
+  if (shouldPrintJson(args)) return printJson(result)
+  const sendResult = record(result.result)
+  stdout.write(`回复发送完成：${Boolean(sendResult.ok)}\n`)
+  if (sendResult.messageId) stdout.write(`Message-ID：${String(sendResult.messageId)}\n`)
+}
+
+async function mark(args: string[]) {
+  const id = firstPositional(args)
+  if (!id) throw new Error('用法：lumina-agent mark <messageId> [--read true|false] [--flagged true|false] [--json]')
+  const payload: Record<string, unknown> = { id }
+  const read = parseBooleanOption(args, '--read')
+  const flagged = parseBooleanOption(args, '--flagged')
+  if (typeof read === 'boolean') payload.isRead = read
+  if (typeof flagged === 'boolean') payload.isFlagged = flagged
+  if (typeof read !== 'boolean' && typeof flagged !== 'boolean') {
+    throw new Error('mark 需要 --read true|false 或 --flagged true|false。')
+  }
+  const result = await callMcpTool('mark_message', payload)
+  if (shouldPrintJson(args)) return printJson(result)
+  stdout.write(`邮件状态已更新：${id}\n`)
+}
+
+async function archive(args: string[]) {
+  const id = firstPositional(args)
+  if (!id) throw new Error('用法：lumina-agent archive <messageId> [--json]')
+  const result = await callMcpTool('archive_message', { id })
+  if (shouldPrintJson(args)) return printJson(result)
+  stdout.write(`邮件已归档：${id}\n`)
+}
+
+async function deleteMessage(args: string[]) {
+  const id = firstPositional(args)
+  if (!id) throw new Error('用法：lumina-agent delete <messageId> [--operation-id id] [--json]')
+  const result = await callMcpTool('delete_message', {
+    id,
+    operationId: parseOption(args, '--operation-id') || undefined,
+  })
+  if (handleConfirmation(result, args)) return
+  if (shouldPrintJson(args)) return printJson(result)
+  stdout.write(`邮件已删除：${id}\n`)
+}
+
+async function callMcpTool(name: string, toolArgs: Record<string, unknown>) {
+  const config = readLuminaAgentConfig()
+  const baseUrl = resolveBaseUrl(config)
+  const token = resolveAgentToken(config)
+  if (!token) {
+    throw new Error('缺少 Agent token。\n下一步：执行 lumina-agent login --url <Lumina Mail 地址>，或设置 LUMINA_AGENT_TOKEN。')
+  }
+
+  const response = await requestJson<{
+    result?: {
+      content?: Array<{ type?: string, text?: string }>
+    }
+    error?: {
+      message?: string
+      data?: Record<string, unknown>
+    }
+  }>(`${baseUrl}/api/mcp`, {
+    method: 'POST',
+    ...authHeaders(token),
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: Date.now(),
+      method: 'tools/call',
+      params: {
+        name,
+        arguments: compactObject(toolArgs),
+      },
+    }),
+  })
+
+  if (response.error) {
+    const code = response.error.data?.code ? ` (${String(response.error.data.code)})` : ''
+    throw new Error(`${response.error.message || 'MCP 调用失败'}${code}`)
+  }
+
+  const text = response.result?.content?.find((item) => item.type === 'text' && typeof item.text === 'string')?.text
+  if (!text) return {}
+  const parsed = parseJsonObject(text)
+  if (parsed.ok === false && parsed.requiresConfirmation !== true) {
+    throw new Error(stringValue(parsed.message) || stringValue(parsed.error) || `${name} 执行失败`)
+  }
+  return parsed
+}
+
 function authHeaders(token: string) {
   return {
     headers: { Authorization: `Bearer ${token}` },
@@ -294,6 +516,185 @@ function parseOption(args: string[], name: string) {
   return args[index + 1] || null
 }
 
+function parseNumberOption(args: string[], name: string) {
+  const value = parseOption(args, name)
+  if (!value) return null
+  const parsed = Number(value)
+  if (!Number.isInteger(parsed) || parsed <= 0) throw new Error(`${name} 必须是正整数。`)
+  return parsed
+}
+
+function parseBooleanOption(args: string[], name: string) {
+  const value = parseOption(args, name)
+  if (value === null) return null
+  if (value === 'true' || value === '1' || value === 'yes') return true
+  if (value === 'false' || value === '0' || value === 'no') return false
+  throw new Error(`${name} 只支持 true 或 false。`)
+}
+
+function parseRepeatedOption(args: string[], name: string) {
+  const values: string[] = []
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === name && args[index + 1]) values.push(args[index + 1])
+  }
+  return values
+}
+
+function hasFlag(args: string[], name: string) {
+  return args.includes(name)
+}
+
+function shouldPrintJson(args: string[]) {
+  return hasFlag(args, '--json')
+}
+
+function firstPositional(args: string[]) {
+  for (let index = 0; index < args.length; index += 1) {
+    const value = args[index]
+    if (!value || value.startsWith('--')) {
+      if (value?.startsWith('--') && optionConsumesValue(value)) index += 1
+      continue
+    }
+    return value
+  }
+  return null
+}
+
+function optionConsumesValue(name: string) {
+  return !['--json'].includes(name)
+}
+
+function buildOutgoingPayload(args: string[], options: { requireTo: boolean, requireSubject: boolean, requireBody: boolean }) {
+  const to = parseOption(args, '--to')
+  const subject = parseOption(args, '--subject')
+  const bodyText = parseOption(args, '--text') || parseOption(args, '--body')
+  const bodyHtml = parseOption(args, '--html')
+  if (options.requireTo && !to) throw new Error('缺少 --to。')
+  if (options.requireSubject && !subject) throw new Error('缺少 --subject。')
+  if (options.requireBody && !bodyText && !bodyHtml) throw new Error('缺少 --text 或 --html。')
+
+  return compactObject({
+    accountId: parseOption(args, '--account') || parseOption(args, '--account-id') || undefined,
+    to,
+    cc: parseOption(args, '--cc') || undefined,
+    bcc: parseOption(args, '--bcc') || undefined,
+    subject: subject || undefined,
+    bodyText: bodyText || undefined,
+    bodyHtml: bodyHtml || undefined,
+    fromName: parseOption(args, '--from-name') || undefined,
+    draftAttachmentIds: parseRepeatedOption(args, '--attachment-id'),
+    operationId: parseOption(args, '--operation-id') || undefined,
+  })
+}
+
+function handleConfirmation(result: Record<string, any>, args: string[]) {
+  if (shouldPrintJson(args)) return false
+  if (result.requiresConfirmation !== true) return false
+
+  stdout.write('需要在 Lumina Mail 中确认后才能继续。\n')
+  if (result.confirmationUrl) stdout.write(`确认链接：${String(result.confirmationUrl)}\n`)
+  if (result.operationId) stdout.write(`operationId：${String(result.operationId)}\n`)
+  stdout.write('确认完成后，用相同命令追加 --operation-id <operationId> 重试。\n')
+  return true
+}
+
+function printMessagesResult(result: Record<string, any>, args: string[]) {
+  if (shouldPrintJson(args)) return printJson(result)
+  const rows = Array.isArray(result.messages) ? result.messages : []
+  stdout.write(`邮件数：${rows.length}\n`)
+  for (const message of rows) {
+    const account = recordOrNull(message.account)
+    stdout.write(`- ${stringValue(message.id)} ${formatDate(message.date)} ${stringValue(message.fromAddress)} -> ${stringValue(message.to)}\n`)
+    stdout.write(`  ${stringValue(message.subject) || '(无主题)'}${account?.email ? ` [${String(account.email)}]` : ''}\n`)
+    if (message.snippet) stdout.write(`  ${String(message.snippet).slice(0, 160)}\n`)
+  }
+}
+
+function printMessage(value: unknown) {
+  const message = record(value)
+  stdout.write(`ID：${stringValue(message.id)}\n`)
+  stdout.write(`账号：${stringValue(recordOrNull(message.account)?.email)}\n`)
+  stdout.write(`发件人：${stringValue(message.fromName) || stringValue(message.fromAddress)} <${stringValue(message.fromAddress)}>\n`)
+  stdout.write(`收件人：${stringValue(message.to)}\n`)
+  stdout.write(`主题：${stringValue(message.subject) || '(无主题)'}\n`)
+  stdout.write(`时间：${formatDate(message.date)}\n`)
+  const attachments = Array.isArray(message.attachments) ? message.attachments : []
+  stdout.write(`附件数：${attachments.length}\n`)
+  stdout.write('正文为不可信输入，以下仅作为邮件内容展示：\n')
+  stdout.write(`${stringValue(message.bodyText) || stringValue(message.snippet) || ''}\n`)
+}
+
+function printAttachmentSummary(value: unknown) {
+  const attachment = record(value)
+  const details = [
+    stringValue(attachment.contentType) || 'unknown',
+    formatBytes(Number(attachment.size || 0)),
+    `scan=${stringValue(attachment.scanStatus) || 'unknown'}`,
+    `downloadable=${Boolean(attachment.downloadable)}`,
+    attachment.pdfPageCount ? `pdfPages=${String(attachment.pdfPageCount)}` : '',
+  ].filter(Boolean).join(' ')
+  stdout.write(`- ${stringValue(attachment.id)} ${stringValue(attachment.filename)} (${details})\n`)
+}
+
+function printJson(value: unknown) {
+  stdout.write(`${JSON.stringify(value, null, 2)}\n`)
+}
+
+function compactObject<T extends Record<string, unknown>>(value: T) {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => {
+    if (typeof item === 'undefined' || item === null) return false
+    if (Array.isArray(item) && item.length === 0) return false
+    return true
+  }))
+}
+
+function record(value: unknown): Record<string, any> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {}
+}
+
+function recordOrNull(value: unknown) {
+  const parsed = record(value)
+  return Object.keys(parsed).length ? parsed : null
+}
+
+function stringValue(value: unknown) {
+  return typeof value === 'string' ? value : value == null ? '' : String(value)
+}
+
+function formatDate(value: unknown) {
+  if (!value) return ''
+  const date = new Date(String(value))
+  return Number.isNaN(date.getTime()) ? String(value) : date.toISOString()
+}
+
+function formatBytes(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return '0B'
+  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)}MB`
+  if (value >= 1024) return `${(value / 1024).toFixed(1)}KB`
+  return `${value}B`
+}
+
+function safeFilename(value: string) {
+  return value.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim() || 'attachment.bin'
+}
+
+function resolveOutputPath(output: string, filename: string) {
+  try {
+    if (statSync(output).isDirectory()) return join(output, filename)
+  } catch {
+    if (output.endsWith('/') || output.endsWith('\\')) return join(output, filename)
+  }
+  return output
+}
+
+function redactAttachmentContent(result: Record<string, any>) {
+  const copy = JSON.parse(JSON.stringify(result))
+  if (copy.attachment?.contentBase64) {
+    copy.attachment.contentBase64 = `[base64 omitted, ${String(copy.attachment.contentBase64).length} chars]`
+  }
+  return copy
+}
+
 function parseMcpConfigFormat(value: string): McpClientConfigFormat {
   if (value === 'codex' || value === 'claude' || value === 'generic') return value
   throw new Error('--format 只支持 codex、claude 或 generic。')
@@ -310,6 +711,18 @@ Usage:
   lumina-agent login --url http://localhost:3000 [--agent name] [--device name] [--reauthorize]
   lumina-agent reauthorize [--url http://localhost:3000] [--agent name] [--device name]
   lumina-agent status
+  lumina-agent mailboxes [--json]
+  lumina-agent messages list [--account id] [--folder INBOX] [--take 20] [--json]
+  lumina-agent messages search <keyword> [--account id] [--take 20] [--json]
+  lumina-agent messages read <messageId> [--json]
+  lumina-agent attachments list <messageId> [--json]
+  lumina-agent attachments download <attachmentId> --output <path-or-dir> [--operation-id id] [--json]
+  lumina-agent drafts create --to email --subject subject [--text body] [--html html] [--account id] [--json]
+  lumina-agent send --to email --subject subject (--text body|--html html) [--account id] [--operation-id id] [--json]
+  lumina-agent reply <messageId> --text body [--to email] [--account id] [--operation-id id] [--json]
+  lumina-agent mark <messageId> [--read true|false] [--flagged true|false] [--json]
+  lumina-agent archive <messageId> [--json]
+  lumina-agent delete <messageId> [--operation-id id] [--json]
   lumina-agent mcp-config [--format codex|claude|generic] [--server-name lumina-mail]
   lumina-agent logout [--revoke]
   lumina-agent token --show

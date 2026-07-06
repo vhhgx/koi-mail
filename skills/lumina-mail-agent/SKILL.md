@@ -39,9 +39,9 @@ lumina-agent mcp-config --format codex
 
 ## Operation Strategy
 
-Prefer MCP tools for mail operations: listing mailboxes, searching, reading, drafting, sending, replying, state changes, and attachment download. Use the CLI directly for auth, status, logout, token diagnostics, and MCP configuration.
+Prefer MCP tools for mail operations inside Codex: listing mailboxes, searching, reading, drafting, sending, replying, state changes, and attachment download. Use the CLI directly for auth, status, logout, token diagnostics, MCP configuration, human shell workflows, and fallback troubleshooting.
 
-Direct CLI mail commands are a fallback only after they exist in the installed `lumina-agent` version. Until then, do not invent mail subcommands; use MCP tools for mailbox and message work.
+Direct CLI mail commands are available in current Lumina Agent builds, but older installed versions may not include them. If a CLI mail command fails with usage output, run `lumina-agent help` and fall back to MCP tools.
 
 Before acting on mail, call `list_mailboxes` to learn authorized mailboxes, permissions, and default sender state. If multiple sendable mailboxes exist and no default sender is configured, pass `accountId` explicitly or ask the user to reauthorize with a default sender.
 

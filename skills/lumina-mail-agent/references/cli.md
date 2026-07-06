@@ -89,6 +89,48 @@ Local config stores tokens in the system keychain when available. If keychain st
 
 ## Mail Commands
 
-Current stable CLI scope is auth, status, logout, token diagnostics, MCP config, and MCP stdio. Direct mailbox/message commands are planned but must not be assumed unless `lumina-agent help` or the installed package confirms them.
+Current Lumina Agent builds include direct mail commands backed by Lumina Mail MCP tools. Prefer MCP tools inside Codex, but use these commands for human shell workflows, scripts, and fallback troubleshooting.
 
-For mail work today, use MCP tools after CLI login and MCP setup.
+List authorized mailboxes:
+
+```bash
+lumina-agent mailboxes
+```
+
+List, search, and read messages:
+
+```bash
+lumina-agent messages list --account <accountId> --folder INBOX --take 20
+lumina-agent messages search "invoice" --account <accountId> --take 20
+lumina-agent messages read <messageId>
+```
+
+List and download attachments:
+
+```bash
+lumina-agent attachments list <messageId>
+lumina-agent attachments download <attachmentId> --output ./downloads
+lumina-agent attachments download <attachmentId> --output ./downloads --operation-id <operationId>
+```
+
+Create drafts, send, and reply:
+
+```bash
+lumina-agent drafts create --to user@example.com --subject "Subject" --text "Draft body"
+lumina-agent send --to user@example.com --subject "Subject" --text "Body"
+lumina-agent reply <messageId> --text "Reply body"
+```
+
+Update state:
+
+```bash
+lumina-agent mark <messageId> --read true
+lumina-agent mark <messageId> --flagged true
+lumina-agent archive <messageId>
+lumina-agent delete <messageId>
+lumina-agent delete <messageId> --operation-id <operationId>
+```
+
+Most commands support `--json` for scripting. If a write or risky attachment operation prints a confirmation URL, the user must confirm in Lumina Mail and then retry with `--operation-id`.
+
+Older installed versions may not include direct mail commands. If a command is missing, run `lumina-agent help`, then use MCP tools instead.
