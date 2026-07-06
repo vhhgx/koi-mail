@@ -15,6 +15,8 @@ assertIncludes(api, "ctx.set('x-lumina-attachment-preview'", 'preview safety hea
 assertIncludes(api, "action: 'attachment.upload'", 'upload audit')
 assertIncludes(api, "action: 'attachment.download'", 'download audit')
 assertIncludes(api, 'assertAttachmentDownloadAllowed(attachment)', 'download scan gate')
+assertIncludes(api, 'function inspectAttachmentPreviewLocal', 'pdf preview metadata helper')
+assertIncludes(api, 'pdfPageCount: typeof attachment.pdfPageCount ===', 'pdf metadata mapping')
 
 assertIncludes(api, "router.post('/api/send'", 'send route')
 assertIncludes(api, 'const uploadedAttachmentIds = normalizeAttachmentIdsLocal(body.draftAttachmentIds ?? [])', 'send accepts uploaded attachment ids')
@@ -22,7 +24,7 @@ assertIncludes(api, 'const uploadedAttachments = await getOutgoingAttachmentsByI
 assertIncludes(api, '...uploadedAttachments', 'send merges uploaded attachments')
 assertIncludes(api, 'assertOutgoingAttachmentLimitsLocal(outgoingMessage.attachments)', 'send enforces attachment limits')
 assertIncludes(api, '...summarizeOutgoingAttachmentsLocal(outgoingMessage.attachments)', 'send audit includes attachment summary')
-assertIncludes(api, 'attachments: message.attachments.map((attachment) => mapAttachmentRecord(attachment))', 'sent list returns attachments')
+assertIncludes(api, 'messages: await serializeSentMessages(messages)', 'sent list returns serialized attachments')
 assertIncludes(api, 'function summarizeOutgoingAttachmentsLocal(attachments: OutgoingAttachment[])', 'attachment send audit helper')
 
 assertIncludes(compose, "new XMLHttpRequest()", 'real upload progress transport')
@@ -51,6 +53,7 @@ assertIncludes(form, 'function confirmSend()', 'confirmed send action')
 assertIncludes(form, '<Dialog v-model:open="isSendConfirmOpen">', 'confirmation dialog')
 assertIncludes(form, '<DialogTitle>确认发送邮件</DialogTitle>', 'confirmation title')
 assertIncludes(form, 'sendSummary.pdfCount', 'confirmation displays pdf count')
+assertIncludes(form, 'attachmentPreviewLabel(attachment)', 'attachment preview metadata display')
 assertIncludes(form, 'formatAttachmentSize(sendSummary.totalBytes)', 'confirmation displays total size')
 assertIncludes(form, 'sendSummary.riskyAttachments', 'confirmation displays risky attachments')
 assertIncludes(form, '@click="confirmSend"', 'confirmation send button')
@@ -60,6 +63,7 @@ assertIncludes(form, 'aria-label="重新上传附件"', 'replace upload link in 
 assertIncludes(compose, 'async function replaceAttachment(index: number, file: File)', 'replace saved attachment action')
 
 assertIncludes(types, "status?: 'queued' | 'uploading' | 'scanning' | 'saved' | 'error' | 'blocked'", 'typed attachment lifecycle')
+assertIncludes(types, 'pdfPageCount?: number | null', 'typed pdf page count')
 assertIncludes(sentList, '<span>重新编辑</span>', 'failed send edit entry remains available')
 
 console.log('pdf send flow contract verification ok')
@@ -98,6 +102,8 @@ async function runPdfRuntimeVerification() {
     assertEqual(uploaded.filename, pdfFilename, 'uploaded pdf filename')
     assertEqual(uploaded.contentType, 'application/pdf', 'uploaded pdf content type')
     assertEqual(uploaded.downloadable, true, 'uploaded pdf is downloadable')
+    assertEqual(uploaded.pdfPageCount, 1, 'uploaded pdf page count')
+    assertEqual(uploaded.previewStatus, 'ready', 'uploaded pdf preview status')
     if (!['clean', 'skipped'].includes(uploaded.scanStatus || '')) {
       throw new Error(`unexpected uploaded scan status: ${uploaded.scanStatus || 'missing'}`)
     }
@@ -309,6 +315,8 @@ function assertDraftHasPdf(draft, attachmentId, filename) {
   assertEqual(attachment.filename, filename, 'draft pdf filename')
   assertEqual(attachment.contentType, 'application/pdf', 'draft pdf content type')
   assertEqual(attachment.downloadable, true, 'draft pdf downloadable')
+  assertEqual(attachment.pdfPageCount, 1, 'draft pdf page count')
+  assertEqual(attachment.previewStatus, 'ready', 'draft pdf preview status')
 }
 
 function assertSentHasPdf(message, filename) {
@@ -316,6 +324,7 @@ function assertSentHasPdf(message, filename) {
   if (!attachment) throw new Error('failed sent record does not include pdf attachment')
   assertEqual(attachment.contentType, 'application/pdf', 'failed sent pdf content type')
   assertEqual(attachment.downloadable, true, 'failed sent pdf downloadable')
+  assertEqual(attachment.pdfPageCount, 1, 'failed sent pdf page count')
 }
 
 function assertAuditAction(logs, action) {

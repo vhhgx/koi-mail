@@ -39,6 +39,7 @@ const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 const MAX_TOTAL_ATTACHMENT_BYTES = 50 * 1024 * 1024
 const MAX_ATTACHMENT_FILENAME_LENGTH = 255
 const MAX_CONCURRENT_ATTACHMENT_UPLOADS = 2
+let attachmentClientIdSequence = 0
 const HIGH_RISK_ATTACHMENT_EXTENSIONS = new Set([
   'app',
   'bat',
@@ -103,6 +104,13 @@ type UploadProgressSnapshot = {
   remainingSeconds: number | null
 }
 
+export type SentMessageFilters = {
+  status: 'all' | 'sent' | 'sent-local' | 'error'
+  hasAttachment: 'all' | 'true' | 'false'
+  hasPdf: 'all' | 'true' | 'false'
+  q: string
+}
+
 export async function useCompose() {
   const route = useRoute()
   const router = useRouter()
@@ -117,6 +125,12 @@ export async function useCompose() {
   const lastDraftSavedAt = ref<string | null>(null)
   const deletingDraftId = ref<string | null>(null)
   const retryingSentMessageId = ref<string | null>(null)
+  const sentFilters = ref<SentMessageFilters>({
+    status: 'all',
+    hasAttachment: 'all',
+    hasPdf: 'all',
+    q: '',
+  })
   const initializedQueryKey = ref('')
   const appliedDefaultSignatureKey = ref('')
   const compose = ref<ComposeState>(createEmptyCompose())
@@ -137,8 +151,13 @@ export async function useCompose() {
   const sentMessagesFetch = useFetch<SentMessagesResponse>('/api/sent', {
     query: computed(() => ({
       accountId: selectedAccountId.value ?? undefined,
+      status: sentFilters.value.status,
+      hasAttachment: sentFilters.value.hasAttachment === 'all' ? undefined : sentFilters.value.hasAttachment,
+      hasPdf: sentFilters.value.hasPdf === 'all' ? undefined : sentFilters.value.hasPdf,
+      q: sentFilters.value.q.trim() || undefined,
+      take: 20,
     })),
-    watch: [selectedAccountId],
+    watch: [selectedAccountId, sentFilters],
     default: () => ({ messages: [] }),
   })
   const draftMessagesFetch = useFetch<DraftMessagesResponse>('/api/drafts', {
@@ -169,7 +188,7 @@ export async function useCompose() {
 
   const accounts = computed(() => accountsData.value?.accounts ?? [])
   const composeAccount = computed(() => accounts.value.find((account) => account.id === composeAccountId.value) ?? null)
-  const sentMessages = computed(() => sentMessagesData.value?.messages.slice(0, 10) ?? [])
+  const sentMessages = computed(() => sentMessagesData.value?.messages ?? [])
   const draftMessages = computed(() => draftMessagesData.value?.drafts.slice(0, 10) ?? [])
   const contacts = computed(() => contactsData.value?.contacts ?? [])
   const signatures = computed(() => signaturesData.value?.signatures ?? [])
@@ -477,16 +496,23 @@ export async function useCompose() {
   async function retrySentMessage(message: SentMessageItem) {
     retryingSentMessageId.value = message.id
     try {
-      const response = await $fetch<{ messageId?: string, appendOnly?: boolean, remoteAppend?: { ok: boolean, folder?: string, error?: string } }>(`/api/sent/${message.id}/retry`, {
+      const response = await $fetch<{
+        message?: SentMessageItem
+        result?: { messageId?: string, appendOnly?: boolean, remoteAppend?: { ok: boolean, folder?: string, error?: string } }
+        messageId?: string
+        appendOnly?: boolean
+        remoteAppend?: { ok: boolean, folder?: string, error?: string }
+      }>(`/api/sent/${message.id}/retry`, {
         method: 'POST',
       })
-      operationNotice.value = response.appendOnly
-        ? response.remoteAppend?.ok
-          ? `已保存发送副本到 ${response.remoteAppend.folder ?? '已发送'}`
-          : `发送副本仍仅保存在本地${response.remoteAppend?.error ? `（${response.remoteAppend.error}）` : ''}`
-        : response.remoteAppend?.ok
-          ? `邮件已重新发送并保存到 ${response.remoteAppend.folder ?? '已发送'}`
-          : `邮件已重新发送；本地发送记录已更新${response.remoteAppend?.error ? `（${response.remoteAppend.error}）` : ''}`
+      const result = response.result ?? response
+      operationNotice.value = result.appendOnly
+        ? result.remoteAppend?.ok
+          ? `已保存发送副本到 ${result.remoteAppend.folder ?? '已发送'}`
+          : `发送副本仍仅保存在本地${result.remoteAppend?.error ? `（${result.remoteAppend.error}）` : ''}`
+        : result.remoteAppend?.ok
+          ? `邮件已重新发送并保存到 ${result.remoteAppend.folder ?? '已发送'}`
+          : `邮件已重新发送；本地发送记录已更新${result.remoteAppend?.error ? `（${result.remoteAppend.error}）` : ''}`
       await refreshSentMessages()
     } catch (error) {
       operationNotice.value = `重试失败：${getErrorMessage(error)}`
@@ -539,6 +565,7 @@ export async function useCompose() {
         nextTotal += file.size
       }
       return {
+        clientId: createAttachmentClientId(),
         filename: file.name || 'attachment',
         contentType: file.type || 'application/octet-stream',
         size: file.size,
@@ -617,6 +644,7 @@ export async function useCompose() {
     const currentTotal = accepted.reduce((total, item) => total + (item.size || 0), 0)
     const validationError = validateAttachmentFile(file, currentCount, currentTotal)
     const replacement = {
+      clientId: createAttachmentClientId(),
       filename: file.name || 'attachment',
       contentType: file.type || 'application/octet-stream',
       size: file.size,
@@ -926,6 +954,7 @@ export async function useCompose() {
     lastDraftSavedAt,
     deletingDraftId,
     retryingSentMessageId,
+    sentFilters,
     compose,
     sentMessages,
     draftMessages,
@@ -1082,6 +1111,7 @@ function sanitizeRecoveredCompose(value: ComposeState): ComposeState {
           .filter((attachment) => attachment && typeof attachment.filename === 'string' && typeof attachment.id === 'string')
           .map((attachment) => ({
             ...attachment,
+            clientId: typeof attachment.clientId === 'string' ? attachment.clientId : createAttachmentClientId(),
             contentBase64: undefined,
             status: attachment.status === 'blocked' ? 'blocked' : 'saved',
             progress: 100,
@@ -1101,9 +1131,13 @@ function mapStoredAttachmentToCompose(attachment: {
   scanStatus?: string | null
   scanVerdict?: string | null
   scanDetail?: string | null
+  pdfPageCount?: number | null
+  previewStatus?: string | null
+  previewError?: string | null
 }): ComposeState['attachments'][number] {
   const risk = classifyAttachmentRisk(attachment.filename, attachment.contentType)
   return {
+    clientId: createAttachmentClientId(),
     id: attachment.id,
     filename: attachment.filename,
     contentType: attachment.contentType,
@@ -1113,6 +1147,9 @@ function mapStoredAttachmentToCompose(attachment: {
     scanStatus: attachment.scanStatus,
     scanVerdict: attachment.scanVerdict,
     scanDetail: attachment.scanDetail,
+    pdfPageCount: attachment.pdfPageCount,
+    previewStatus: attachment.previewStatus,
+    previewError: attachment.previewError,
     status: attachment.scanStatus === 'infected' ? 'blocked' : 'saved',
     error: attachment.scanStatus === 'infected' ? attachment.scanDetail || '安全扫描发现风险，已阻止发送' : '',
     canRetry: false,
@@ -1171,8 +1208,14 @@ function getFileExtension(filename: string) {
   return dotIndex >= 0 ? lastSegment.slice(dotIndex + 1) : ''
 }
 
-function getAttachmentRetryKey(attachment: Pick<ComposeState['attachments'][number], 'filename' | 'size' | 'contentType'>) {
+function getAttachmentRetryKey(attachment: Pick<ComposeState['attachments'][number], 'clientId' | 'filename' | 'size' | 'contentType'>) {
+  if (attachment.clientId) return attachment.clientId
   return `${attachment.filename}:${attachment.size}:${attachment.contentType}`
+}
+
+function createAttachmentClientId() {
+  attachmentClientIdSequence += 1
+  return `attachment-${Date.now().toString(36)}-${attachmentClientIdSequence.toString(36)}`
 }
 
 async function runLimitedAttachmentUploads(total: number, upload: (index: number) => Promise<void>) {
@@ -1252,6 +1295,9 @@ function uploadAttachmentFile(accountId: string, file: File, onProgress?: (progr
     scanStatus?: string | null
     scanVerdict?: string | null
     scanDetail?: string | null
+    pdfPageCount?: number | null
+    previewStatus?: string | null
+    previewError?: string | null
   }>((resolve, reject) => {
     const request = new XMLHttpRequest()
     request.open('POST', '/api/attachments')
@@ -1301,6 +1347,9 @@ function uploadAttachmentFile(accountId: string, file: File, onProgress?: (progr
         scanStatus?: string | null
         scanVerdict?: string | null
         scanDetail?: string | null
+        pdfPageCount?: number | null
+        previewStatus?: string | null
+        previewError?: string | null
       } }).attachment
       if (!attachment?.id) {
         reject(new Error('附件上传失败'))

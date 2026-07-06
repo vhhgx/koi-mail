@@ -3,7 +3,7 @@ import { assertWritableAccount } from '../../utils/message-list-validation'
 import { normalizeDraftPatchPayload } from '../../utils/message-validation'
 import { createApiError, throwNotFoundForMissingRecord } from '../../utils/route-errors'
 import { requireAccountPermission } from '../../utils/auth'
-import { attachDraftAttachmentIds, attachmentRecordsToMetadata, replaceDraftAttachments } from '../../utils/attachments'
+import { attachDraftAttachmentIds, attachmentRecordsToMetadata, getAttachmentContentHash, inspectAttachmentPreview, replaceDraftAttachments, scanAttachmentContent } from '../../utils/attachments'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
@@ -45,6 +45,8 @@ export default defineEventHandler(async (event) => {
       },
     })
     for (const attachment of attachments) {
+      const scan = await scanAttachmentContent(attachment.filename, attachment.contentType, attachment.content)
+      const preview = inspectAttachmentPreview(attachment.filename, attachment.contentType, attachment.content)
       await prisma.mailAttachment.create({
         data: {
           accountId: nextAccountId,
@@ -54,6 +56,9 @@ export default defineEventHandler(async (event) => {
           contentType: attachment.contentType,
           size: attachment.size,
           content: attachment.content,
+          contentHash: getAttachmentContentHash(attachment.content),
+          ...scan,
+          ...preview,
         },
       })
     }

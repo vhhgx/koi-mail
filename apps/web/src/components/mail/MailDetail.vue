@@ -18,6 +18,8 @@ import {
 import { formatAttachmentSize, formatEmailDate } from '~/composables/useMailFormatters'
 import type { AccountSummary, EmailDetail, EmailListItem, TicketHistoryItem } from '~/types/mail'
 
+type MailAttachmentItem = NonNullable<EmailDetail['attachments']>[number]
+
 const props = defineProps<{
   selectedEmail: EmailDetail | EmailListItem | null
   ticketHistory: TicketHistoryItem[]
@@ -183,6 +185,20 @@ const safePreviewContentTypes = new Set([
   'text/plain',
 ])
 
+const attachmentGroups = computed(() => {
+  const groups = [
+    { key: 'pdf', label: 'PDF', items: [] as MailAttachmentItem[] },
+    { key: 'image', label: '图片', items: [] as MailAttachmentItem[] },
+    { key: 'archive', label: '压缩包', items: [] as MailAttachmentItem[] },
+    { key: 'other', label: '其他', items: [] as MailAttachmentItem[] },
+  ]
+  const byKey = new Map(groups.map((group) => [group.key, group]))
+  for (const attachment of props.selectedEmail?.attachments ?? []) {
+    byKey.get(attachmentTypeGroup(attachment))?.items.push(attachment)
+  }
+  return groups.filter((group) => group.items.length)
+})
+
 function attachmentRisk(filename: string, contentType: string) {
   const extension = getFileExtension(filename)
   const normalizedContentType = contentType.toLowerCase()
@@ -233,8 +249,37 @@ function attachmentScanClass(status?: string | null) {
   return 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-200'
 }
 
-function canPreviewAttachment(contentType: string) {
-  return safePreviewContentTypes.has(contentType.toLowerCase())
+function canPreviewAttachment(attachment: MailAttachmentItem) {
+  return safePreviewContentTypes.has((attachment.contentType || '').toLowerCase())
+    && attachment.previewStatus !== 'error'
+    && attachment.previewStatus !== 'unavailable'
+}
+
+function isPdfAttachment(attachment: MailAttachmentItem) {
+  return (attachment.contentType || '').toLowerCase() === 'application/pdf'
+    || (attachment.filename || '').toLowerCase().endsWith('.pdf')
+}
+
+function attachmentPreviewLabel(attachment: MailAttachmentItem) {
+  if (!isPdfAttachment(attachment)) return ''
+  if (attachment.previewStatus === 'ready' && attachment.pdfPageCount) return `PDF ${attachment.pdfPageCount} 页`
+  if (attachment.previewStatus === 'error') return 'PDF 预览解析失败'
+  if (attachment.previewStatus === 'unavailable') return 'PDF 内容不可预览'
+  return 'PDF'
+}
+
+function attachmentTypeGroup(attachment: MailAttachmentItem) {
+  const contentType = (attachment.contentType || '').toLowerCase()
+  const extension = getFileExtension(attachment.filename || '')
+  if (isPdfAttachment(attachment)) return 'pdf'
+  if (contentType.startsWith('image/')) return 'image'
+  if (watchedAttachmentExtensions.has(extension)
+    || contentType === 'application/zip'
+    || contentType === 'application/gzip'
+    || contentType === 'application/x-7z-compressed'
+    || contentType === 'application/x-rar-compressed'
+    || contentType === 'application/x-tar') return 'archive'
+  return 'other'
 }
 
 function getFileExtension(filename: string) {
@@ -348,77 +393,95 @@ function getFileExtension(filename: string) {
               <ShieldAlert class="mt-0.5 h-4 w-4 shrink-0" />
               <span class="text-pretty">附件来自邮件外部输入，Lumina 默认以下载方式打开；只有白名单类型可作为安全预览候选，未知类型不内嵌预览。</span>
             </div>
-            <div
-              v-for="attachment in props.selectedEmail.attachments"
-              :key="`${attachment.filename}-${attachment.size}`"
-              class="flex min-w-0 items-center justify-between gap-3 rounded-lg border border-border/60 bg-slate-50 px-3 py-2 dark:bg-white/5"
-            >
-              <div class="flex min-w-0 items-start gap-2">
-                <Paperclip class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-                <div class="min-w-0">
-                  <div class="flex min-w-0 flex-wrap items-center gap-2">
-                    <div class="truncate text-sm font-medium">{{ attachment.filename || '附件' }}</div>
-                    <Badge
-                      v-if="attachmentRisk(attachment.filename || '附件', attachment.contentType || '')"
-                      variant="secondary"
-                      class="h-5 rounded-md px-1.5 text-[10px]"
-                      :class="attachmentRisk(attachment.filename || '附件', attachment.contentType || '')?.level === 'danger' ? 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-200' : 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-200'"
+            <section v-for="group in attachmentGroups" :key="group.key" class="grid gap-2">
+              <div class="flex items-center justify-between gap-3 px-1 text-xs font-medium text-muted-foreground">
+                <span>{{ group.label }}</span>
+                <span class="tabular-nums">{{ group.items.length }}</span>
+              </div>
+              <div class="grid gap-2">
+                <div
+                  v-for="attachment in group.items"
+                  :key="attachment.id || `${attachment.filename}-${attachment.size}`"
+                  class="flex min-w-0 items-center justify-between gap-3 rounded-lg border border-border/60 bg-slate-50 px-3 py-2 dark:bg-white/5"
+                >
+                  <div class="flex min-w-0 items-start gap-2">
+                    <Paperclip class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                    <div class="min-w-0">
+                      <div class="flex min-w-0 flex-wrap items-center gap-2">
+                        <div class="truncate text-sm font-medium">{{ attachment.filename || '附件' }}</div>
+                        <Badge
+                          v-if="attachmentPreviewLabel(attachment)"
+                          variant="secondary"
+                          class="h-5 rounded-md bg-sky-100 px-1.5 text-[10px] text-sky-700 dark:bg-sky-500/15 dark:text-sky-200"
+                        >
+                          {{ attachmentPreviewLabel(attachment) }}
+                        </Badge>
+                        <Badge
+                          v-if="attachmentRisk(attachment.filename || '附件', attachment.contentType || '')"
+                          variant="secondary"
+                          class="h-5 rounded-md px-1.5 text-[10px]"
+                          :class="attachmentRisk(attachment.filename || '附件', attachment.contentType || '')?.level === 'danger' ? 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-200' : 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-200'"
+                        >
+                          {{ attachmentRisk(attachment.filename || '附件', attachment.contentType || '')?.label }}
+                        </Badge>
+                        <Badge
+                          variant="secondary"
+                          class="h-5 rounded-md px-1.5 text-[10px]"
+                          :class="attachmentScanClass(attachment.scanStatus)"
+                        >
+                          {{ attachmentScanLabel(attachment.scanStatus) }}
+                        </Badge>
+                      </div>
+                      <div class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                        <span class="truncate">{{ attachment.contentType || '未知类型' }}</span>
+                        <span>/</span>
+                        <span>{{ canPreviewAttachment(attachment) ? '白名单预览候选' : '默认下载，不内嵌预览' }}</span>
+                      </div>
+                      <div
+                        v-if="attachmentRisk(attachment.filename || '附件', attachment.contentType || '')"
+                        class="mt-1 text-xs"
+                        :class="attachmentRisk(attachment.filename || '附件', attachment.contentType || '')?.level === 'danger' ? 'text-red-600 dark:text-red-300' : 'text-amber-700 dark:text-amber-300'"
+                      >
+                        {{ attachmentRisk(attachment.filename || '附件', attachment.contentType || '')?.message }}
+                      </div>
+                      <div v-if="attachment.previewStatus === 'error' || attachment.previewStatus === 'unavailable'" class="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                        {{ attachment.previewError || '预览不可用，仍可下载原文件。' }}
+                      </div>
+                      <div v-if="attachment.scanStatus === 'infected'" class="mt-1 text-xs text-red-600 dark:text-red-300">
+                        {{ attachment.scanDetail || '安全扫描发现风险，已阻止下载和发送。' }}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="shrink-0 text-xs tabular-nums text-muted-foreground">
+                    {{ formatAttachmentSize(attachment.size) }}
+                  </div>
+                  <div v-if="attachment.id && attachment.downloadable" class="flex shrink-0 items-center gap-1">
+                    <a
+                      v-if="canPreviewAttachment(attachment)"
+                      :href="`/api/attachments/${attachment.id}?preview=1`"
+                      class="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-2 text-xs font-medium hover:bg-muted"
+                      target="_blank"
+                      rel="noopener noreferrer"
                     >
-                      {{ attachmentRisk(attachment.filename || '附件', attachment.contentType || '')?.label }}
-                    </Badge>
-                    <Badge
-                      variant="secondary"
-                      class="h-5 rounded-md px-1.5 text-[10px]"
-                      :class="attachmentScanClass(attachment.scanStatus)"
+                      <Eye class="h-3.5 w-3.5" />
+                      预览
+                    </a>
+                    <a
+                      :href="`/api/attachments/${attachment.id}`"
+                      class="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-2 text-xs font-medium hover:bg-muted"
+                      target="_blank"
+                      rel="noopener noreferrer"
                     >
-                      {{ attachmentScanLabel(attachment.scanStatus) }}
-                    </Badge>
+                      <Download class="h-3.5 w-3.5" />
+                      下载
+                    </a>
                   </div>
-                  <div class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                    <span class="truncate">{{ attachment.contentType || '未知类型' }}</span>
-                    <span>/</span>
-                    <span>{{ canPreviewAttachment(attachment.contentType || '') ? '白名单预览候选' : '默认下载，不内嵌预览' }}</span>
-                  </div>
-                  <div
-                    v-if="attachmentRisk(attachment.filename || '附件', attachment.contentType || '')"
-                    class="mt-1 text-xs"
-                    :class="attachmentRisk(attachment.filename || '附件', attachment.contentType || '')?.level === 'danger' ? 'text-red-600 dark:text-red-300' : 'text-amber-700 dark:text-amber-300'"
-                  >
-                    {{ attachmentRisk(attachment.filename || '附件', attachment.contentType || '')?.message }}
-                  </div>
-                  <div v-if="attachment.scanStatus === 'infected'" class="mt-1 text-xs text-red-600 dark:text-red-300">
-                    {{ attachment.scanDetail || '安全扫描发现风险，已阻止下载和发送。' }}
+                  <div v-else class="max-w-36 shrink-0 text-right text-xs text-muted-foreground">
+                    {{ attachment.downloadUnavailableReason || '不可下载' }}
                   </div>
                 </div>
               </div>
-              <div class="shrink-0 text-xs tabular-nums text-muted-foreground">
-                {{ formatAttachmentSize(attachment.size) }}
-              </div>
-              <div v-if="attachment.id && attachment.downloadable" class="flex shrink-0 items-center gap-1">
-                <a
-                  v-if="canPreviewAttachment(attachment.contentType || '')"
-                  :href="`/api/attachments/${attachment.id}?preview=1`"
-                  class="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-2 text-xs font-medium hover:bg-muted"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <Eye class="h-3.5 w-3.5" />
-                  预览
-                </a>
-                <a
-                  :href="`/api/attachments/${attachment.id}`"
-                  class="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-2 text-xs font-medium hover:bg-muted"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <Download class="h-3.5 w-3.5" />
-                  下载
-                </a>
-              </div>
-              <div v-else class="max-w-36 shrink-0 text-right text-xs text-muted-foreground">
-                {{ attachment.downloadUnavailableReason || '不可下载' }}
-              </div>
-            </div>
+            </section>
           </div>
 
           <form

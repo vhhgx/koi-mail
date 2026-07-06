@@ -1,35 +1,24 @@
 import { prisma } from '../utils/prisma'
-import { normalizeMessageListQuery } from '../utils/message-list-validation'
 import { getAuthorizedAccountIds, requireAccountPermission, requireUser } from '../utils/auth'
-import { attachmentRecordsToMetadata } from '../utils/attachments'
+import { buildSentMessageWhere, normalizeSentMessageFilters, sentMessageInclude, serializeSentMessages } from '../utils/sent-messages'
 
 export default defineEventHandler(async (event) => {
   const user = await requireUser(event)
-  const { accountId, take } = normalizeMessageListQuery(getQuery(event))
+  const filters = normalizeSentMessageFilters(getQuery(event))
   const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canSend')
 
-  if (accountId) {
-    await requireAccountPermission(event, accountId, 'canSend')
+  if (filters.accountId) {
+    await requireAccountPermission(event, filters.accountId, 'canSend')
   } else if (authorizedAccountIds && !authorizedAccountIds.length) {
     return { messages: [] }
   }
 
   const messages = await prisma.sentMessage.findMany({
-    where: accountId ? { accountId } : authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {},
+    where: buildSentMessageWhere(filters, authorizedAccountIds),
     orderBy: { sentAt: 'desc' },
-    take,
-    include: {
-      attachments: true,
-      account: {
-        select: {
-          id: true,
-          email: true,
-          provider: true,
-          displayName: true,
-        },
-      },
-    },
+    take: filters.take,
+    include: sentMessageInclude,
   })
 
-  return { messages: messages.map((message) => ({ ...message, attachments: attachmentRecordsToMetadata(message.attachments) })) }
+  return { messages: await serializeSentMessages(messages) }
 })

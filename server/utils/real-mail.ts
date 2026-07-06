@@ -21,6 +21,7 @@ import { getCachedSystemSettings } from './system-settings'
 import { applyRulesForEmail } from './mail-rules'
 import { triggerNotificationsForEmail } from './notifications'
 import { createApiError } from './route-errors'
+import { createSentMessageAttempt } from './sent-messages'
 
 type AccountInput = {
   email: string
@@ -877,8 +878,12 @@ export async function sendMail(input: {
     if (sentMessageId) {
       await replaceSentAttachments(sentMessageId, account.id, deliveryInput.attachments ?? [])
     }
+    if (options.sentMessageId && sentMessageId) {
+      await markSentRetryJobSuccess(sentMessageId, 'mail.send').catch(() => undefined)
+    }
+    let appendRetryJobId: string | null = null
     if (!appendResult.ok && sentMessageId) {
-      await enqueueRetryJob({
+      const retryJob = await enqueueRetryJob({
         type: 'mail.appendSent',
         dedupeKey: `mail.appendSent:${sentMessageId}`,
         accountId: account.id,
@@ -891,6 +896,20 @@ export async function sendMail(input: {
           messageId: info.messageId,
         },
         lastError: appendResult.error,
+      }).catch(() => undefined)
+      appendRetryJobId = retryJob?.id ?? null
+    }
+    if (sentMessageId) {
+      await createSentMessageAttempt({
+        sentMessageId,
+        accountId: account.id,
+        mode: options.sentMessageId ? 'retry-send' : 'initial-send',
+        status: appendResult.ok ? 'success' : 'sent-local',
+        error: appendResult.ok ? null : appendResult.error,
+        smtpResponse: getSmtpResponse(info),
+        startedAt,
+        finishedAt: new Date(),
+        retryJobId: appendRetryJobId,
       }).catch(() => undefined)
     }
 
@@ -941,7 +960,7 @@ export async function sendMail(input: {
     }
     if (failedSentMessageId) {
       await replaceSentAttachments(failedSentMessageId, account.id, input.attachments ?? [])
-      await enqueueRetryJob({
+      const retryJob = await enqueueRetryJob({
         type: 'mail.send',
         dedupeKey: `mail.send:${failedSentMessageId}`,
         accountId: account.id,
@@ -954,6 +973,17 @@ export async function sendMail(input: {
           attachmentCount: input.attachments?.length ?? 0,
         },
         lastError: message,
+      }).catch(() => undefined)
+      await createSentMessageAttempt({
+        sentMessageId: failedSentMessageId,
+        accountId: account.id,
+        mode: options.sentMessageId ? 'retry-send' : 'initial-send',
+        status: 'error',
+        error: message,
+        smtpResponse: null,
+        startedAt,
+        finishedAt: new Date(),
+        retryJobId: retryJob?.id ?? null,
       }).catch(() => undefined)
     }
     await prisma.account.update({
@@ -985,6 +1015,7 @@ export async function retrySentMessage(sentMessageId: string) {
   }
 
   if (message.status === 'sent-local' && message.messageId) {
+    const startedAt = new Date()
     const account = await prisma.account.findUniqueOrThrow({
       where: { id: message.accountId },
     })
@@ -1009,6 +1040,33 @@ export async function retrySentMessage(sentMessageId: string) {
         error: appendResult.ok ? null : appendResult.error,
       },
     })
+    const retryJob = appendResult.ok
+      ? await markSentRetryJobSuccess(sentMessageId, 'mail.appendSent').catch(() => undefined)
+      : await enqueueRetryJob({
+          type: 'mail.appendSent',
+          dedupeKey: `mail.appendSent:${sentMessageId}`,
+          accountId: account.id,
+          targetType: 'sentMessage',
+          targetId: sentMessageId,
+          payload: { sentMessageId },
+          summary: {
+            to: input.to,
+            subject: input.subject,
+            messageId: message.messageId,
+          },
+          lastError: appendResult.error,
+        }).catch(() => undefined)
+    await createSentMessageAttempt({
+      sentMessageId,
+      accountId: account.id,
+      mode: 'retry-append',
+      status: appendResult.ok ? 'success' : 'error',
+      error: appendResult.ok ? null : appendResult.error,
+      smtpResponse: appendResult.ok ? `Appended to ${appendResult.folder ?? 'Sent'}` : null,
+      startedAt,
+      finishedAt: new Date(),
+      retryJobId: retryJob?.id ?? null,
+    }).catch(() => undefined)
 
     return {
       ok: appendResult.ok,
@@ -1037,6 +1095,23 @@ function assertCanSendMail(account: Account) {
   if (isDemoAccount(account)) {
     throw createApiError(400, 'DEMO_ACCOUNT_SEND_FORBIDDEN', '演示邮箱不能发送真实邮件')
   }
+}
+
+function getSmtpResponse(info: SentMessageInfo) {
+  const response = (info as { response?: unknown }).response
+  return typeof response === 'string' ? response : null
+}
+
+async function markSentRetryJobSuccess(sentMessageId: string, type: 'mail.send' | 'mail.appendSent') {
+  return await prisma.retryJob.update({
+    where: { dedupeKey: `${type}:${sentMessageId}` },
+    data: {
+      status: 'success',
+      lockedAt: null,
+      finishedAt: new Date(),
+      lastError: null,
+    },
+  })
 }
 
 function createOAuthReconnectError(message: string) {

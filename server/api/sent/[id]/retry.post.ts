@@ -3,6 +3,7 @@ import { createApiError, throwNotFoundForMissingRecord } from '../../../utils/ro
 import { prisma } from '../../../utils/prisma'
 import { requireAccountPermission } from '../../../utils/auth'
 import { auditFailure, auditSuccess, errorSummary } from '../../../utils/audit'
+import { sentMessageInclude, serializeSentMessage } from '../../../utils/sent-messages'
 
 export default defineEventHandler(async (event) => {
   const id = getRouterParam(event, 'id')
@@ -32,7 +33,14 @@ export default defineEventHandler(async (event) => {
       targetId: id,
       accountId: message.accountId,
     })
-    return result
+    const updatedMessage = await prisma.sentMessage.findUniqueOrThrow({
+      where: { id },
+      include: sentMessageInclude,
+    })
+    return {
+      message: await serializeSentMessage(updatedMessage),
+      result,
+    }
   } catch (error) {
     await auditFailure(event, {
       actorType: 'user',

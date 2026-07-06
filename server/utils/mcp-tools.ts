@@ -305,7 +305,7 @@ async function readMessage({ event, agent }: McpContext, args: Record<string, un
   const email = await prisma.email.findUnique({
     where: { id },
     include: {
-      attachments: { select: { id: true, filename: true, contentType: true, size: true, disposition: true } },
+      attachments: { select: { id: true, filename: true, contentType: true, size: true, disposition: true, pdfPageCount: true, previewStatus: true, previewError: true } },
       account: { select: { id: true, email: true, provider: true, displayName: true } },
     },
   })
@@ -336,7 +336,7 @@ async function listAttachments({ event, agent }: McpContext, args: Record<string
   const { accountId } = await assertAgentEmailPermission(event, agent, emailId, 'canRead')
   const attachments = await prisma.mailAttachment.findMany({
     where: { emailId },
-    select: { id: true, filename: true, contentType: true, size: true, disposition: true, content: true, scanStatus: true, scanVerdict: true, scanDetail: true },
+    select: { id: true, filename: true, contentType: true, size: true, disposition: true, content: true, scanStatus: true, scanVerdict: true, scanDetail: true, pdfPageCount: true, previewStatus: true, previewError: true },
   })
   await auditAgentSuccess(event, agent, {
     action: 'mcp.list_attachments',

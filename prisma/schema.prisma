@@ -611,8 +611,30 @@ model SentMessage {
 
   account     Account          @relation(fields: [accountId], references: [id], onDelete: Cascade)
   attachments MailAttachment[]
+  attempts    SentMessageAttempt[]
 
   @@index([accountId, sentAt(sort: Desc)])
+}
+
+model SentMessageAttempt {
+  id            String    @id @default(cuid())
+  sentMessageId String
+  accountId     String
+  mode          String
+  status        String
+  error         String?
+  smtpResponse  String?
+  startedAt     DateTime
+  finishedAt    DateTime?
+  retryJobId    String?
+  createdAt     DateTime  @default(now())
+
+  sentMessage SentMessage @relation(fields: [sentMessageId], references: [id], onDelete: Cascade)
+
+  @@index([sentMessageId, startedAt(sort: Desc)])
+  @@index([accountId, startedAt(sort: Desc)])
+  @@index([status, startedAt(sort: Desc)])
+  @@index([retryJobId])
 }
 
 model DraftMessage {
@@ -649,6 +671,9 @@ model MailAttachment {
   scanVerdict    String?
   scanDetail     String?
   scannedAt      DateTime?
+  pdfPageCount   Int?
+  previewStatus  String?
+  previewError   String?
   contentId      String?
   disposition    String?
   createdAt      DateTime @default(now())

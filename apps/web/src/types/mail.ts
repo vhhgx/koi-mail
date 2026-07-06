@@ -83,10 +83,13 @@ export type EmailListItem = {
     size: number | null
     downloadable?: boolean
     downloadUnavailableReason?: string | null
-    scanStatus?: string | null
-    scanVerdict?: string | null
-    scanDetail?: string | null
-  }>
+	    scanStatus?: string | null
+	    scanVerdict?: string | null
+	    scanDetail?: string | null
+	    pdfPageCount?: number | null
+	    previewStatus?: string | null
+	    previewError?: string | null
+	  }>
   remoteImages?: Array<{
     url: string
   }>
@@ -233,6 +236,30 @@ export type SentMessageItem = {
   status: string
   error?: string | null
   sentAt: string
+  attachmentCount?: number
+  pdfCount?: number
+  retryCount?: number
+  nextRetryAt?: string | null
+  lastRetryAt?: string | null
+  retryJob?: {
+    id: string
+    type: string
+    status: string
+    attemptCount: number
+    maxAttempts: number
+    nextRunAt: string
+    lastError?: string | null
+  } | null
+  attempts?: Array<{
+    id: string
+    mode: string
+    status: string
+    error?: string | null
+    smtpResponse?: string | null
+    startedAt: string
+    finishedAt?: string | null
+    retryJobId?: string | null
+  }>
   attachments?: Array<{
     id?: string
     filename: string
@@ -240,10 +267,13 @@ export type SentMessageItem = {
     size: number | null
     downloadable?: boolean
     downloadUnavailableReason?: string | null
-    scanStatus?: string | null
-    scanVerdict?: string | null
-    scanDetail?: string | null
-  }>
+	    scanStatus?: string | null
+	    scanVerdict?: string | null
+	    scanDetail?: string | null
+	    pdfPageCount?: number | null
+	    previewStatus?: string | null
+	    previewError?: string | null
+	  }>
 }
 
 export type SentMessagesResponse = {
@@ -266,10 +296,13 @@ export type DraftMessageItem = {
     size: number | null
     downloadable?: boolean
     downloadUnavailableReason?: string | null
-    scanStatus?: string | null
-    scanVerdict?: string | null
-    scanDetail?: string | null
-  }>
+	    scanStatus?: string | null
+	    scanVerdict?: string | null
+	    scanDetail?: string | null
+	    pdfPageCount?: number | null
+	    previewStatus?: string | null
+	    previewError?: string | null
+	  }>
   createdAt: string
   updatedAt: string
 }
@@ -286,8 +319,9 @@ export type ComposeState = {
   subject: string
   bodyText: string
   bodyHtml: string
-    attachments: Array<{
-    id?: string
+	  attachments: Array<{
+	    clientId?: string
+	    id?: string
     filename: string
     contentType: string
     size: number
@@ -303,10 +337,13 @@ export type ComposeState = {
     uploadedAt?: string
     riskLevel?: 'warning' | 'danger'
     riskReason?: string
-    scanStatus?: string | null
-    scanVerdict?: string | null
-    scanDetail?: string | null
-  }>
+	    scanStatus?: string | null
+	    scanVerdict?: string | null
+	    scanDetail?: string | null
+	    pdfPageCount?: number | null
+	    previewStatus?: string | null
+	    previewError?: string | null
+	  }>
   inReplyTo?: string
   references?: string[]
 }

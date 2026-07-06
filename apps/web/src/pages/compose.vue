@@ -13,6 +13,7 @@ const {
   draftSaveLabel,
   deletingDraftId,
   retryingSentMessageId,
+  sentFilters,
   compose,
   sentMessages,
   draftMessages,
@@ -147,6 +148,7 @@ function draftStatusClass(status: string) {
           <SentList
             :sent-messages="sentMessages"
             :retrying-sent-message-id="retryingSentMessageId"
+            v-model:filters="sentFilters"
             @retry="retrySentMessage"
             @edit="editSentMessage"
           />

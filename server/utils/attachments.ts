@@ -2,9 +2,9 @@ import type { MailAttachment } from '@prisma/client'
 import type { Attachment } from 'mailparser'
 import { createHash } from 'node:crypto'
 import { createConnection } from 'node:net'
-import { prisma } from './prisma'
-import { createApiError } from './route-errors'
-import { getCachedSystemSettings } from './system-settings'
+import { prisma } from './prisma.js'
+import { createApiError } from './route-errors.js'
+import { getCachedSystemSettings } from './system-settings.js'
 
 export const MAX_ATTACHMENT_COUNT = 20
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
@@ -23,6 +23,9 @@ export type AttachmentMetadata = {
   scanStatus?: string | null
   scanVerdict?: string | null
   scanDetail?: string | null
+  pdfPageCount?: number | null
+  previewStatus?: string | null
+  previewError?: string | null
 }
 
 export type StoredAttachmentInput = {
@@ -60,6 +63,12 @@ type ScanResult = {
   scanVerdict: string
   scanDetail: string | null
   scannedAt: Date
+}
+
+type PreviewMetadata = {
+  pdfPageCount: number | null
+  previewStatus: 'ready' | 'error' | 'unavailable' | null
+  previewError: string | null
 }
 
 type ClamAvConfig = {
@@ -124,6 +133,7 @@ export async function createUploadedDraftAttachment(accountId: string, input: Ou
   const [attachment] = normalizeOutgoingAttachments([input])
   const contentHash = getAttachmentContentHash(attachment.content)
   const scan = await scanAttachmentContent(attachment.filename, attachment.contentType, attachment.content)
+  const preview = inspectAttachmentPreview(attachment.filename, attachment.contentType, attachment.content)
 
   const existing = await prisma.mailAttachment.findFirst({
     where: {
@@ -144,6 +154,7 @@ export async function createUploadedDraftAttachment(accountId: string, input: Ou
         filename: attachment.filename,
         contentType: attachment.contentType,
         ...scan,
+        ...preview,
       },
     })
   }
@@ -158,6 +169,7 @@ export async function createUploadedDraftAttachment(accountId: string, input: Ou
       content: attachment.content,
       contentHash,
       ...scan,
+      ...preview,
     },
   })
 }
@@ -248,6 +260,7 @@ export async function replaceEmailAttachments(emailId: string, accountId: string
     }
 
     const scan = await scanAttachmentContent(attachment.filename, attachment.contentType, attachment.content)
+    const preview = inspectAttachmentPreview(attachment.filename, attachment.contentType, attachment.content)
     const record = await prisma.mailAttachment.create({
       data: {
         accountId,
@@ -259,6 +272,7 @@ export async function replaceEmailAttachments(emailId: string, accountId: string
         content: attachment.content,
         contentHash: getAttachmentContentHash(attachment.content),
         ...scan,
+        ...preview,
         contentId: attachment.contentId,
         disposition: attachment.disposition,
       },
@@ -274,6 +288,7 @@ export async function replaceDraftAttachments(draftMessageId: string, accountId:
 
   for (const attachment of attachments) {
     const scan = await scanAttachmentContent(attachment.filename, attachment.contentType, attachment.content)
+    const preview = inspectAttachmentPreview(attachment.filename, attachment.contentType, attachment.content)
     await prisma.mailAttachment.create({
       data: {
         accountId,
@@ -285,6 +300,7 @@ export async function replaceDraftAttachments(draftMessageId: string, accountId:
         content: attachment.content,
         contentHash: getAttachmentContentHash(attachment.content),
         ...scan,
+        ...preview,
       },
     })
   }
@@ -295,6 +311,7 @@ export async function replaceSentAttachments(sentMessageId: string, accountId: s
 
   for (const attachment of attachments) {
     const scan = await scanAttachmentContent(attachment.filename, attachment.contentType, attachment.content)
+    const preview = inspectAttachmentPreview(attachment.filename, attachment.contentType, attachment.content)
     await prisma.mailAttachment.create({
       data: {
         accountId,
@@ -306,12 +323,13 @@ export async function replaceSentAttachments(sentMessageId: string, accountId: s
         content: attachment.content,
         contentHash: getAttachmentContentHash(attachment.content),
         ...scan,
+        ...preview,
       },
     })
   }
 }
 
-export function attachmentRecordsToMetadata(records: Pick<MailAttachment, 'id' | 'filename' | 'contentType' | 'size' | 'content' | 'scanStatus' | 'scanVerdict' | 'scanDetail'>[]): AttachmentMetadata[] {
+export function attachmentRecordsToMetadata(records: Pick<MailAttachment, 'id' | 'filename' | 'contentType' | 'size' | 'content' | 'scanStatus' | 'scanVerdict' | 'scanDetail' | 'pdfPageCount' | 'previewStatus' | 'previewError'>[]): AttachmentMetadata[] {
   const maxBytes = getCachedSystemSettings().maxAttachmentDownloadBytes
   return records.map((record) => ({
     id: record.id,
@@ -323,6 +341,9 @@ export function attachmentRecordsToMetadata(records: Pick<MailAttachment, 'id' |
     scanStatus: record.scanStatus,
     scanVerdict: record.scanVerdict,
     scanDetail: record.scanDetail,
+    pdfPageCount: record.pdfPageCount,
+    previewStatus: record.previewStatus,
+    previewError: record.previewError,
   }))
 }
 
@@ -349,6 +370,7 @@ export function outgoingAttachmentsToMetadata(attachments: OutgoingAttachment[])
     size: attachment.size,
     downloadable: true,
     downloadUnavailableReason: null,
+    ...inspectAttachmentPreview(attachment.filename, attachment.contentType, attachment.content),
   }))
 }
 
@@ -410,6 +432,7 @@ export function assertOutgoingAttachmentLimits(attachments: OutgoingAttachment[]
 }
 
 function toMetadata(attachment: StoredAttachmentInput, id: string | null): AttachmentMetadata {
+  const preview = inspectAttachmentPreview(attachment.filename, attachment.contentType, attachment.content)
   return {
     ...(id ? { id } : {}),
     filename: attachment.filename,
@@ -417,7 +440,47 @@ function toMetadata(attachment: StoredAttachmentInput, id: string | null): Attac
     size: Number.isFinite(attachment.size) ? attachment.size : null,
     downloadable: Boolean(id),
     downloadUnavailableReason: id ? null : '内容不可用',
+    ...preview,
   }
+}
+
+export function inspectAttachmentPreview(filename: string, contentType: string, content: Buffer | null): PreviewMetadata {
+  if (!isPdfAttachment(filename, contentType)) {
+    return { pdfPageCount: null, previewStatus: null, previewError: null }
+  }
+  if (!content) {
+    return { pdfPageCount: null, previewStatus: 'unavailable', previewError: 'PDF 内容未保存，无法预览' }
+  }
+  const pageCount = extractPdfPageCount(content)
+  if (pageCount > 0) {
+    return { pdfPageCount: pageCount, previewStatus: 'ready', previewError: null }
+  }
+  return { pdfPageCount: null, previewStatus: 'error', previewError: '无法解析 PDF 页数，仍可下载原文件' }
+}
+
+function isPdfAttachment(filename: string, contentType: string) {
+  return contentType.toLowerCase().split(';')[0].trim() === 'application/pdf'
+    || filename.toLowerCase().endsWith('.pdf')
+}
+
+function extractPdfPageCount(content: Buffer) {
+  const head = content.subarray(0, Math.min(content.length, 1024)).toString('latin1')
+  if (!head.includes('%PDF-')) return 0
+
+  const text = content.toString('latin1')
+  const pageRefs = new Set<string>()
+  const objectPattern = /(\d+)\s+\d+\s+obj\b([\s\S]*?)endobj/g
+  let match: RegExpExecArray | null
+  while ((match = objectPattern.exec(text))) {
+    const objectBody = match[2]
+    if (/\/Type\s*\/Page\b/.test(objectBody) && !/\/Type\s*\/Pages\b/.test(objectBody)) {
+      pageRefs.add(match[1])
+    }
+  }
+  if (pageRefs.size) return pageRefs.size
+
+  const directMatches = text.match(/\/Type\s*\/Page\b(?!s)/g)
+  return directMatches?.length ?? 0
 }
 
 function getDownloadUnavailableReason(hasContent: boolean, size: number | null, maxBytes: number, scanStatus?: string | null) {

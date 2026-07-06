@@ -21,6 +21,13 @@ import {
   ingestForwardedMessageToDedicatedMailbox,
   normalizeForwardedMessagePayload,
 } from '../../../server/utils/agent-dedicated-forwarding.js'
+import {
+  buildSentMessageWhere,
+  normalizeSentMessageFilters,
+  sentMessageInclude,
+  serializeSentMessage,
+  serializeSentMessages,
+} from '../../../server/utils/sent-messages.js'
 
 const SESSION_COOKIE = 'lumina_session'
 const SESSION_TTL_DAYS = 7
@@ -1908,6 +1915,9 @@ router.get('/api/agent/messages/:id/attachments', async (ctx) => {
           scanStatus: true,
           scanVerdict: true,
           scanDetail: true,
+          pdfPageCount: true,
+          previewStatus: true,
+          previewError: true,
         },
       },
     },
@@ -2511,6 +2521,9 @@ router.get('/api/agent/attachments/:id/download', async (ctx) => {
       scanStatus: true,
       scanVerdict: true,
       scanDetail: true,
+      pdfPageCount: true,
+      previewStatus: true,
+      previewError: true,
     },
   })
   if (!attachment || !attachment.emailId) {
@@ -2823,7 +2836,7 @@ router.post('/api/send', async (ctx) => {
 
 router.get('/api/sent', async (ctx) => {
   const user = await requireUser(ctx)
-  const query = normalizeMessageListQuery(ctx.query)
+  const query = normalizeSentMessageFilters(ctx.query)
   const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canSend')
 
   if (query.accountId) {
@@ -2834,27 +2847,14 @@ router.get('/api/sent', async (ctx) => {
   }
 
   const messages = await prisma.sentMessage.findMany({
-    where: query.accountId ? { accountId: query.accountId } : authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {},
+    where: buildSentMessageWhere(query, authorizedAccountIds),
     orderBy: { sentAt: 'desc' },
     take: query.take,
-    include: {
-      attachments: true,
-      account: {
-        select: {
-          id: true,
-          email: true,
-          provider: true,
-          displayName: true,
-        },
-      },
-    },
+    include: sentMessageInclude,
   })
 
   ctx.body = {
-    messages: messages.map((message) => ({
-      ...message,
-      attachments: message.attachments.map((attachment) => mapAttachmentRecord(attachment)),
-    })),
+    messages: await serializeSentMessages(messages),
   }
 })
 
@@ -2884,7 +2884,14 @@ router.post('/api/sent/:id/retry', async (ctx) => {
       targetId: id,
       accountId: message.accountId,
     })
-    ctx.body = result
+    const updatedMessage = await prisma.sentMessage.findUniqueOrThrow({
+      where: { id },
+      include: sentMessageInclude,
+    })
+    ctx.body = {
+      message: await serializeSentMessage(updatedMessage),
+      result,
+    }
   } catch (error) {
     await writeAuditLog(ctx, {
       actorType: 'user',
@@ -3893,9 +3900,10 @@ router.post('/api/attachments/:id/scan', async (ctx) => {
   const user = await requireAccountPermission(ctx, attachment.accountId, attachment.emailId ? 'canRead' : 'canSend')
   try {
     const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content ? Buffer.from(attachment.content) : null)
+    const preview = inspectAttachmentPreviewLocal(attachment.filename, attachment.contentType, attachment.content ? Buffer.from(attachment.content) : null)
     const updated = await prisma.mailAttachment.update({
       where: { id },
-      data: scan,
+      data: { ...scan, ...preview },
     })
 
     await writeAuditLog(ctx, {
@@ -3967,6 +3975,9 @@ router.get('/api/attachments/:id', async (ctx) => {
       scanStatus: true,
       scanVerdict: true,
       scanDetail: true,
+      pdfPageCount: true,
+      previewStatus: true,
+      previewError: true,
     },
   })
 
@@ -6248,7 +6259,7 @@ async function mcpReadMessage(ctx: Koa.Context, agent: AgentIdentity, args: Reco
   const email = await prisma.email.findUnique({
     where: { id },
     include: {
-      attachments: { select: { id: true, filename: true, contentType: true, size: true, disposition: true } },
+      attachments: { select: { id: true, filename: true, contentType: true, size: true, disposition: true, pdfPageCount: true, previewStatus: true, previewError: true } },
       account: { select: { id: true, email: true, provider: true, displayName: true } },
     },
   })
@@ -6289,6 +6300,9 @@ async function mcpListAttachments(ctx: Koa.Context, agent: AgentIdentity, args: 
       scanStatus: true,
       scanVerdict: true,
       scanDetail: true,
+      pdfPageCount: true,
+      previewStatus: true,
+      previewError: true,
     },
   })
   await auditAgentSuccessLocal(ctx, agent, {
@@ -7019,6 +7033,7 @@ async function replaceDraftAttachmentsLocal(draftMessageId: string, accountId: s
   await prisma.mailAttachment.deleteMany({ where: { draftMessageId } })
   for (const attachment of attachments) {
     const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content)
+    const preview = inspectAttachmentPreviewLocal(attachment.filename, attachment.contentType, attachment.content)
     await prisma.mailAttachment.create({
       data: {
         accountId,
@@ -7030,6 +7045,7 @@ async function replaceDraftAttachmentsLocal(draftMessageId: string, accountId: s
         content: new Uint8Array(attachment.content),
         contentHash: getAttachmentContentHashLocal(attachment.content),
         ...scan,
+        ...preview,
       },
     })
   }
@@ -7057,6 +7073,7 @@ async function syncDraftAttachmentsLocal(draftMessageId: string, accountId: stri
 
   for (const attachment of inlineAttachments) {
     const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content)
+    const preview = inspectAttachmentPreviewLocal(attachment.filename, attachment.contentType, attachment.content)
     await prisma.mailAttachment.create({
       data: {
         accountId,
@@ -7068,6 +7085,7 @@ async function syncDraftAttachmentsLocal(draftMessageId: string, accountId: stri
         content: new Uint8Array(attachment.content),
         contentHash: getAttachmentContentHashLocal(attachment.content),
         ...scan,
+        ...preview,
       },
     })
   }
@@ -8600,6 +8618,9 @@ function mapAttachmentRecord(attachment: Record<string, unknown>) {
     scanStatus,
     scanVerdict: typeof attachment.scanVerdict === 'string' ? attachment.scanVerdict : null,
     scanDetail: typeof attachment.scanDetail === 'string' ? attachment.scanDetail : null,
+    pdfPageCount: typeof attachment.pdfPageCount === 'number' ? attachment.pdfPageCount : null,
+    previewStatus: typeof attachment.previewStatus === 'string' ? attachment.previewStatus : null,
+    previewError: typeof attachment.previewError === 'string' ? attachment.previewError : null,
   }
 }
 
@@ -8663,6 +8684,12 @@ type AttachmentScanResult = {
   scannedAt: Date
 }
 
+type AttachmentPreviewMetadata = {
+  pdfPageCount: number | null
+  previewStatus: 'ready' | 'error' | 'unavailable' | null
+  previewError: string | null
+}
+
 type ClamAvConfig = {
   host: string
   port: number
@@ -8691,6 +8718,7 @@ async function createUploadedDraftAttachmentLocal(accountId: string, input: Outg
   const [attachment] = normalizeOutgoingAttachmentsLocal([input])
   const contentHash = getAttachmentContentHashLocal(attachment.content)
   const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content)
+  const preview = inspectAttachmentPreviewLocal(attachment.filename, attachment.contentType, attachment.content)
 
   const existing = await prisma.mailAttachment.findFirst({
     where: {
@@ -8711,6 +8739,7 @@ async function createUploadedDraftAttachmentLocal(accountId: string, input: Outg
         filename: attachment.filename,
         contentType: attachment.contentType,
         ...scan,
+        ...preview,
       },
     })
   }
@@ -8725,6 +8754,7 @@ async function createUploadedDraftAttachmentLocal(accountId: string, input: Outg
       content: new Uint8Array(attachment.content),
       contentHash,
       ...scan,
+      ...preview,
     },
   })
 }
@@ -8839,6 +8869,45 @@ function scanAttachmentWithLocalPolicy(filename: string, contentType: string, co
     scanDetail: null,
     scannedAt,
   }
+}
+
+function inspectAttachmentPreviewLocal(filename: string, contentType: string, content: Buffer | null): AttachmentPreviewMetadata {
+  if (!isPdfAttachmentLocal(filename, contentType)) {
+    return { pdfPageCount: null, previewStatus: null, previewError: null }
+  }
+  if (!content) {
+    return { pdfPageCount: null, previewStatus: 'unavailable', previewError: 'PDF 内容未保存，无法预览' }
+  }
+  const pageCount = extractPdfPageCountLocal(content)
+  if (pageCount > 0) {
+    return { pdfPageCount: pageCount, previewStatus: 'ready', previewError: null }
+  }
+  return { pdfPageCount: null, previewStatus: 'error', previewError: '无法解析 PDF 页数，仍可下载原文件' }
+}
+
+function isPdfAttachmentLocal(filename: string, contentType: string) {
+  return contentType.toLowerCase().split(';')[0].trim() === 'application/pdf'
+    || filename.toLowerCase().endsWith('.pdf')
+}
+
+function extractPdfPageCountLocal(content: Buffer) {
+  const head = content.subarray(0, Math.min(content.length, 1024)).toString('latin1')
+  if (!head.includes('%PDF-')) return 0
+
+  const text = content.toString('latin1')
+  const pageRefs = new Set<string>()
+  const objectPattern = /(\d+)\s+\d+\s+obj\b([\s\S]*?)endobj/g
+  let match: RegExpExecArray | null
+  while ((match = objectPattern.exec(text))) {
+    const objectBody = match[2]
+    if (/\/Type\s*\/Page\b/.test(objectBody) && !/\/Type\s*\/Pages\b/.test(objectBody)) {
+      pageRefs.add(match[1])
+    }
+  }
+  if (pageRefs.size) return pageRefs.size
+
+  const directMatches = text.match(/\/Type\s*\/Page\b(?!s)/g)
+  return directMatches?.length ?? 0
 }
 
 function getClamAvConfig(env: NodeJS.ProcessEnv): ClamAvConfig | null {

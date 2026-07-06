@@ -344,6 +344,18 @@ function attachmentStatusLabel(attachment: ComposeState['attachments'][number]) 
 function isPreviewSafeContentType(contentType: string) {
   return ['application/pdf', 'image/gif', 'image/jpeg', 'image/png', 'image/webp', 'text/csv', 'text/plain'].includes(contentType.toLowerCase())
 }
+
+function canPreviewComposeAttachment(attachment: ComposeState['attachments'][number]) {
+  return isPreviewSafeContentType(attachment.contentType) && attachment.previewStatus !== 'error' && attachment.previewStatus !== 'unavailable'
+}
+
+function attachmentPreviewLabel(attachment: ComposeState['attachments'][number]) {
+  if (!isPdfAttachment(attachment)) return ''
+  if (attachment.previewStatus === 'ready' && attachment.pdfPageCount) return `PDF ${attachment.pdfPageCount} 页`
+  if (attachment.previewStatus === 'error') return 'PDF 预览解析失败'
+  if (attachment.previewStatus === 'unavailable') return 'PDF 内容不可预览'
+  return 'PDF'
+}
 </script>
 
 <template>
@@ -502,9 +514,9 @@ function isPreviewSafeContentType(contentType: string) {
         <div v-if="compose.attachments.length" class="grid gap-2">
           <div
             v-for="(attachment, index) in compose.attachments"
-            :key="`${attachment.filename}-${attachment.size}-${index}`"
+            :key="attachment.clientId || `${attachment.filename}-${attachment.size}-${index}`"
             class="flex min-w-0 items-center justify-between gap-3 rounded-lg bg-background/80 px-3 py-2"
-            :class="attachment.status === 'error' ? 'border border-destructive/30 bg-destructive/5' : ''"
+            :class="attachment.status === 'error' || attachment.status === 'blocked' ? 'border border-destructive/30 bg-destructive/5' : ''"
           >
             <div class="flex min-w-0 items-start gap-2">
               <AlertCircle v-if="attachment.status === 'error' || attachment.status === 'blocked'" class="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
@@ -523,10 +535,14 @@ function isPreviewSafeContentType(contentType: string) {
                   <template v-else>
                     {{ attachment.contentType || '未知类型' }} · {{ formatAttachmentSize(attachment.size) }}
                     <span>· {{ attachmentStatusLabel(attachment) }}</span>
+                    <span v-if="attachmentPreviewLabel(attachment)">· {{ attachmentPreviewLabel(attachment) }}</span>
                     <span v-if="attachment.status === 'uploading' && attachment.uploadSpeedText">· {{ attachment.uploadSpeedText }}</span>
                     <span v-if="attachment.status === 'uploading' && attachment.uploadEtaText">· 剩余 {{ attachment.uploadEtaText }}</span>
                     <span v-if="attachment.scanStatus && attachment.scanStatus !== 'clean'">· {{ attachment.scanStatus === 'skipped' ? '扫描跳过' : attachment.scanStatus }}</span>
                   </template>
+                </div>
+                <div v-if="attachment.previewStatus === 'error' || attachment.previewStatus === 'unavailable'" class="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                  {{ attachment.previewError || '预览不可用，仍可下载原文件' }}
                 </div>
                 <div v-if="attachment.status === 'uploading'" class="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
                   <div class="h-full rounded-full bg-indigo-500 transition-all" :style="{ width: `${Math.max(8, Math.min(attachment.progress ?? 35, 100))}%` }" />
@@ -543,7 +559,7 @@ function isPreviewSafeContentType(contentType: string) {
             </div>
             <div class="flex shrink-0 items-center gap-1">
               <a
-                v-if="attachment.id && attachment.status === 'saved' && isPreviewSafeContentType(attachment.contentType)"
+                v-if="attachment.id && attachment.status === 'saved' && canPreviewComposeAttachment(attachment)"
                 :href="`/api/attachments/${attachment.id}?preview=1`"
                 class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
                 target="_blank"

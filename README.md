@@ -258,8 +258,9 @@ Gmail/Outlook 若使用密码方式，通常需要应用专用密码，且服务
 - 可下载附件会显示“下载”按钮。
 - 下载接口为 `GET /api/attachments/:id`，会校验当前用户对所属邮箱的读取权限。
 - 草稿和发信支持附件，发信附件受 `canSend` 权限控制。
-- 单个附件最大 10MB，单封邮件附件总大小最大 20MB，最多 10 个附件。
 - 超过保存限制的收信附件仍展示元数据，但不会提供下载。
+- 附件限制为最多 20 个、单个最大 25MB、单封邮件总大小最大 50MB。
+- PDF 附件会保存页数和预览状态；预览解析失败时仍会保留原文件下载能力，除非安全扫描、权限或系统下载上限阻止下载。
 - 附件写入和重扫会先执行本地安全策略，阻断可执行/脚本类高风险扩展名、危险 MIME 和 EICAR 测试签名。
 - 可选启用 ClamAV：设置 `LUMINA_ATTACHMENT_SCANNER=clamav` 或 `LUMINA_CLAMAV_HOST` 后，服务会通过 ClamAV TCP `INSTREAM` 扫描附件内容；`LUMINA_CLAMAV_FAIL_CLOSED` 默认 `true`，扫描服务不可用时会阻断附件使用。
 - 系统设置可配置未绑定草稿附件保留天数和超下载上限附件内容保留天数；管理员可在设置中心预览或执行附件清理，也可调用 `POST /api/admin/attachments/cleanup`。
