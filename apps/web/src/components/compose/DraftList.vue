@@ -32,7 +32,7 @@ function getDraftSearchText(message: DraftMessageItem) {
   ].filter(Boolean).join(' ').toLowerCase()
 }
 
-function isPdfAttachment(attachment: DraftMessageItem['attachments'][number]) {
+function isPdfAttachment(attachment: NonNullable<DraftMessageItem['attachments']>[number]) {
   return attachment.contentType.toLowerCase() === 'application/pdf' || attachment.filename.toLowerCase().endsWith('.pdf')
 }
 

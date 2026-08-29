@@ -108,7 +108,6 @@ const editor = useEditor({
       return false
     },
   },
-  immediatelyRender: false,
   onUpdate: ({ editor }) => {
     bodyHtml.value = normalizeEmptyHtml(editor.getHTML())
     bodyText.value = editor.getText({ blockSeparator: '\n' }).trim()
@@ -119,7 +118,7 @@ watch(
   () => bodyHtml.value,
   (value) => {
     if (!editor.value || editor.value.getHTML() === value) return
-    editor.value.commands.setContent(value || textToHtml(bodyText.value), false)
+    editor.value.commands.setContent(value || textToHtml(bodyText.value), { emitUpdate: false })
   },
 )
 
