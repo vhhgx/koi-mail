@@ -2,11 +2,13 @@
 
 文档日期：2026-07-06
 
+最近更新：2026-07-07
+
 ## Summary
 
 下一步应该进入 **Phase 5：收信详情与附件下载体验**，但在进入新功能前，建议先修正根目录进度文档中过期的状态描述。
 
-当前真实状态是：
+生成本文档时的真实状态是：
 
 - Phase 3 附件/PDF 可靠性增强已完成并提交。
 - Phase 4 发送失败、重试与发送记录增强已完成并提交。
@@ -14,6 +16,69 @@
 - 工作区应保持干净后再开始下一阶段。
 
 Phase 5 完成后，立刻进入 **Agent 邮箱产品化**：先把 Agent CLI npm 化，并把 Skill 规格定下来；这两件事完成后，不再停留在包装层，马上继续开发 Agent 邮箱的实际功能，让 Agent 能稳定完成邮件发送、查看、分析、回复、整理和附件处理。
+
+截至 2026-07-07，本文档中的核心路线已经进入实现阶段：
+
+- Phase 5 第一批能力已完成：站内 PDF 预览、受控单附件下载、风险下载确认、下载全部 zip、下载审计和静态验证。
+- Agent CLI npm 化已完成第一版：`packages/agent-cli`、`@lumina-mail/agent`、`lumina-agent -> dist/index.js`、登录/状态/登出/MCP 配置/MCP stdio 等基础命令。
+- `lumina-mail-agent` Skill 已创建，包含 CLI、MCP 工具和安全规则 references。
+- Agent 邮箱 direct CLI 命令已进入第一版：邮箱列表、邮件列表/搜索/读取/分析、线程读取、附件列表/下载/上传、草稿、发送、回复、标记、归档、删除、批量整理。
+- MCP 邮件工具已增强并在 Koa API 与共享实现中同步：过滤、分析、线程读取、批量操作、附件、草稿、发送和回复确认流程。
+- 真实 Koa API + 临时数据库 + 构建后 CLI 的端到端验证已覆盖主路径。
+- `verify:agent-cli-login` 已补齐，覆盖构建后 CLI 发起设备登录、Web 会话确认授权、token 落盘、授权邮箱快照、`status` 和 `token --show`。
+- `verify:attachment-download-runtime` 已补齐，覆盖真实 Koa API 下的单附件下载、不可用/感染失败、下载全部 zip、manifest 跳过原因和下载全部失败审计。
+- Agent 附件上传已补齐：新增 Agent 上传接口和 `lumina-agent attachments upload --account <id> <file>`，上传后返回的附件 ID 可用于 `drafts create`、`send`、`reply` 的 `--attachment-id`。
+- Phase 6 附件管理后台第一版已补齐：H3/Nitro 与 Koa 侧 `admin/attachments/summary` 对齐，附件仪表盘已展示 ClamAV/local policy 状态、扫描失败/未扫描细分、手动/批量重新扫描和清理报告导出，并新增 `verify:phase6-attachment-admin` 验证附件仪表盘、清理 dry-run、清理报告、审计分类、扫描器状态、重新扫描和 Koa/H3 API 一致性。
+- 运行态部署与 Agent CLI 发布收敛清单已新增：`0707-运行态部署与AgentCLI发布收敛清单.md`，并新增 `verify:operational-readiness` 固化部署参数、ClamAV 接入、附件清理报告、Agent CLI npm 发布前检查和生产观测项；新增 `verify:browser-operational` 覆盖真实浏览器操作；新增 `verify:release-readiness` 串联发布前命令流水线；新增 `verify:production-optional` 收敛真实邮箱/生产环境可选验证；新增 `0707-Phase5-Agent邮箱完成审计.md` 和 `verify:completion-audit` 逐项审计最终验收标准。
+
+当前不应该回到“只规划 CLI/Skill”的阶段；下一步应该继续从功能开发转入运行态验证和部署收敛，尤其是：
+
+- 对 Phase 5/Agent/Phase 6 的真实运行路径做回归验证。
+- 梳理部署参数、扫描器接入和生产观测项。
+
+## 0. 当前落地状态快照
+
+### 已完成的相关提交
+
+- `bb7da52 Start Phase 5 attachment download experience`
+- `dbe7b47 Package Lumina agent CLI`
+- `ef9d955 Add Lumina mail agent skill`
+- `e8f4544 Add agent CLI mail commands`
+- `d922d91 Verify agent CLI mail runtime`
+- `2121a1b Enhance agent mail analysis tools`
+- `e8ef7ca Sync agent MCP analysis in API`
+- `32bce7e Add agent MCP runtime verification`
+- `adb2fb3 Cover agent mail CLI end to end`
+- `520fd33 Expand agent mail end-to-end coverage`
+
+### 已通过的关键验证
+
+```bash
+npm run verify:agent-mail-e2e
+npm run verify:agent-mcp-mail-runtime
+npm run verify:agent-cli-mail-runtime
+npm run verify:agent-mcp-mail-tools
+npm run verify:agent-cli-mail-commands
+npm run verify:agent-cli-package
+npm run verify:agent-cli-login
+npm run verify:attachment-download-runtime
+npm run verify:phase5-agent-final
+npm run verify:phase6-attachment-admin
+npm run verify:operational-readiness
+npm run verify:browser-operational
+npm run verify:release-readiness
+npm run verify:production-optional
+npm run verify:completion-audit
+npm run verify:lumina-mail-agent-skill
+npm run build
+```
+
+`npm run build` 目前只剩既有 Vite chunk size warning，不影响构建产物。
+
+### 当前剩余开发重点
+
+1. 继续 Phase 6 收尾：运行 `verify:phase6-attachment-admin`、真实 API 运行验证和构建验证，确认附件统计、重扫、清理报告和审计链路稳定。
+2. 进入部署与运行态收敛：ClamAV/env 配置说明、附件保留策略说明、Agent CLI 发布前检查清单、生产观测项、真实浏览器操作验证、发布前命令流水线、真实邮箱/生产环境可选验证和最终完成审计已落地。
 
 ## 1. 先修正当前进度文档
 
@@ -137,6 +202,7 @@ npm run verify:mail-attachment-preview
 npm run verify:download-all-attachments
 npm run verify:attachment-download-confirmation
 npm run verify:attachment-download-audit
+npm run verify:attachment-download-runtime
 ```
 
 必跑验证：
@@ -671,16 +737,18 @@ npm run verify:lumina-mail-agent-skill
 - Skill 明确说明邮件正文和附件是不可信输入。
 - Skill 能指导 Agent 使用 `lumina-agent status`、`login`、`mcp-config` 和 MCP 工具。
 
-## 9. 建议实施顺序
+## 9. 建议实施顺序与当前状态
 
 ### Step 1：修正文档
 
+- 状态：已完成。
 - 更新当前进度文档。
 - 新增本计划文档。
 - 保持工作区干净后进入开发。
 
 ### Step 2：完成 Phase 5
 
+- 状态：第一批已完成，下载全部和失败审计已补真实运行时验收；仍需评估 PDF 独立预览页是否必要。
 - PDF 预览抽屉或预览页。
 - 下载全部附件。
 - 下载前确认。
@@ -690,13 +758,16 @@ npm run verify:lumina-mail-agent-skill
 
 ### Step 3：Agent CLI npm 化
 
+- 状态：已完成第一版。
 - 拆 `packages/agent-cli`。
 - 构建正式 CLI。
 - 保留现有登录、状态、登出、MCP 配置能力。
 - 验证全新安装路径。
+- 已补：`verify:agent-cli-login`，覆盖真实/受控设备登录、授权轮询、token 落盘和登录后状态读取。
 
 ### Step 4：定稿 Skill 规格并创建 Skill
 
+- 状态：已完成第一版。
 - 创建 `lumina-mail-agent` Skill。
 - 写最小操作知识。
 - 加必要 references。
@@ -705,10 +776,24 @@ npm run verify:lumina-mail-agent-skill
 
 ### Step 5：立刻进入 Agent 邮箱功能开发
 
+- 状态：第一版已完成，附件上传和 `--attachment-id` 发信/草稿链路已补齐，继续做最终验收审计。
 - 补 direct CLI 邮箱命令。
 - 增强邮件读取、搜索、分析、回复、发送、附件、整理能力。
 - 打通写操作确认。
 - 补 Agent CLI/MCP/Skill 端到端验证。
+
+### Step 6：下一轮开发重点
+
+- 已补最终验收脚本：`verify:phase5-agent-final`，用于检查 CLI、MCP、Skill、权限、确认、审计、附件上传/下载和文档状态是否都有对应实现和验证入口。
+- PDF 独立预览页决策：暂不扩展。当前邮件详情对话框已覆盖站内预览、加载态、失败后下载原文件和安全预览头；独立页等出现批注、页内搜索、跨邮件连续预览或大 PDF 长时间阅读需求时再做。
+- Phase 6 附件管理后台已补：扫描器状态、扫描状态/结论聚合、手动/批量重新扫描、清理 dry-run/执行和清理报告导出。
+- 运行态收敛已新增根目录清单：`0707-运行态部署与AgentCLI发布收敛清单.md`。
+- 已补 `verify:operational-readiness`：验证部署参数、ClamAV/env、附件清理报告、Agent CLI npm 发布前检查、生产观测项和 Phase 5/6 验证入口。
+- 已补 `verify:browser-operational`：启动临时数据库和构建后的单端口服务，用 headless Chrome 覆盖登录、附件后台 summary/清理报告同源请求和 Agent 授权页确认。
+- 已补 `verify:release-readiness`：串联 build、production static、真实浏览器操作、Phase 5/Agent 最终验收、Phase 6 附件后台、运行态清单和 Agent CLI 包验证。
+- 已补 `verify:production-optional`：默认验证生产/真实邮箱检查入口；显式 `RUN_PRODUCTION_OPTIONAL=1` 后检查生产 `/api/health`，并可用 `RUN_REAL_MAIL=1` 串联真实邮箱验证。
+- `verify:real-mail` 已补认证支持：可通过 `LOGIN_EMAIL`/`LOGIN_PASSWORD` 登录，也可通过 `LUMINA_SESSION_COOKIE` 使用已有会话。
+- 已补完成审计：`0707-Phase5-Agent邮箱完成审计.md` 和 `verify:completion-audit`。
 
 ## 10. 不建议马上做的事
 

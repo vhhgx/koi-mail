@@ -41,10 +41,21 @@ API: http://localhost:4000
 npm run build
 npm run verify:web-smoke
 npm run verify:production-static
+npm run verify:sync-policy-runtime
+npm run verify:route-code-splitting
+npm run verify:release-readiness
+npm run verify:production-optional
+npm run verify:completion-audit
 ```
 
 - `verify:web-smoke` 会在需要时启动 `npm run dev`，用 headless Chrome 检查 Vue 前端关键路由。
 - `verify:production-static` 需要先执行 `npm run build`，会启动构建后的 Koa 服务并确认 `/api/health` 和前端 history fallback。
+- `verify:browser-operational` 会启动临时数据库和构建后的单端口服务，用 headless Chrome 覆盖登录、附件后台 summary/清理报告同源请求和 Agent 授权页确认。
+- `verify:sync-policy-runtime` 会验证账号同步策略、生产 Koa scheduler、OAuth 重授权回跳和 reconnect 审计。
+- `verify:route-code-splitting` 会检查非首屏路由与设置面板按需加载，并限制最大 JavaScript chunk。
+- `verify:release-readiness` 会串联构建、生产静态服务、真实浏览器操作、Phase 5/Agent 最终验收、Phase 6 附件后台验收、运行态清单和 Agent CLI npm 包验证。
+- `verify:production-optional` 默认只检查生产/真实邮箱验证入口；设置 `RUN_PRODUCTION_OPTIONAL=1 VERIFY_PRODUCTION_URL=https://mail.example.com` 后才访问目标生产服务。
+- `verify:completion-audit` 会检查根目录完成审计文档是否逐项覆盖 `0706` 的最终验收标准。
 - 如果已经有服务在运行，可用 `VERIFY_BASE_URL=http://127.0.0.1:5173 VERIFY_START_SERVER=0 npm run verify:web-smoke` 指向现有 Web 服务。
 - 生产构建后的单端口入口是 `http://localhost:3000`，由 Koa 托管 `apps/web/dist`。
 
@@ -75,7 +86,7 @@ DISABLE_MAIL_IDLE_WATCHERS="false"
 - `DISABLE_MAIL_SCHEDULER`：设为 `true` 可关闭后端定时同步。
 - `DISABLE_MAIL_IDLE_WATCHERS`：设为 `true` 可关闭 IMAP IDLE watcher。
 
-生产部署、SQLite 备份恢复、`MAIL_SECRET` 保管和 systemd/pm2 常驻运行见 [BACKUP_AND_DEPLOYMENT.md](./BACKUP_AND_DEPLOYMENT.md)。
+生产部署、SQLite 备份恢复、`MAIL_SECRET` 保管和 systemd/pm2 常驻运行见 [BACKUP_AND_DEPLOYMENT.md](./BACKUP_AND_DEPLOYMENT.md)。Phase 5/Agent/Phase 6 之后的运行态收敛、ClamAV 接入、附件清理报告、Agent CLI npm 发布前检查和生产观测项见 [0707-运行态部署与AgentCLI发布收敛清单.md](./0707-运行态部署与AgentCLI发布收敛清单.md)。
 
 ## Gmail OAuth
 
@@ -192,6 +203,7 @@ Gmail/Outlook 若使用密码方式，通常需要应用专用密码，且服务
 - `Start live` / `Stop live`：启动或停止当前账号 IMAP IDLE watcher；demo、disabled、关闭同步、关闭 live 或 `DISABLE_MAIL_IDLE_WATCHERS=true` 的账号会直接返回 skipped，不创建后台 watcher。
 - `Sync on/off`：启用或暂停当前账号参与后端同步；关闭后会立即停止该账号 IDLE watcher。
 - `Live on/off`：启用或暂停当前账号的 IDLE watcher；真实账号会随开关立即启动或停止 watcher。
+- `同步策略`：可逐账号选择同步文件夹、首次回溯天数、是否自动包含特殊文件夹、同步间隔、单次邮件上限和正文保存上限；手动同步立即执行，定时同步遵守账号间隔。
 - `Diagnostics`：显示配置缺口、最近同步状态、OAuth 回调信息、文件夹 UID 游标、定时同步运行状态、IDLE watcher 环境开关和 `MAIL_SECRET` 是否仍是占位值；OAuth refresh token 失效或被撤销时会显示重新授权入口，授权时保存的 redirect URI 与当前地址不一致时会提示 `URI changed`。
 - `Mailbox settings`：修改当前账号 IMAP/SMTP 配置；密码留空不会覆盖已有密码。
 - `Compose`：打开写邮件页面，可选择发件账号、添加附件、发送或保存草稿；真实发送需要 connected 账号，demo 或 disabled 账号不会连接 SMTP；发送前会校验收件人、主题、正文和附件大小；草稿保存会保留附件记录；发送成功/失败会写入同步日志，SMTP 失败会更新账号诊断；邮件详情工具栏的回复按钮会预填收件人、`Re:` 主题和引用正文。
@@ -262,8 +274,8 @@ Gmail/Outlook 若使用密码方式，通常需要应用专用密码，且服务
 - 附件限制为最多 20 个、单个最大 25MB、单封邮件总大小最大 50MB。
 - PDF 附件会保存页数和预览状态；预览解析失败时仍会保留原文件下载能力，除非安全扫描、权限或系统下载上限阻止下载。
 - 附件写入和重扫会先执行本地安全策略，阻断可执行/脚本类高风险扩展名、危险 MIME 和 EICAR 测试签名。
-- 可选启用 ClamAV：设置 `LUMINA_ATTACHMENT_SCANNER=clamav` 或 `LUMINA_CLAMAV_HOST` 后，服务会通过 ClamAV TCP `INSTREAM` 扫描附件内容；`LUMINA_CLAMAV_FAIL_CLOSED` 默认 `true`，扫描服务不可用时会阻断附件使用。
-- 系统设置可配置未绑定草稿附件保留天数和超下载上限附件内容保留天数；管理员可在设置中心预览或执行附件清理，也可调用 `POST /api/admin/attachments/cleanup`。
+- 可选启用 ClamAV：设置 `LUMINA_ATTACHMENT_SCANNER=clamav` 或 `LUMINA_CLAMAV_HOST` 后，服务会通过 ClamAV TCP `INSTREAM` 扫描附件内容；`LUMINA_CLAMAV_FAIL_CLOSED` 默认 `true`，扫描服务不可用时会阻断附件使用。设置页附件仪表盘会展示扫描器状态、待扫描、扫描失败、内容不可用和未扫描细分。
+- 系统设置可配置未绑定草稿附件保留天数和超下载上限附件内容保留天数；管理员可在设置中心预览或执行附件清理，也可调用 `POST /api/admin/attachments/cleanup`。需要归档运维记录时可导出 `POST /api/admin/attachments/cleanup-report` 生成的 JSON 清理报告。
 - Agent/MCP 下载超过“Agent 大附件确认阈值”的附件时，会先生成待确认操作；管理员确认后，Agent/MCP 需要带 `operationId` 重试下载。
 
 ## API 自检
@@ -301,10 +313,11 @@ curl -s -X POST http://localhost:3000/api/accounts/<accountId>/sync \
 真实账号接入后，可以用脚本做 API 级验收：
 
 ```bash
+RUN_PRODUCTION_OPTIONAL=1 VERIFY_PRODUCTION_URL="https://mail.example.com" npm run verify:production-optional
 npm run verify:real-mail
 ```
 
-默认读取账号、诊断、新邮件聚合、历史邮件、日志和文件夹，不会发信，也不会主动同步；如果存在 demo 新邮件，还会临时标记一封 demo 邮件为已读，确认它从 `New mail` 移出但仍保留在对应账号 `History` 后再恢复原状态；如果存在 demo 账号，还会创建、更新、删除一个临时 demo 草稿，确认草稿刷新后仍存在且可清理；脚本还会创建并删除一个临时 disabled 账号，确认同步、IMAP/SMTP 测试、live watcher、草稿和发信都被跳过或拒绝，不连接远端服务器。需要验证真实连接和同步时：
+`verify:real-mail` 需要认证；生产环境请设置 `LOGIN_EMAIL`/`LOGIN_PASSWORD`，或提供 `LUMINA_SESSION_COOKIE`。默认读取账号、诊断、新邮件聚合、历史邮件、日志和文件夹，不会发信，也不会主动同步；如果存在 demo 新邮件，还会临时标记一封 demo 邮件为已读，确认它从 `New mail` 移出但仍保留在对应账号 `History` 后再恢复原状态；如果存在 demo 账号，还会创建、更新、删除一个临时 demo 草稿，确认草稿刷新后仍存在且可清理；脚本还会创建并删除一个临时 disabled 账号，确认同步、IMAP/SMTP 测试、live watcher、草稿和发信都被跳过或拒绝，不连接远端服务器。需要验证真实连接和同步时：
 
 需要先验证 OAuth app 环境变量和 redirect URI 时：
 
@@ -544,6 +557,8 @@ Authorization: Bearer <apiKey>
 
 Agent 默认只能访问被授权邮箱。读取邮件时返回 `untrustedContent=true`，并且不返回未净化 HTML。Agent 发信使用被授权邮箱作为真实发件身份，默认只生成待确认操作，不直接发送；超过阈值的大附件下载也会生成待确认操作。管理员可在 `/admin/agents` 的待确认操作区域确认或取消。
 
+Agent/MCP 写请求支持 `Idempotency-Key`：同键同请求返回原响应，同键不同请求返回 `409`。`lumina-agent` 每次命令自动生成请求键，也可通过 `LUMINA_IDEMPOTENCY_KEY` 固定同一次网络重试使用的键。首次向某个收件域名发信或回复时，即使已允许 Agent 自动写操作，也会强制进入确认流程。
+
 待确认 Agent 操作也支持由授权用户处理：
 
 - `GET /api/agent-operations`：列出当前登录用户可确认的待确认 Agent 操作。
@@ -610,6 +625,7 @@ LUMINA_MAIL_URL="https://mail.example.com" LUMINA_AGENT_TOKEN="lm_..." npm run m
 - 限制响应大小。
 - 校验 `Content-Type` 必须是图片。
 - 设置超时和私有缓存。
+- 验证通过的图片在 SQLite 中缓存 1 小时；源站失败时指数退避，7 天内存在旧内容则返回 stale 缓存，否则返回可重试的 `503`。
 
 “始终显示”偏好按当前登录用户保存，不会影响其他用户。即使命中偏好，远程图片仍会通过 `/api/images/proxy` 加载，不会让浏览器直接请求原始图片地址。
 

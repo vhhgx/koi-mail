@@ -1,8 +1,10 @@
 # 备份、恢复与部署指南
 
-最后更新：2026-06-28
+最后更新：2026-07-07
 
 本文档面向真实邮箱接入后的生产部署。Lumina Mail 当前使用 SQLite + Prisma，邮箱密码、OAuth token 等敏感凭据依赖 `MAIL_SECRET` 加密。
+
+Phase 5/Agent/Phase 6 之后的运行态收敛、ClamAV 接入、附件清理报告、Agent CLI npm 发布前检查和生产观测项见 [0707-运行态部署与AgentCLI发布收敛清单.md](./0707-运行态部署与AgentCLI发布收敛清单.md)。
 
 ## 必须备份的内容
 
@@ -126,6 +128,7 @@ services:
 - `NODE_ENV=production`
 - `APP_BASE_URL=https://mail.example.com`
 - `MAIL_SECRET` 使用长随机值。
+- 如启用外部附件扫描，设置 `LUMINA_ATTACHMENT_SCANNER=clamav`、`LUMINA_CLAMAV_HOST`、`LUMINA_CLAMAV_PORT` 和 `LUMINA_CLAMAV_FAIL_CLOSED=true`。
 - 不要把 `prisma/dev.db` 放在容器临时层。
 
 ## 反向代理与 HTTPS
@@ -217,6 +220,32 @@ NODE_ENV=production PORT=3000 node dist/api/apps/api/src/index.js
 ```bash
 npm run verify:production-static
 ```
+
+## 发布前运行态检查
+
+生产发布前建议固定执行：
+
+```bash
+npm run verify:release-readiness
+npm run verify:production-optional
+npm run verify:completion-audit
+```
+
+`verify:release-readiness` 会包含 `verify:production-static`、`verify:browser-operational`、`verify:phase5-agent-final`、`verify:phase6-attachment-admin`、`verify:operational-readiness`、`verify:completion-audit` 和 Agent CLI 包验证。
+`verify:production-optional` 默认只检查生产/真实邮箱验证入口；设置 `RUN_REAL_MAIL=1` 后会继续串联 `verify:real-mail`。需要访问生产服务时显式执行：
+
+```bash
+RUN_PRODUCTION_OPTIONAL=1 VERIFY_PRODUCTION_URL="https://mail.example.com" npm run verify:production-optional
+RUN_PRODUCTION_OPTIONAL=1 RUN_REAL_MAIL=1 VERIFY_PRODUCTION_URL="https://mail.example.com" LOGIN_EMAIL="admin@example.com" LOGIN_PASSWORD="..." npm run verify:production-optional
+```
+
+检查项：
+
+- `/api/health` 正常。
+- 设置页附件仪表盘能展示扫描器状态、扫描失败/未扫描细分、清理 dry-run、清理报告导出和重扫入口。
+- Agent 管理页能完成授权、撤销、确认操作审计。
+- `@lumina-mail/agent` 发布前已通过 `npm run verify:agent-cli-package` 和 `npm pack --dry-run`。
+- 备份目录、SQLite 数据库、`.env` 和 `MAIL_SECRET` 已纳入恢复演练。
 
 如必须临时调整系统 watcher 上限：
 
