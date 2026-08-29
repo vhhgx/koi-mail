@@ -3,6 +3,7 @@ import { isIP } from 'node:net'
 import { prisma } from '../../utils/prisma'
 import { requireEmailPermission } from '../../utils/auth'
 import { deserializeRemoteImages } from '../../utils/email-images'
+import { getRemoteImageCacheState, recordRemoteImageFailure, storeRemoteImageSuccess } from '../../utils/remote-image-cache'
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const FETCH_TIMEOUT_MS = 8_000
@@ -28,22 +29,41 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 403, statusMessage: 'Image is not allowed for this email' })
   }
 
-  const response = await fetchImage(url)
+  const cached = await getRemoteImageCacheState(url)
+  if (cached.state === 'fresh' || cached.state === 'stale-backoff') {
+    setImageHeaders(event, cached.contentType, cached.state === 'fresh' ? 'hit' : 'stale')
+    return cached.content
+  }
+  if (cached.state === 'backoff') {
+    throw createError({
+      statusCode: 503,
+      statusMessage: '远程图片源站暂时不可用，请稍后重试',
+      data: { code: 'REMOTE_IMAGE_RETRY_LATER', retryAt: cached.nextRetryAt.toISOString() },
+    })
+  }
+
+  try {
+    const { contentType, content } = await readImageResponse(await fetchImage(url))
+    await storeRemoteImageSuccess(url, contentType, content)
+    setImageHeaders(event, contentType, 'miss')
+    return content
+  } catch (error) {
+    await recordRemoteImageFailure(url, error).catch(() => undefined)
+    if (cached.state === 'stale') {
+      setImageHeaders(event, cached.contentType, 'stale')
+      return cached.content
+    }
+    throw error
+  }
+})
+
+async function readImageResponse(response: Response) {
   const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || ''
-  if (!contentType.startsWith('image/')) {
-    throw createError({ statusCode: 415, statusMessage: 'Remote resource is not an image' })
-  }
-
+  if (!contentType.startsWith('image/')) throw createError({ statusCode: 415, statusMessage: 'Remote resource is not an image' })
   const contentLength = Number(response.headers.get('content-length') || 0)
-  if (contentLength > MAX_IMAGE_BYTES) {
-    throw createError({ statusCode: 413, statusMessage: 'Remote image is too large' })
-  }
-
+  if (contentLength > MAX_IMAGE_BYTES) throw createError({ statusCode: 413, statusMessage: 'Remote image is too large' })
   const reader = response.body?.getReader()
-  if (!reader) {
-    throw createError({ statusCode: 502, statusMessage: 'Remote image response is empty' })
-  }
-
+  if (!reader) throw createError({ statusCode: 502, statusMessage: 'Remote image response is empty' })
   const chunks: Uint8Array[] = []
   let total = 0
   while (true) {
@@ -51,17 +71,18 @@ export default defineEventHandler(async (event) => {
     if (done) break
     if (!value) continue
     total += value.byteLength
-    if (total > MAX_IMAGE_BYTES) {
-      throw createError({ statusCode: 413, statusMessage: 'Remote image is too large' })
-    }
+    if (total > MAX_IMAGE_BYTES) throw createError({ statusCode: 413, statusMessage: 'Remote image is too large' })
     chunks.push(value)
   }
+  return { contentType, content: Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))) }
+}
 
+function setImageHeaders(event: Parameters<typeof setHeader>[0], contentType: string, cache: 'hit' | 'miss' | 'stale') {
   setHeader(event, 'content-type', contentType)
   setHeader(event, 'cache-control', 'private, max-age=3600')
   setHeader(event, 'x-content-type-options', 'nosniff')
-  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
-})
+  setHeader(event, 'x-lumina-image-cache', cache)
+}
 
 async function fetchImage(value: string, redirectCount = 0): Promise<Response> {
   if (redirectCount > MAX_REDIRECTS) {

@@ -434,25 +434,24 @@ router.get('/api/oauth/:provider/start', async (ctx) => {
   await requireAdmin(ctx)
   const provider = normalizeOAuthProvider(ctx.params.provider)
   const accountId = normalizeOptionalId(ctx.query.accountId, 'accountId') ?? ''
-  const returnTo = accountId ? oauthAccountSettingsPath(accountId) : '/'
   if (accountId) {
     const account = await prisma.account.findUnique({
       where: { id: accountId },
       select: { id: true, provider: true, oauthProvider: true, authType: true },
     })
     if (!account) {
-      redirectOAuthResult(ctx, provider, 'error', 'Account not found', returnTo)
+      redirectOAuthResult(ctx, provider, 'error', 'Account not found')
       return
     }
     if (account.authType !== 'oauth' || (account.oauthProvider || account.provider) !== provider) {
-      redirectOAuthResult(ctx, provider, 'error', `Selected account is not a ${provider} OAuth account`, returnTo)
+      redirectOAuthResult(ctx, provider, 'error', `Selected account is not a ${provider} OAuth account`)
       return
     }
   }
 
   const config = getOAuthClientConfig(provider)
   if (!config.clientId || !config.clientSecret) {
-    redirectOAuthResult(ctx, provider, 'error', `${config.envPrefix}_CLIENT_ID and ${config.envPrefix}_CLIENT_SECRET must be configured`, returnTo)
+    redirectOAuthResult(ctx, provider, 'error', `${config.envPrefix}_CLIENT_ID and ${config.envPrefix}_CLIENT_SECRET must be configured`)
     return
   }
 
@@ -465,7 +464,7 @@ router.get('/api/oauth/:provider/start', async (ctx) => {
     maxAge: 10 * 60 * 1000,
   })
   if (accountId) {
-    ctx.cookies.set(`lumina_oauth_context_${provider}`, JSON.stringify({ accountId, returnTo }), {
+    ctx.cookies.set(`lumina_oauth_context_${provider}`, JSON.stringify({ accountId }), {
       httpOnly: true,
       sameSite: 'lax',
       secure: isSecureRequest(ctx),
@@ -482,7 +481,7 @@ router.get('/api/oauth/:provider/start', async (ctx) => {
   if (provider === 'gmail') {
     const url = new URL('https://accounts.google.com/o/oauth2/v2/auth')
     url.searchParams.set('client_id', config.clientId)
-    url.searchParams.set('redirect_uri', getOAuthRedirectUri('gmail', getKoaRequestOrigin(ctx)))
+    url.searchParams.set('redirect_uri', getOAuthRedirectUri('gmail', ctx.origin))
     url.searchParams.set('response_type', 'code')
     url.searchParams.set('access_type', 'offline')
     url.searchParams.set('prompt', 'consent')
@@ -494,7 +493,7 @@ router.get('/api/oauth/:provider/start', async (ctx) => {
 
   const url = new URL('https://login.microsoftonline.com/common/oauth2/v2.0/authorize')
   url.searchParams.set('client_id', config.clientId)
-  url.searchParams.set('redirect_uri', getOAuthRedirectUri('outlook', getKoaRequestOrigin(ctx)))
+  url.searchParams.set('redirect_uri', getOAuthRedirectUri('outlook', ctx.origin))
   url.searchParams.set('response_type', 'code')
   url.searchParams.set('response_mode', 'query')
   url.searchParams.set('scope', providerDefaults.outlook.scopes.join(' '))
@@ -511,20 +510,19 @@ router.get('/api/oauth/:provider/callback', async (ctx) => {
     return
   }
 
-  let reconnectContext: { accountId?: string, returnTo?: string } = {}
   try {
     const stateCookieName = `lumina_oauth_state_${provider}`
     const expectedState = ctx.cookies.get(stateCookieName)
     ctx.cookies.set(stateCookieName, '', { path: `/api/oauth/${provider}`, maxAge: 0 })
     const contextCookieName = `lumina_oauth_context_${provider}`
-    reconnectContext = parseReconnectContext(ctx.cookies.get(contextCookieName))
+    const reconnectContext = parseReconnectContext(ctx.cookies.get(contextCookieName))
     ctx.cookies.set(contextCookieName, '', { path: `/api/oauth/${provider}`, maxAge: 0 })
 
     if (!state || !expectedState || state !== expectedState) {
       throw createHttpError(400, 'Invalid OAuth state', 'OAUTH_STATE_INVALID')
     }
 
-    const redirectUri = getOAuthRedirectUri(provider, getKoaRequestOrigin(ctx))
+    const redirectUri = getOAuthRedirectUri(provider, ctx.origin)
     const token = provider === 'gmail'
       ? await exchangeGmailCode(code, redirectUri)
       : await exchangeOutlookCode(code, redirectUri)
@@ -565,41 +563,19 @@ router.get('/api/oauth/:provider/callback', async (ctx) => {
       oauthRedirectUri: redirectUri,
     }
 
-    const connectedAccount = reconnectAccount
-      ? await prisma.account.update({ where: { id: reconnectAccount.id }, data: accountData })
-      : await prisma.account.upsert({
+    if (reconnectAccount) {
+      await prisma.account.update({ where: { id: reconnectAccount.id }, data: accountData })
+    } else {
+      await prisma.account.upsert({
         where: { email: token.email },
         create: { ...accountData, email: token.email },
         update: accountData,
       })
-    const user = await getCurrentUser(ctx)
-    await writeAuditLog(ctx, {
-      actorType: 'user',
-      actorId: user?.id ?? null,
-      actorEmail: user?.email ?? null,
-      action: reconnectAccount ? 'account.oauth.reauthorize' : 'account.oauth.connect',
-      targetType: 'account',
-      targetId: connectedAccount.id,
-      accountId: connectedAccount.id,
-      metadata: { provider, redirectUri },
-    })
+    }
 
-    redirectOAuthResult(ctx, provider, 'success', `${token.email} connected`, reconnectContext.returnTo)
+    redirectOAuthResult(ctx, provider, 'success', `${token.email} connected`)
   } catch (error) {
-    const user = await getCurrentUser(ctx).catch(() => null)
-    await writeAuditLog(ctx, {
-      actorType: 'user',
-      actorId: user?.id ?? null,
-      actorEmail: user?.email ?? null,
-      action: reconnectContext.accountId ? 'account.oauth.reauthorize' : 'account.oauth.connect',
-      targetType: 'account',
-      targetId: reconnectContext.accountId ?? null,
-      accountId: reconnectContext.accountId ?? null,
-      status: 'failure',
-      errorSummary: getOAuthErrorMessage(error),
-      metadata: { provider },
-    })
-    redirectOAuthResult(ctx, provider, 'error', getOAuthErrorMessage(error), reconnectContext.returnTo)
+    redirectOAuthResult(ctx, provider, 'error', getOAuthErrorMessage(error))
   }
 })
 
@@ -3818,12 +3794,36 @@ router.get('/api/images/proxy', async (ctx) => {
   const allowed = deserializeRemoteImages(email.remoteImagesJson).some((image: { url: string }) => image.url === url)
   if (!allowed) throw createHttpError(403, 'Image is not allowed for this email', 'REMOTE_IMAGE_NOT_ALLOWED')
 
-  const response = await fetchRemoteImage(url)
+  const cached = await getRemoteImageCacheState(url)
+  if (cached.state === 'fresh' || cached.state === 'stale-backoff') {
+    setRemoteImageResponse(ctx, cached.contentType!, cached.content!, cached.state === 'fresh' ? 'hit' : 'stale')
+    return
+  }
+  if (cached.state === 'backoff') {
+    throw createHttpError(503, '远程图片源站暂时不可用，请稍后重试', 'REMOTE_IMAGE_RETRY_LATER', {
+      retryAt: cached.nextRetryAt.toISOString(),
+    })
+  }
+
+  try {
+    const { contentType, content } = await readRemoteImageResponse(await fetchRemoteImage(url))
+    await storeRemoteImageSuccess(url, contentType, content)
+    setRemoteImageResponse(ctx, contentType, content, 'miss')
+  } catch (error) {
+    await recordRemoteImageFailure(url, error).catch(() => undefined)
+    if (cached.state === 'stale') {
+      setRemoteImageResponse(ctx, cached.contentType!, cached.content!, 'stale')
+      return
+    }
+    throw error
+  }
+})
+
+async function readRemoteImageResponse(response: Response) {
   const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || ''
   if (!contentType.startsWith('image/')) throw createHttpError(415, 'Remote resource is not an image', 'REMOTE_IMAGE_TYPE_INVALID')
   const contentLength = Number(response.headers.get('content-length') || 0)
   if (contentLength > MAX_REMOTE_IMAGE_BYTES) throw createHttpError(413, 'Remote image is too large', 'REMOTE_IMAGE_TOO_LARGE')
-
   const reader = response.body?.getReader()
   if (!reader) throw createHttpError(502, 'Remote image response is empty', 'REMOTE_IMAGE_EMPTY')
   const chunks: Uint8Array[] = []
@@ -3836,11 +3836,16 @@ router.get('/api/images/proxy', async (ctx) => {
     if (total > MAX_REMOTE_IMAGE_BYTES) throw createHttpError(413, 'Remote image is too large', 'REMOTE_IMAGE_TOO_LARGE')
     chunks.push(value)
   }
+  return { contentType, content: Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))) }
+}
+
+function setRemoteImageResponse(ctx: Koa.Context, contentType: string, content: Buffer, cache: 'hit' | 'miss' | 'stale') {
   ctx.set('content-type', contentType)
   ctx.set('cache-control', 'private, max-age=3600')
   ctx.set('x-content-type-options', 'nosniff')
-  ctx.body = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
-})
+  ctx.set('x-lumina-image-cache', cache)
+  ctx.body = content
+}
 
 router.post('/api/attachments', upload.single('file'), async (ctx) => {
   const file = (ctx as Koa.Context & { file?: UploadedFile }).file
@@ -5000,42 +5005,22 @@ function getOAuthClientConfig(provider: OAuthProvider) {
   }
 }
 
-function redirectOAuthResult(ctx: Koa.Context, provider: OAuthProvider, status: 'success' | 'error', message: string, returnTo = '/') {
-  const url = new URL(returnTo.startsWith('/') ? returnTo : '/', 'http://lumina.local')
+function redirectOAuthResult(ctx: Koa.Context, provider: OAuthProvider, status: 'success' | 'error', message: string) {
+  const url = new URL('/', ctx.origin)
   url.searchParams.set('oauth', status)
   url.searchParams.set('provider', provider)
   url.searchParams.set('message', message)
   ctx.redirect(`${url.pathname}${url.search}`)
 }
 
-function getKoaRequestOrigin(ctx: Koa.Context) {
-  const configured = process.env.APP_BASE_URL?.trim()
-  if (configured) {
-    try {
-      return new URL(configured).origin
-    } catch {
-      // Diagnostics will surface an invalid deployment URL elsewhere.
-    }
-  }
-  const host = ctx.get('host') || `127.0.0.1:${port}`
-  return `${ctx.protocol || 'http'}://${host}`
-}
-
 function parseReconnectContext(value?: string) {
   if (!value) return {}
   try {
     const context = JSON.parse(value)
-    return {
-      ...(typeof context.accountId === 'string' ? { accountId: context.accountId } : {}),
-      ...(typeof context.returnTo === 'string' && context.returnTo.startsWith('/') ? { returnTo: context.returnTo } : {}),
-    }
+    return typeof context.accountId === 'string' ? { accountId: context.accountId } : {}
   } catch {
     return {}
   }
-}
-
-function oauthAccountSettingsPath(accountId: string) {
-  return `/settings?section=accounts&accountId=${encodeURIComponent(accountId)}`
 }
 
 function getOAuthErrorMessage(error: unknown) {
@@ -5245,7 +5230,7 @@ function isPrivateIpv6(address: string) {
 }
 
 function buildAccountDiagnostics(ctx: Koa.Context, account: any) {
-  const requestOrigin = ctx.origin
+  const requestOrigin = getKoaRequestOrigin(ctx)
   const oauthProvider = account.oauthProvider || account.provider
   const gmailOAuthConfigured = hasValue(process.env.GMAIL_CLIENT_ID) && hasValue(process.env.GMAIL_CLIENT_SECRET)
   const outlookOAuthConfigured = hasValue(process.env.OUTLOOK_CLIENT_ID) && hasValue(process.env.OUTLOOK_CLIENT_SECRET)
@@ -5261,7 +5246,7 @@ function buildAccountDiagnostics(ctx: Koa.Context, account: any) {
   const smtpConfigured = hasValue(account.smtpHost) && hasValue(account.smtpPort) && hasValue(account.smtpUsername || account.username) && authConfigured
   const schedulerDisabled = process.env.DISABLE_MAIL_SCHEDULER === 'true'
   const idleWatchersDisabled = process.env.DISABLE_MAIL_IDLE_WATCHERS === 'true'
-  const schedulerState = getMailSchedulerState()
+  const schedulerState = getLocalSchedulerState()
   const mailSecretConfigured = isMailSecretConfigured()
   const activeSync = getAccountSyncRun(account.id)
   const demoAccount = isLocalDemoAccount(account)

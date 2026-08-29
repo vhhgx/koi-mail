@@ -232,6 +232,23 @@ model AgentOperation {
 }
 
 
+model RemoteImageCache {
+  urlHash      String   @id
+  url          String
+  content      Bytes?
+  contentType  String?
+  status       String   @default("ready") // ready, failed
+  errorSummary String?
+  failureCount Int      @default(0)
+  fetchedAt    DateTime?
+  expiresAt    DateTime?
+  nextRetryAt  DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([expiresAt])
+  @@index([status, nextRetryAt])
+}
 
 model RetryJob {
   id           String    @id @default(cuid())
