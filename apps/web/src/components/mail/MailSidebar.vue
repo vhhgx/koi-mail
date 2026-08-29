@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   Star,
   Sun,
+  X,
 } from 'lucide-vue-next'
 import type { AccountSummary } from '~/types/mail'
 
@@ -45,9 +46,10 @@ const emit = defineEmits<{
   toggleDark: [value: boolean]
   resetFilters: []
   openSettings: []
+  closeNavigation: []
 }>()
 
-const { data: authData } = useFetch('/api/auth/me', {
+const { data: authData } = useFetch<{ user: { role?: string } | null, setupRequired: boolean }>('/api/auth/me', {
   key: 'mail-sidebar-auth',
   default: () => ({ user: null, setupRequired: false }),
 })
@@ -70,6 +72,11 @@ function formatLastSync(value?: string | null) {
     hour: '2-digit',
     minute: '2-digit',
   })}`
+}
+
+function needsOAuthReconnect(account: AccountSummary) {
+  return account.authType === 'oauth'
+    && /oauth reconnect required|invalid_grant|revoked|refresh token/i.test(account.lastError || '')
 }
 
 const accountDotClasses = ['bg-indigo-500', 'bg-emerald-500', 'bg-rose-500', 'bg-sky-500', 'bg-amber-500']
@@ -110,6 +117,9 @@ async function logout() {
         <span class="block truncate text-base font-semibold">Lumina Mail</span>
         <span class="mt-0.5 block truncate text-xs text-muted-foreground">{{ props.accounts.length }} 个邮箱 · {{ props.totalUnread }} 封未读</span>
       </div>
+      <Button variant="ghost" size="icon" class="size-8 shrink-0 rounded-md lg:hidden" aria-label="关闭邮箱导航" @click="emit('closeNavigation')">
+        <X class="size-4" />
+      </Button>
     </div>
 
       <div class="grid grid-cols-2 gap-2">
@@ -231,6 +241,9 @@ async function logout() {
           <div class="min-w-0 flex-1">
             <div class="flex min-w-0 items-center gap-2">
               <div class="truncate text-[13px] font-medium">{{ account.email }}</div>
+              <span v-if="needsOAuthReconnect(account)" class="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                需重连
+              </span>
               <AlertCircle v-if="account.lastError || account.status === 'error'" class="size-3.5 shrink-0 text-red-500" />
               <span v-else-if="account.status === 'disabled' || !account.syncEnabled" class="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                 暂停

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Archive, CheckSquare2, Inbox, Loader2, MailOpen, Paperclip, Square, Star, Trash2 } from 'lucide-vue-next'
+import { Archive, CheckSquare2, Inbox, List, Loader2, MailOpen, Paperclip, Square, Star, Trash2 } from 'lucide-vue-next'
 import { formatEmailDate } from '~/composables/useMailFormatters'
 import type { AccountSummary, EmailListItem, FolderItem } from '~/types/mail'
 
@@ -42,6 +42,7 @@ const emit = defineEmits<{
   }]
   assignToAgentMailbox: [accountId: string]
   emailOperation: [email: EmailListItem, action: 'mark-read' | 'mark-unread' | 'flag' | 'unflag' | 'archive' | 'delete']
+  openNavigation: []
 }>()
 
 watch(() => props.dedicatedAgentAccounts, (accounts) => {
@@ -127,7 +128,10 @@ const isRefreshingWithContent = computed(() => (props.accountsPending || props.e
   <section class="glass bento-card flex h-full min-h-0 w-full flex-col overflow-hidden lg:w-[380px] lg:shrink-0">
     <div class="shrink-0 border-b border-slate-100 p-5 pb-3 dark:border-white/10">
       <div class="mb-3 flex items-center justify-between gap-3">
-        <div class="min-w-0">
+        <div class="flex min-w-0 items-center gap-2">
+          <Button variant="ghost" size="icon" class="size-8 shrink-0 rounded-md lg:hidden" aria-label="打开邮箱导航" @click="emit('openNavigation')">
+            <List class="size-4" />
+          </Button>
           <h2 class="truncate text-lg font-semibold">{{ viewTitle }}</h2>
         </div>
         <div

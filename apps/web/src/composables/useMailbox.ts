@@ -393,7 +393,7 @@ export function useMailbox() {
 
   const selectedAccount = computed(() => accounts.value.find((account) => account.id === selectedAccountId.value) ?? null)
   const dedicatedAgentAccounts = computed(() => accounts.value.filter((account) => account.isAgentDedicated))
-  const selectedEmail = computed(() => selectedEmailData.value?.email ?? emails.value.find((email) => email.id === selectedEmailId.value) ?? null)
+  const selectedEmail = computed<EmailDetail | null>(() => selectedEmailData.value?.email ?? emails.value.find((email) => email.id === selectedEmailId.value) ?? null)
   const selectedTicketHistory = computed(() => ticketHistoryData.value?.history ?? [])
   const folders = computed(() => foldersData.value?.folders ?? [])
   const isRefreshingBootCache = computed(() => Boolean(hasBootCache.value && (accountsPending.value || emailsPending.value)))

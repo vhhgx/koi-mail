@@ -48,6 +48,7 @@ const emit = defineEmits<{
     closedReason?: string | null
     slaAt?: string | null
   }]
+  backToList: []
 }>()
 
 const labelInput = ref('')
@@ -467,7 +468,7 @@ function getFileExtension(filename: string) {
   <main class="glass bento-card relative flex h-full min-h-0 flex-1 flex-col overflow-hidden">
     <header class="z-10 flex h-16 shrink-0 items-center justify-between border-b border-slate-100 px-4 dark:border-white/10 lg:px-6">
       <div class="flex items-center gap-1">
-        <Button variant="ghost" size="icon" class="size-8 rounded-md text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-white/10" aria-label="返回">
+        <Button variant="ghost" size="icon" class="size-8 rounded-md text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-white/10" aria-label="返回邮件列表" @click="emit('backToList')">
           <ArrowLeft class="h-4 w-4" />
         </Button>
         <span class="mx-1 h-4 w-px bg-border" />
@@ -514,7 +515,7 @@ function getFileExtension(filename: string) {
           </div>
 
           <div v-if="false" class="flex flex-wrap items-center gap-2">
-            <Badge v-for="label in props.selectedEmail.labels" :key="label" variant="secondary" class="rounded-full bg-muted text-muted-foreground">
+            <Badge v-for="label in props.selectedEmail?.labels ?? []" :key="label" variant="secondary" class="rounded-full bg-muted text-muted-foreground">
               {{ label }}
               <button class="ml-1 text-muted-foreground hover:text-foreground" type="button" @click="emit('removeLabel', label)">×</button>
             </Badge>

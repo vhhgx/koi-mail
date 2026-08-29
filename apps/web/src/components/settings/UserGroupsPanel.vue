@@ -91,7 +91,7 @@ function enabledPermissions(permissions: GroupPermission[]) {
   return permissions.filter((item) => item.canRead || item.canWrite || item.canSend)
 }
 
-function toggleMember(target: { memberUserIds?: string[] } | UserGroup, userId: string, enabled: boolean) {
+function toggleMember(target: { memberUserIds: string[] } | UserGroup, userId: string, enabled: boolean) {
   if ('memberUserIds' in target) {
     target.memberUserIds = enabled
       ? [...new Set([...(target.memberUserIds ?? []), userId])]
@@ -103,7 +103,7 @@ function toggleMember(target: { memberUserIds?: string[] } | UserGroup, userId: 
   setGroupMemberIds(target, enabled ? [...new Set([...ids, userId])] : ids.filter((id) => id !== userId))
 }
 
-function hasMember(target: { memberUserIds?: string[] } | UserGroup, userId: string) {
+function hasMember(target: { memberUserIds: string[] } | UserGroup, userId: string) {
   return 'memberUserIds' in target
     ? Boolean(target.memberUserIds?.includes(userId))
     : groupMemberIds(target).includes(userId)

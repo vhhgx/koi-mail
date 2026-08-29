@@ -24,10 +24,6 @@ type AsyncDataResult<T> = {
   pending: Ref<boolean>
   error: Ref<unknown>
   refresh: () => Promise<T>
-  then: <TResult1 = AsyncDataResult<T>, TResult2 = never>(
-    onfulfilled?: ((value: AsyncDataResult<T>) => TResult1 | PromiseLike<TResult1>) | null,
-    onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
-  ) => Promise<TResult1 | TResult2>
 }
 
 const states = new Map<string, Ref<unknown>>()
@@ -127,15 +123,18 @@ function createAsyncData<T>(
     }, { deep: true })
   }
 
-  const result = {
+  const result: AsyncDataResult<T> = {
     data,
     pending,
     error,
     refresh,
-    then(onfulfilled, onrejected) {
+  }
+  Object.defineProperty(result, 'then', {
+    enumerable: false,
+    value(onfulfilled?: (value: AsyncDataResult<T>) => unknown, onrejected?: (reason: unknown) => unknown) {
       return initial.then(() => result).then(onfulfilled, onrejected)
     },
-  } satisfies AsyncDataResult<T>
+  })
 
   return result
 }
