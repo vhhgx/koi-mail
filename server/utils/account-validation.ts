@@ -22,6 +22,12 @@ type AccountPayload = {
   smtpUsername?: unknown
   syncEnabled?: unknown
   idleEnabled?: unknown
+  syncFolders?: unknown
+  syncInitialDays?: unknown
+  syncSpecialFolders?: unknown
+  syncIntervalMs?: unknown
+  syncMaxMessages?: unknown
+  syncMaxBodyChars?: unknown
   isAgentDedicated?: unknown
   defaultAgentAppId?: unknown
 }
@@ -96,6 +102,12 @@ export function normalizeAccountPatchPayload(input: AccountPayload) {
     smtpUsername?: string | null
     syncEnabled?: boolean
     idleEnabled?: boolean
+    syncFoldersJson?: string
+    syncInitialDays?: number
+    syncSpecialFolders?: boolean
+    syncIntervalMs?: number | null
+    syncMaxMessages?: number
+    syncMaxBodyChars?: number | null
     isAgentDedicated?: boolean
     defaultAgentAppId?: string | null
   } = {}
@@ -114,11 +126,45 @@ export function normalizeAccountPatchPayload(input: AccountPayload) {
   if (typeof input.smtpUsername !== 'undefined') data.smtpUsername = normalizeOptionalString(input.smtpUsername, 'SMTP 用户名')
   if (typeof input.syncEnabled !== 'undefined') data.syncEnabled = normalizeBoolean(input.syncEnabled, true)
   if (typeof input.idleEnabled !== 'undefined') data.idleEnabled = normalizeBoolean(input.idleEnabled, true)
+  if (typeof input.syncFolders !== 'undefined') data.syncFoldersJson = JSON.stringify(normalizeSyncFolders(input.syncFolders))
+  if (typeof input.syncInitialDays !== 'undefined') data.syncInitialDays = normalizeBoundedInteger(input.syncInitialDays, '首次同步天数', 1, 3650)
+  if (typeof input.syncSpecialFolders !== 'undefined') data.syncSpecialFolders = normalizeBoolean(input.syncSpecialFolders, false)
+  if (typeof input.syncIntervalMs !== 'undefined') data.syncIntervalMs = normalizeNullableBoundedInteger(input.syncIntervalMs, '账号同步间隔', 30_000, 24 * 60 * 60 * 1000)
+  if (typeof input.syncMaxMessages !== 'undefined') data.syncMaxMessages = normalizeBoundedInteger(input.syncMaxMessages, '单次同步邮件数', 1, 5000)
+  if (typeof input.syncMaxBodyChars !== 'undefined') data.syncMaxBodyChars = normalizeNullableBoundedInteger(input.syncMaxBodyChars, '正文保存上限', 10_000, 5_000_000)
   if (typeof input.isAgentDedicated !== 'undefined') data.isAgentDedicated = normalizeBoolean(input.isAgentDedicated, false)
   if (typeof input.defaultAgentAppId !== 'undefined') data.defaultAgentAppId = normalizeNullableId(input.defaultAgentAppId, '默认 Agent')
 
   validatePartialServerSettings(data)
   return data
+}
+
+function normalizeSyncFolders(value: unknown) {
+  if (!Array.isArray(value)) {
+    throw createApiError(400, 'ACCOUNT_SYNC_FOLDERS_INVALID', '同步文件夹必须是数组')
+  }
+
+  const folders = [...new Set(value.map((item) => normalizeOptionalString(item, '同步文件夹')).filter(Boolean))]
+  if (!folders.length) {
+    throw createApiError(400, 'ACCOUNT_SYNC_FOLDERS_REQUIRED', '至少选择一个同步文件夹')
+  }
+  if (folders.length > 50) {
+    throw createApiError(400, 'ACCOUNT_SYNC_FOLDERS_LIMIT', '同步文件夹不能超过 50 个')
+  }
+  return folders
+}
+
+function normalizeBoundedInteger(value: unknown, field: string, min: number, max: number) {
+  const number = typeof value === 'number' ? value : Number(value)
+  if (!Number.isInteger(number) || number < min || number > max) {
+    throw createApiError(400, 'ACCOUNT_SYNC_POLICY_INVALID', `${field}必须是 ${min}-${max} 的整数`)
+  }
+  return number
+}
+
+function normalizeNullableBoundedInteger(value: unknown, field: string, min: number, max: number) {
+  if (value === null || value === '') return null
+  return normalizeBoundedInteger(value, field, min, max)
 }
 
 function validateMailServerSettings(input: {

@@ -1,20 +1,6 @@
 <script setup lang="ts">
-import { Settings } from 'lucide-vue-next'
-import type { AccountSummary } from '~/types/mail'
-
-type AccountSettingsForm = {
-  displayName: string
-  provider: string
-  host: string
-  port: number
-  tls: boolean
-  username: string
-  password: string
-  smtpHost: string
-  smtpPort: number
-  smtpTls: boolean
-  smtpUsername: string
-}
+import { Settings, SlidersHorizontal } from 'lucide-vue-next'
+import type { AccountSettingsForm, AccountSummary, FolderItem, FoldersResponse } from '~/types/mail'
 
 const accountSettings = defineModel<AccountSettingsForm>('accountSettings', { required: true })
 
@@ -40,6 +26,33 @@ const dedicatedDefaultAgent = computed(() => {
   return account.agentAuthorizations?.find((authorization) => authorization.agentAppId === account.defaultAgentAppId) ?? null
 })
 
+const { data: folderData, pending: foldersPending, refresh: refreshFolders } = await useAsyncData<FoldersResponse>(
+  'settings-account-folders',
+  async () => props.selectedAccountId
+    ? await $fetch<FoldersResponse>(`/api/accounts/${props.selectedAccountId}/folders`)
+    : { folders: [] },
+  {
+    watch: [() => props.selectedAccountId],
+    default: () => ({ folders: [] }),
+  },
+)
+
+const folderOptions = computed<FolderItem[]>(() => {
+  const remote = folderData.value?.folders ?? []
+  const known = new Set(remote.map((folder) => folder.path))
+  const saved = accountSettings.value.syncFolders
+    .filter((path) => !known.has(path))
+    .map((path) => ({ path, name: path, flags: [], source: 'saved' }))
+  return [...remote, ...saved]
+})
+
+function toggleSyncFolder(path: string) {
+  const selected = accountSettings.value.syncFolders
+  accountSettings.value.syncFolders = selected.includes(path)
+    ? selected.filter((folder) => folder !== path)
+    : [...selected, path]
+}
+
 function formatDate(value?: string | null) {
   if (!value) return '-'
   return new Intl.DateTimeFormat('zh-CN', {
@@ -50,7 +63,7 @@ function formatDate(value?: string | null) {
   }).format(new Date(value))
 }
 
-function permissionLabels(authorization: NonNullable<typeof props.selectedAccount>['agentAuthorizations'][number]) {
+function permissionLabels(authorization: NonNullable<NonNullable<typeof props.selectedAccount>['agentAuthorizations']>[number]) {
   const labels = []
   if (authorization.canRead) labels.push('读')
   if (authorization.canWrite) labels.push('改状态')
@@ -105,6 +118,68 @@ function updateDefaultAgent(event: Event) {
       <Button variant="ghost" class="h-8 rounded-xl text-xs" :disabled="!props.selectedAccount" @click="accountSettings.smtpTls = !accountSettings.smtpTls">
         SMTP TLS {{ accountSettings.smtpTls ? '开启' : '关闭' }}
       </Button>
+
+      <div class="mt-2 border-t border-border/60 pt-4">
+        <div class="mb-3 flex items-center justify-between gap-3">
+          <div class="flex min-w-0 items-center gap-2">
+            <SlidersHorizontal class="size-4 shrink-0 text-emerald-600" />
+            <div>
+              <div class="text-sm font-semibold">同步策略</div>
+              <div class="text-xs text-muted-foreground">逐账号控制同步范围和资源上限</div>
+            </div>
+          </div>
+          <Button variant="ghost" class="h-8 shrink-0 rounded-lg px-2 text-xs" :disabled="foldersPending || !props.selectedAccountId" @click="refreshFolders()">
+            {{ foldersPending ? '读取中' : '刷新文件夹' }}
+          </Button>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <label class="grid gap-1 text-xs text-muted-foreground">
+            <span>首次同步天数</span>
+            <Input v-model.number="accountSettings.syncInitialDays" type="number" min="1" max="3650" class="h-9 rounded-lg" />
+          </label>
+          <label class="grid gap-1 text-xs text-muted-foreground">
+            <span>单次邮件上限</span>
+            <Input v-model.number="accountSettings.syncMaxMessages" type="number" min="1" max="5000" class="h-9 rounded-lg" />
+          </label>
+          <label class="grid gap-1 text-xs text-muted-foreground">
+            <span>同步间隔（分钟）</span>
+            <Input v-model.number="accountSettings.syncIntervalMinutes" type="number" min="1" max="1440" class="h-9 rounded-lg" placeholder="跟随全局" />
+          </label>
+          <label class="grid gap-1 text-xs text-muted-foreground">
+            <span>正文上限（字符）</span>
+            <Input v-model.number="accountSettings.syncMaxBodyChars" type="number" min="10000" max="5000000" step="10000" class="h-9 rounded-lg" placeholder="跟随全局" />
+          </label>
+        </div>
+
+        <label class="mt-3 flex cursor-pointer items-center gap-2 text-xs text-foreground">
+          <input v-model="accountSettings.syncSpecialFolders" type="checkbox" class="size-4 accent-emerald-600">
+          自动包含已发送、归档、垃圾箱和垃圾邮件文件夹
+        </label>
+
+        <div class="mt-3">
+          <div class="mb-2 text-xs font-medium text-muted-foreground">同步文件夹</div>
+          <div v-if="folderOptions.length" class="flex max-h-36 flex-wrap gap-2 overflow-y-auto">
+            <label
+              v-for="folder in folderOptions"
+              :key="folder.path"
+              class="flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-2 py-1.5 text-xs"
+              :class="accountSettings.syncFolders.includes(folder.path) ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200' : 'text-muted-foreground'"
+            >
+              <input
+                type="checkbox"
+                class="size-3.5 accent-emerald-600"
+                :checked="accountSettings.syncFolders.includes(folder.path)"
+                @change="toggleSyncFolder(folder.path)"
+              >
+              <span>{{ folder.name || folder.path }}</span>
+            </label>
+          </div>
+          <div v-else class="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
+            {{ foldersPending ? '正在读取远端文件夹' : '暂时无法读取文件夹，已保留当前选择' }}
+          </div>
+        </div>
+      </div>
       <Button class="h-9 rounded-xl" :disabled="!props.selectedAccountId || props.isSavingAccountSettings" @click="emit('save')">
         {{ props.isSavingAccountSettings ? '保存中' : '保存设置' }}
       </Button>

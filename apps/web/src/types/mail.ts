@@ -16,6 +16,12 @@ export type AccountSummary = {
   smtpUsername?: string | null
   syncEnabled?: boolean
   idleEnabled?: boolean
+  syncFolders?: string[]
+  syncInitialDays?: number
+  syncSpecialFolders?: boolean
+  syncIntervalMs?: number | null
+  syncMaxMessages?: number
+  syncMaxBodyChars?: number | null
   lastSyncAt?: string | null
   isAgentDedicated?: boolean
   defaultAgentAppId?: string | null
@@ -152,6 +158,12 @@ export type AccountSettingsForm = {
   smtpPort: number
   smtpTls: boolean
   smtpUsername: string
+  syncFolders: string[]
+  syncInitialDays: number
+  syncSpecialFolders: boolean
+  syncIntervalMinutes: number | null
+  syncMaxMessages: number
+  syncMaxBodyChars: number | null
 }
 
 export type EmailsResponse = {

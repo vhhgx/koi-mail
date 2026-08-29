@@ -3,25 +3,25 @@ import type { SentMessageInfo } from 'nodemailer'
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
 import nodemailer from 'nodemailer'
-import { prisma } from './prisma'
-import { decryptSecret, encryptSecret } from './crypto'
-import { getOAuthRedirectUri, providerDefaults } from './providers'
-import { normalizeMailboxFolder } from './email-update-validation'
-import { finishSyncRun, tryStartSyncRun } from './sync-registry'
-import { extractCidImages, extractRemoteImages } from './email-images'
+import { prisma } from './prisma.js'
+import { decryptSecret, encryptSecret } from './crypto.js'
+import { getOAuthRedirectUri, providerDefaults } from './providers.js'
+import { normalizeMailboxFolder } from './email-update-validation.js'
+import { finishSyncRun, tryStartSyncRun } from './sync-registry.js'
+import { extractCidImages, extractRemoteImages } from './email-images.js'
 import {
   attachmentRecordsToOutgoing,
   prepareIncomingAttachments,
   replaceEmailAttachments,
   replaceSentAttachments,
   type OutgoingAttachment,
-} from './attachments'
-import { enqueueRetryJob } from './retry-queue'
-import { getCachedSystemSettings } from './system-settings'
-import { applyRulesForEmail } from './mail-rules'
-import { triggerNotificationsForEmail } from './notifications'
-import { createApiError } from './route-errors'
-import { createSentMessageAttempt } from './sent-messages'
+} from './attachments.js'
+import { enqueueRetryJob } from './retry-queue.js'
+import { getCachedSystemSettings } from './system-settings.js'
+import { applyRulesForEmail } from './mail-rules.js'
+import { triggerNotificationsForEmail } from './notifications.js'
+import { createApiError } from './route-errors.js'
+import { createSentMessageAttempt } from './sent-messages.js'
 
 type AccountInput = {
   email: string
@@ -70,12 +70,31 @@ export function serializeAccount(account: Account) {
     smtpUsername: account.smtpUsername,
     syncEnabled: account.syncEnabled,
     idleEnabled: account.idleEnabled,
+    syncFolders: parseSyncFolders(account.syncFoldersJson),
+    syncInitialDays: account.syncInitialDays,
+    syncSpecialFolders: account.syncSpecialFolders,
+    syncIntervalMs: account.syncIntervalMs,
+    syncMaxMessages: account.syncMaxMessages,
+    syncMaxBodyChars: account.syncMaxBodyChars,
     lastSyncAt: account.lastSyncAt,
     isAgentDedicated: account.isAgentDedicated,
     defaultAgentAppId: account.defaultAgentAppId,
     createdAt: account.createdAt,
     updatedAt: account.updatedAt,
   }
+}
+
+export function parseSyncFolders(value: string | null | undefined) {
+  try {
+    const folders = JSON.parse(value || '[]')
+    if (Array.isArray(folders)) {
+      const normalized = folders.filter((folder): folder is string => typeof folder === 'string' && Boolean(folder.trim()))
+      if (normalized.length) return [...new Set(normalized)]
+    }
+  } catch {
+    // Invalid legacy values fall back to the inbox.
+  }
+  return ['INBOX']
 }
 
 export function serializeAgentAccount(account: Pick<Account, 'id' | 'email' | 'provider' | 'displayName' | 'status'>) {
@@ -505,13 +524,31 @@ export async function syncAccount(accountId: string, mode = 'manual', options: {
   }
 
   try {
-    return await syncAccountUnlocked(accountId, mode, { folder: folderPath })
+    return await syncAccountUnlocked(accountId, mode, { folder: folderPath, enqueueOnFailure: options.enqueueOnFailure })
   } finally {
     finishSyncRun(syncRun.key)
   }
 }
 
-async function syncAccountUnlocked(accountId: string, mode = 'manual', options: { folder?: string } = {}) {
+export async function syncConfiguredAccount(accountId: string, mode = 'manual') {
+  const account = await prisma.account.findUniqueOrThrow({ where: { id: accountId } })
+  const folders = await resolveConfiguredSyncFolders(account)
+  const results = []
+
+  for (const folder of folders) {
+    results.push(await syncAccount(accountId, mode, { folder }))
+  }
+
+  return {
+    ok: results.every((result) => result.ok),
+    accountId,
+    folders,
+    newCount: results.reduce((total, result) => total + (result.newCount || 0), 0),
+    results,
+  }
+}
+
+async function syncAccountUnlocked(accountId: string, mode = 'manual', options: { folder?: string, enqueueOnFailure?: boolean } = {}) {
   const account = await prisma.account.findUniqueOrThrow({ where: { id: accountId } })
   const startedAt = new Date()
   let newCount = 0
@@ -589,16 +626,19 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
       })
       cursorLastUid = cursor && cursor.uidValidity === uidValidity ? cursor.lastUid : 0
       highestSeenUid = cursorLastUid
-      const fallbackSince = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
-      const since = cursorLastUid ? null : options.folder ? fallbackSince : account.lastSyncAt ?? fallbackSince
+      const fallbackSince = new Date(Date.now() - account.syncInitialDays * 24 * 60 * 60 * 1000)
+      const since = cursorLastUid ? null : fallbackSince
       const fetchSource = cursorLastUid
         ? client.fetch(`${cursorLastUid + 1}:*`, { uid: true, envelope: true, source: true, flags: true }, { uid: true })
         : client.fetch({ since: since ?? fallbackSince }, { uid: true, envelope: true, source: true, flags: true })
 
+      let processedCount = 0
       for await (const message of fetchSource) {
         if (!message.uid || !message.source) {
           continue
         }
+        if (processedCount >= account.syncMaxMessages) break
+        processedCount += 1
         highestSeenUid = Math.max(highestSeenUid, message.uid)
 
         const parsed = await simpleParser(message.source)
@@ -631,8 +671,8 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
           subject: parsed.subject || '(No subject)',
           fromName: parsed.from?.value?.[0]?.name || null,
           fromAddress: parsed.from?.value?.[0]?.address || '',
-          to: parsed.to?.text || account.email,
-          cc: parsed.cc?.text || '',
+          to: formatParsedAddresses(parsed.to) || account.email,
+          cc: formatParsedAddresses(parsed.cc),
           date: parsed.date || new Date(),
           isRead,
           isNew: !isRead && !isDeleted && !existing,
@@ -648,8 +688,8 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
           remoteImagesJson: JSON.stringify(remoteImages),
           cidImagesJson: JSON.stringify(cidImages),
           snippet: buildSnippet(textBody, htmlBody),
-          bodyText: truncateValue(textBody, systemSettings.maxBodyTextChars),
-          bodyHtml: truncateValue(htmlBody, systemSettings.maxBodyHtmlChars),
+          bodyText: truncateValue(textBody, resolveBodyLimit(systemSettings.maxBodyTextChars, account.syncMaxBodyChars)),
+          bodyHtml: truncateValue(htmlBody, resolveBodyLimit(systemSettings.maxBodyHtmlChars, account.syncMaxBodyChars)),
         }
 
         if (existing) {
@@ -793,13 +833,42 @@ export async function syncAllAccounts(mode = 'manual') {
 
   const results = []
   for (const account of accounts) {
-    results.push({
-      accountId: account.id,
-      ...(await syncAccount(account.id, mode)),
-    })
+    const effectiveIntervalMs = account.syncIntervalMs ?? getCachedSystemSettings().syncIntervalMs
+    if (mode === 'scheduled' && account.lastSyncAt && Date.now() - account.lastSyncAt.getTime() < effectiveIntervalMs) {
+      results.push({
+        ok: true,
+        skipped: true,
+        reason: 'account-interval-not-due',
+        accountId: account.id,
+        nextSyncAt: new Date(account.lastSyncAt.getTime() + effectiveIntervalMs),
+      })
+      continue
+    }
+    results.push(await syncConfiguredAccount(account.id, mode))
   }
 
   return results
+}
+
+async function resolveConfiguredSyncFolders(account: Account) {
+  const configured = parseSyncFolders(account.syncFoldersJson)
+  if (!account.syncSpecialFolders || isDemoAccount(account) || account.status === 'disabled') {
+    return configured
+  }
+
+  try {
+    const folders = await listFolders(account.id)
+    const special = folders
+      .filter((folder) => ['sent', 'archive', 'trash', 'junk'].includes(folder.role))
+      .map((folder) => folder.path)
+    return [...new Set([...configured, ...special])]
+  } catch {
+    return configured
+  }
+}
+
+function resolveBodyLimit(globalLimit: number, accountLimit: number | null) {
+  return accountLimit ? Math.min(globalLimit, accountLimit) : globalLimit
 }
 
 export async function sendMail(input: {
@@ -847,6 +916,7 @@ export async function sendMail(input: {
     const info = await smtp.transporter.sendMail(message)
     const appendResult = await appendSentMessage(account, deliveryInput, info).catch((error) => ({
       ok: false,
+      folder: undefined,
       error: error instanceof Error ? error.message : 'Failed to append sent message',
     }))
 
@@ -1030,6 +1100,7 @@ export async function retrySentMessage(sentMessageId: string) {
     }
     const appendResult = await appendSentMessage(account, input, { messageId: message.messageId } as SentMessageInfo).catch((error) => ({
       ok: false,
+      folder: undefined,
       error: error instanceof Error ? error.message : 'Failed to append sent message',
     }))
 
@@ -1297,7 +1368,13 @@ async function appendSentMessage(account: Account, input: {
   attachments?: OutgoingAttachment[]
   inReplyTo?: string
   references?: string[]
-}, info: SentMessageInfo) {
+}, info: SentMessageInfo): Promise<{
+  ok: boolean
+  folder?: string
+  skipped?: boolean
+  reason?: string
+  error?: string
+}> {
   if (isDemoAccount(account)) {
     return { ok: false, skipped: true, reason: 'demo-account', error: 'Demo account does not append sent messages' }
   }
@@ -1507,6 +1584,11 @@ function folderHasAnyName(folder: RemoteMailboxFolder, names: string[]) {
 
 function stripHtml(value: string) {
   return value.replace(/<[^>]+>/g, '').trim()
+}
+
+function formatParsedAddresses(value: { text: string } | Array<{ text: string }> | undefined) {
+  if (!value) return ''
+  return Array.isArray(value) ? value.map((item) => item.text).filter(Boolean).join(', ') : value.text
 }
 
 function escapeHtml(value: string) {

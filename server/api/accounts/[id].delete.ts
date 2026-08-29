@@ -4,6 +4,7 @@ import { createApiError, throwNotFoundForMissingRecord } from '../../utils/route
 import { clearAccountSyncRuns } from '../../utils/sync-registry'
 import { requireAdmin } from '../../utils/auth'
 import { auditSuccess } from '../../utils/audit'
+import { startMailScheduler } from '../../utils/mail-scheduler'
 
 export default defineEventHandler(async (event) => {
   const admin = await requireAdmin(event)
@@ -17,6 +18,7 @@ export default defineEventHandler(async (event) => {
   const clearedSyncRuns = clearAccountSyncRuns(id)
   await prisma.account.delete({ where: { id } })
     .catch((error) => throwNotFoundForMissingRecord(error, '邮箱账号不存在', 'ACCOUNT_NOT_FOUND'))
+  startMailScheduler()
 
   await auditSuccess(event, {
     actorType: 'user',

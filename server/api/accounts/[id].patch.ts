@@ -6,6 +6,7 @@ import { normalizeAccountPatchPayload } from '../../utils/account-validation'
 import { createApiError, withAccountNotFound } from '../../utils/route-errors'
 import { requireAdmin } from '../../utils/auth'
 import { auditSuccess } from '../../utils/audit'
+import { startMailScheduler } from '../../utils/mail-scheduler'
 
 export default defineEventHandler(async (event) => {
   const admin = await requireAdmin(event)
@@ -40,6 +41,9 @@ export default defineEventHandler(async (event) => {
       ? await startIdleWatcher(account.id)
       : await stopIdleWatcher(account.id)
     : undefined
+  if (typeof accountPayload.syncIntervalMs !== 'undefined' || typeof accountPayload.syncEnabled !== 'undefined') {
+    startMailScheduler()
+  }
 
   await auditSuccess(event, {
     actorType: 'user',

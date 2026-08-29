@@ -29,6 +29,17 @@ import {
   serializeSentMessages,
 } from '../../../server/utils/sent-messages.js'
 import { buildStoredZip, uniqueZipEntryName, type StoredZipEntry } from '../../../server/utils/zip.js'
+import {
+  listIdleWatchers,
+  startAllIdleWatchers,
+  startIdleWatcher,
+  stopAllIdleWatchers,
+  stopIdleWatcher,
+} from '../../../server/utils/idle-watchers.js'
+import { getMailSchedulerState, startMailScheduler, stopMailScheduler } from '../../../server/utils/mail-scheduler.js'
+import { refreshSystemSettingsCache } from '../../../server/utils/system-settings.js'
+import { findNewRecipientDomains } from '../../../server/utils/recipient-risk.js'
+import { getRemoteImageCacheState, recordRemoteImageFailure, storeRemoteImageSuccess } from '../../../server/utils/remote-image-cache.js'
 
 const SESSION_COOKIE = 'lumina_session'
 const SESSION_TTL_DAYS = 7
@@ -655,6 +666,19 @@ router.patch('/api/accounts/:id', async (ctx) => {
     }
     throw error
   })
+  const watcherRelevantUpdate = typeof payload.syncEnabled === 'boolean'
+    || typeof payload.idleEnabled === 'boolean'
+    || typeof payload.status === 'string'
+  const shouldRunWatcher = account.idleEnabled
+    && account.syncEnabled
+    && account.status !== 'disabled'
+    && account.status !== 'demo'
+  const watcher = watcherRelevantUpdate
+    ? shouldRunWatcher
+      ? await startIdleWatcher(account.id)
+      : await stopIdleWatcher(account.id)
+    : undefined
+  startMailScheduler()
 
   await writeAuditLog(ctx, {
     actorType: 'user',
@@ -670,7 +694,7 @@ router.patch('/api/accounts/:id', async (ctx) => {
     },
   })
 
-  ctx.body = { account: serializeAccount(account) }
+  ctx.body = { account: serializeAccount(account), ...(watcher ? { watcher } : {}) }
 })
 
 router.delete('/api/accounts/:id', async (ctx) => {
@@ -680,12 +704,14 @@ router.delete('/api/accounts/:id', async (ctx) => {
     throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
   }
 
+  await stopIdleWatcher(id)
   await prisma.account.delete({ where: { id } }).catch((error) => {
     if (isPrismaNotFound(error)) {
       throw createHttpError(404, '邮箱账号不存在', 'ACCOUNT_NOT_FOUND')
     }
     throw error
   })
+  startMailScheduler()
 
   await writeAuditLog(ctx, {
     actorType: 'user',
@@ -798,14 +824,14 @@ router.post('/api/accounts/:id/watcher/start', async (ctx) => {
   await requireAdmin(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
-  ctx.body = { watcher: localWatcherStatus(id, 'stopped', 'koa-idle-watcher-not-started') }
+  ctx.body = { watcher: await startIdleWatcher(id) }
 })
 
 router.post('/api/accounts/:id/watcher/stop', async (ctx) => {
   await requireAdmin(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
-  ctx.body = { watcher: localWatcherStatus(id, 'stopped') }
+  ctx.body = { watcher: await stopIdleWatcher(id) }
 })
 
 router.get('/api/admin/users', async (ctx) => {
@@ -2709,7 +2735,7 @@ router.post('/api/agent-dedicated/forwarded-messages/webhook', async (ctx) => {
 
 router.get('/api/scheduler', async (ctx) => {
   await requireAdmin(ctx)
-  ctx.body = { scheduler: getLocalSchedulerState() }
+  ctx.body = { scheduler: getMailSchedulerState() }
 })
 
 router.get('/api/folders', async (ctx) => {
@@ -2747,7 +2773,7 @@ router.get('/api/folders', async (ctx) => {
 
 router.get('/api/watchers', async (ctx) => {
   await requireAdmin(ctx)
-  ctx.body = { watchers: [] }
+  ctx.body = { watchers: listIdleWatchers() }
 })
 
 router.get('/api/sync-runs', async (ctx) => {
@@ -4597,9 +4623,24 @@ if (existsSync(webRoot)) {
   })
 }
 
-app.listen(port, host, () => {
+await refreshSystemSettingsCache()
+startMailScheduler()
+if (process.env.DISABLE_MAIL_IDLE_WATCHERS !== 'true') {
+  startAllIdleWatchers().catch((error) => {
+    console.error('[mail-sync] idle watcher startup failed', error)
+  })
+}
+
+const httpServer = app.listen(port, host, () => {
   console.log(`Lumina Mail Koa API listening on http://${host}:${port}`)
 })
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    stopMailScheduler()
+    stopAllIdleWatchers().finally(() => httpServer.close())
+  })
+}
 
 type AuthUser = {
   id: string
@@ -4840,6 +4881,12 @@ function serializeAccount(account: {
   smtpUsername: string | null
   syncEnabled: boolean
   idleEnabled: boolean
+  syncFoldersJson: string
+  syncInitialDays: number
+  syncSpecialFolders: boolean
+  syncIntervalMs: number | null
+  syncMaxMessages: number
+  syncMaxBodyChars: number | null
   lastSyncAt: Date | null
   isAgentDedicated: boolean
   defaultAgentAppId: string | null
@@ -4864,6 +4911,12 @@ function serializeAccount(account: {
     smtpUsername: account.smtpUsername,
     syncEnabled: account.syncEnabled,
     idleEnabled: account.idleEnabled,
+    syncFolders: parseJsonArray(account.syncFoldersJson).filter((folder): folder is string => typeof folder === 'string'),
+    syncInitialDays: account.syncInitialDays,
+    syncSpecialFolders: account.syncSpecialFolders,
+    syncIntervalMs: account.syncIntervalMs,
+    syncMaxMessages: account.syncMaxMessages,
+    syncMaxBodyChars: account.syncMaxBodyChars,
     lastSyncAt: account.lastSyncAt,
     isAgentDedicated: account.isAgentDedicated,
     defaultAgentAppId: account.defaultAgentAppId,
@@ -5405,9 +5458,10 @@ async function listRetryJobsLocal(options: { status?: string | null, type?: stri
 }
 
 async function buildAccountHealth(ctx: Koa.Context) {
-  const requestOrigin = ctx.origin
-  const scheduler = getLocalSchedulerState()
+  const requestOrigin = getKoaRequestOrigin(ctx)
+  const scheduler = getMailSchedulerState()
   const syncByAccount = new Map(listSyncRuns().map((run) => [run.accountId, run]))
+  const watcherByAccount = new Map(listIdleWatchers().map((watcher) => [watcher.accountId, watcher]))
   const mailSecretConfigured = isMailSecretConfigured()
   const accounts = await prisma.account.findMany({
     orderBy: [{ status: 'asc' }, { createdAt: 'asc' }],
@@ -5462,7 +5516,7 @@ async function buildAccountHealth(ctx: Koa.Context) {
       lastError: account.lastError,
       lastLog: diagnostics.lastLog,
       activeSync: syncByAccount.get(account.id) ?? null,
-      watcher: null,
+      watcher: watcherByAccount.get(account.id) ?? null,
       retry,
       counts: {
         total: account._count.emails,
@@ -5555,31 +5609,6 @@ function hasValue(value: unknown) {
 
 function isLocalDemoAccount(account: { status: string, password: string | null }) {
   return account.status === 'demo' || account.password === 'encrypted-demo-token'
-}
-
-function getLocalSchedulerState() {
-  return {
-    enabled: false,
-    intervalMs: getConfiguredSyncIntervalMs(),
-    running: false,
-    skippedOverlaps: 0,
-  }
-}
-
-function getConfiguredSyncIntervalMs() {
-  const raw = Number(process.env.MAIL_SYNC_INTERVAL_MS ?? process.env.SYNC_INTERVAL_MS)
-  if (Number.isFinite(raw) && raw >= 30_000) {
-    return Math.floor(raw)
-  }
-  return 5 * 60 * 1000
-}
-
-function localWatcherStatus(accountId: string, status: 'stopped', reason?: string) {
-  return {
-    accountId,
-    status,
-    ...(reason ? { skipped: true, reason } : {}),
-  }
 }
 
 function inferFolderRole(folder: string) {
@@ -9762,6 +9791,12 @@ function normalizeAccountPatchPayload(input: unknown) {
     smtpUsername?: string | null
     syncEnabled?: boolean
     idleEnabled?: boolean
+    syncFoldersJson?: string
+    syncInitialDays?: number
+    syncSpecialFolders?: boolean
+    syncIntervalMs?: number | null
+    syncMaxMessages?: number
+    syncMaxBodyChars?: number | null
   } = {}
 
   if (typeof body.displayName !== 'undefined') data.displayName = normalizeAccountOptionalString(body.displayName, '显示名称')
@@ -9778,9 +9813,38 @@ function normalizeAccountPatchPayload(input: unknown) {
   if (typeof body.smtpUsername !== 'undefined') data.smtpUsername = normalizeAccountOptionalString(body.smtpUsername, 'SMTP 用户名')
   if (typeof body.syncEnabled !== 'undefined') data.syncEnabled = normalizeAccountBoolean(body.syncEnabled, true)
   if (typeof body.idleEnabled !== 'undefined') data.idleEnabled = normalizeAccountBoolean(body.idleEnabled, true)
+  if (typeof body.syncFolders !== 'undefined') data.syncFoldersJson = JSON.stringify(normalizeAccountSyncFolders(body.syncFolders))
+  if (typeof body.syncInitialDays !== 'undefined') data.syncInitialDays = normalizeAccountPolicyInteger(body.syncInitialDays, '首次同步天数', 1, 3650)
+  if (typeof body.syncSpecialFolders !== 'undefined') data.syncSpecialFolders = normalizeAccountBoolean(body.syncSpecialFolders, false)
+  if (typeof body.syncIntervalMs !== 'undefined') data.syncIntervalMs = normalizeNullableAccountPolicyInteger(body.syncIntervalMs, '账号同步间隔', 30_000, 24 * 60 * 60 * 1000)
+  if (typeof body.syncMaxMessages !== 'undefined') data.syncMaxMessages = normalizeAccountPolicyInteger(body.syncMaxMessages, '单次同步邮件数', 1, 5000)
+  if (typeof body.syncMaxBodyChars !== 'undefined') data.syncMaxBodyChars = normalizeNullableAccountPolicyInteger(body.syncMaxBodyChars, '正文保存上限', 10_000, 5_000_000)
 
   validatePartialAccountServerSettings(data)
   return data
+}
+
+function normalizeAccountSyncFolders(value: unknown) {
+  if (!Array.isArray(value)) {
+    throw createHttpError(400, '同步文件夹必须是数组', 'ACCOUNT_SYNC_FOLDERS_INVALID')
+  }
+  const folders = [...new Set(value.map((item) => normalizeAccountOptionalString(item, '同步文件夹')).filter(Boolean))]
+  if (!folders.length) throw createHttpError(400, '至少选择一个同步文件夹', 'ACCOUNT_SYNC_FOLDERS_REQUIRED')
+  if (folders.length > 50) throw createHttpError(400, '同步文件夹不能超过 50 个', 'ACCOUNT_SYNC_FOLDERS_LIMIT')
+  return folders
+}
+
+function normalizeAccountPolicyInteger(value: unknown, field: string, min: number, max: number) {
+  const number = typeof value === 'number' ? value : Number(value)
+  if (!Number.isInteger(number) || number < min || number > max) {
+    throw createHttpError(400, `${field}必须是 ${min}-${max} 的整数`, 'ACCOUNT_SYNC_POLICY_INVALID')
+  }
+  return number
+}
+
+function normalizeNullableAccountPolicyInteger(value: unknown, field: string, min: number, max: number) {
+  if (value === null || value === '') return null
+  return normalizeAccountPolicyInteger(value, field, min, max)
 }
 
 function validateAccountServerSettings(input: {

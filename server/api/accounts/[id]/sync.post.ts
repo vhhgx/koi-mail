@@ -1,4 +1,4 @@
-import { syncAccount } from '../../../utils/real-mail'
+import { syncAccount, syncConfiguredAccount } from '../../../utils/real-mail'
 import { normalizeMailboxFolder } from '../../../utils/email-update-validation'
 import { createApiError, throwNotFoundForMissingRecord } from '../../../utils/route-errors'
 import { requireAdmin } from '../../../utils/auth'
@@ -15,6 +15,6 @@ export default defineEventHandler(async (event) => {
     throw createApiError(400, 'ACCOUNT_ID_REQUIRED', '邮箱账号 ID 不能为空')
   }
 
-  return await syncAccount(id, 'manual', { folder })
+  return await (folder ? syncAccount(id, 'manual', { folder }) : syncConfiguredAccount(id, 'manual'))
     .catch((error) => throwNotFoundForMissingRecord(error, '邮箱账号不存在', 'ACCOUNT_NOT_FOUND'))
 })

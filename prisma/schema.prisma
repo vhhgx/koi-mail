@@ -37,6 +37,13 @@ model Account {
   idleEnabled Boolean   @default(true)
   lastSyncAt  DateTime?
 
+  syncFoldersJson     String  @default("[\"INBOX\"]")
+  syncInitialDays     Int     @default(30)
+  syncSpecialFolders  Boolean @default(false)
+  syncIntervalMs      Int?
+  syncMaxMessages     Int     @default(500)
+  syncMaxBodyChars    Int?
+
   isAgentDedicated  Boolean @default(false)
   defaultAgentAppId String?
 
@@ -223,6 +230,8 @@ model AgentOperation {
   @@index([agentAppId, status, requestedAt(sort: Desc)])
   @@index([accountId, requestedAt(sort: Desc)])
 }
+
+
 
 model RetryJob {
   id           String    @id @default(cuid())

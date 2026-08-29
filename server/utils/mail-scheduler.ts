@@ -1,11 +1,13 @@
-import { syncAllAccounts } from './real-mail'
-import { getCachedSystemSettings } from './system-settings'
+import { syncAllAccounts } from './real-mail.js'
+import { getCachedSystemSettings } from './system-settings.js'
+import { prisma } from './prisma.js'
 
 type SchedulerRunStatus = 'success' | 'error' | 'skipped'
 
 type SchedulerState = {
   enabled: boolean
   intervalMs: number
+  tickIntervalMs: number
   startedAt?: Date
   lastRunStartedAt?: Date
   lastRunEndedAt?: Date
@@ -27,6 +29,7 @@ const globalForScheduler = globalThis as unknown as {
 const scheduler = globalForScheduler.mailSchedulerState ?? {
   enabled: false,
   intervalMs: getConfiguredIntervalMs(),
+  tickIntervalMs: getConfiguredIntervalMs(),
   running: false,
   skippedOverlaps: 0,
 }
@@ -42,29 +45,16 @@ export function startMailScheduler() {
     return serializeMailSchedulerState()
   }
 
-  if (scheduler.timer) {
-    scheduler.enabled = true
-    scheduler.nextRunAt = scheduler.nextRunAt ?? new Date(Date.now() + scheduler.intervalMs)
-    return serializeMailSchedulerState()
-  }
-
   scheduler.enabled = true
   scheduler.startedAt = scheduler.startedAt ?? new Date()
-  scheduler.nextRunAt = new Date(Date.now() + scheduler.intervalMs)
-
-  scheduler.timer = setInterval(() => {
-    runScheduledSync().catch((error) => {
-      console.error('[mail-sync] scheduled sync failed', error)
-    })
-  }, scheduler.intervalMs)
-  scheduler.timer.unref?.()
+  void scheduleNextRun()
 
   return serializeMailSchedulerState()
 }
 
 export function stopMailScheduler() {
   if (scheduler.timer) {
-    clearInterval(scheduler.timer)
+    clearTimeout(scheduler.timer)
     scheduler.timer = undefined
   }
 
@@ -75,7 +65,8 @@ export function stopMailScheduler() {
 
 export async function runScheduledSync() {
   scheduler.intervalMs = getConfiguredIntervalMs()
-  scheduler.nextRunAt = new Date(Date.now() + scheduler.intervalMs)
+  scheduler.timer = undefined
+  scheduler.nextRunAt = undefined
 
   if (!scheduler.enabled || process.env.DISABLE_MAIL_SCHEDULER === 'true') {
     scheduler.enabled = false
@@ -105,7 +96,7 @@ export async function runScheduledSync() {
   } finally {
     scheduler.running = false
     scheduler.lastRunEndedAt = new Date()
-    scheduler.nextRunAt = new Date(Date.now() + scheduler.intervalMs)
+    if (scheduler.enabled) await scheduleNextRun()
   }
 
   return serializeMailSchedulerState()
@@ -126,6 +117,7 @@ function serializeMailSchedulerState() {
   return {
     enabled: scheduler.enabled,
     intervalMs: scheduler.intervalMs,
+    tickIntervalMs: scheduler.tickIntervalMs,
     startedAt: scheduler.startedAt,
     lastRunStartedAt: scheduler.lastRunStartedAt,
     lastRunEndedAt: scheduler.lastRunEndedAt,
@@ -136,6 +128,33 @@ function serializeMailSchedulerState() {
     lastResultCount: scheduler.lastResultCount,
     skippedOverlaps: scheduler.skippedOverlaps,
   }
+}
+
+async function scheduleNextRun() {
+  if (!scheduler.enabled || process.env.DISABLE_MAIL_SCHEDULER === 'true') return
+
+  const accountOverrides = await prisma.account.findMany({
+    where: {
+      syncEnabled: true,
+      status: { not: 'disabled' },
+      syncIntervalMs: { not: null },
+    },
+    select: { syncIntervalMs: true },
+  }).catch(() => [])
+  scheduler.intervalMs = getConfiguredIntervalMs()
+  scheduler.tickIntervalMs = Math.max(MIN_INTERVAL_MS, Math.min(
+    scheduler.intervalMs,
+    ...accountOverrides.map((account) => account.syncIntervalMs ?? scheduler.intervalMs),
+  ))
+
+  if (scheduler.timer) clearTimeout(scheduler.timer)
+  scheduler.nextRunAt = new Date(Date.now() + scheduler.tickIntervalMs)
+  scheduler.timer = setTimeout(() => {
+    runScheduledSync().catch((error) => {
+      console.error('[mail-sync] scheduled sync failed', error)
+    })
+  }, scheduler.tickIntervalMs)
+  scheduler.timer.unref?.()
 }
 
 function getConfiguredIntervalMs() {

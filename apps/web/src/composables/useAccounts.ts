@@ -56,6 +56,12 @@ function createEmptyAccountSettings(): AccountSettingsForm {
     smtpPort: 465,
     smtpTls: true,
     smtpUsername: '',
+    syncFolders: ['INBOX'],
+    syncInitialDays: 30,
+    syncSpecialFolders: false,
+    syncIntervalMinutes: null,
+    syncMaxMessages: 500,
+    syncMaxBodyChars: null,
   }
 }
 
@@ -100,7 +106,10 @@ export async function useAccounts(options: {
 
   if (options.syncRouteQuery) {
     watch(selectedAccountId, (accountId) => {
-      void router.replace({ query: accountId ? { accountId } : {} })
+      const query = { ...router.currentRoute.value.query }
+      if (accountId) query.accountId = accountId
+      else delete query.accountId
+      void router.replace({ query })
     })
   }
 
@@ -124,6 +133,12 @@ export async function useAccounts(options: {
         smtpPort: account.smtpPort ?? 465,
         smtpTls: account.smtpTls ?? true,
         smtpUsername: account.smtpUsername ?? account.username ?? account.email,
+        syncFolders: account.syncFolders?.length ? [...account.syncFolders] : ['INBOX'],
+        syncInitialDays: account.syncInitialDays ?? 30,
+        syncSpecialFolders: account.syncSpecialFolders ?? false,
+        syncIntervalMinutes: account.syncIntervalMs ? Math.round(account.syncIntervalMs / 60_000) : null,
+        syncMaxMessages: account.syncMaxMessages ?? 500,
+        syncMaxBodyChars: account.syncMaxBodyChars ?? null,
       }
     },
     { immediate: true },
@@ -202,6 +217,12 @@ export async function useAccounts(options: {
           smtpPort: Number(accountSettings.value.smtpPort),
           smtpTls: accountSettings.value.smtpTls,
           smtpUsername: accountSettings.value.smtpUsername,
+          syncFolders: accountSettings.value.syncFolders,
+          syncInitialDays: Number(accountSettings.value.syncInitialDays),
+          syncSpecialFolders: accountSettings.value.syncSpecialFolders,
+          syncIntervalMs: accountSettings.value.syncIntervalMinutes ? Number(accountSettings.value.syncIntervalMinutes) * 60_000 : null,
+          syncMaxMessages: Number(accountSettings.value.syncMaxMessages),
+          syncMaxBodyChars: accountSettings.value.syncMaxBodyChars ? Number(accountSettings.value.syncMaxBodyChars) : null,
         },
       })
       accountSettings.value.password = ''
