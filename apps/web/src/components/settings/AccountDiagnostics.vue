@@ -61,7 +61,7 @@ const props = defineProps<{
       </div>
     </div>
     <Button
-      v-if="props.diagnostics?.oauth.needsReconnect && props.diagnostics.oauth.reconnectUrl"
+      v-if="props.diagnostics?.oauth.reconnectUrl && (props.diagnostics.oauth.needsReconnect || props.diagnostics.oauth.redirectUriMismatch)"
       as="a"
       :href="props.diagnostics.oauth.reconnectUrl"
       variant="outline"
@@ -69,6 +69,18 @@ const props = defineProps<{
     >
       重新连接 OAuth
     </Button>
+    <div v-if="props.diagnostics?.authType === 'oauth'" class="mt-3 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+      <div class="flex items-start justify-between gap-3">
+        <span>当前回调</span>
+        <span class="max-w-[70%] break-all text-right text-foreground">{{ props.diagnostics.oauth.currentRedirectUri || '-' }}</span>
+      </div>
+      <div class="mt-1.5 flex items-start justify-between gap-3">
+        <span>授权时回调</span>
+        <span class="max-w-[70%] break-all text-right" :class="props.diagnostics.oauth.redirectUriMismatch ? 'text-amber-700 dark:text-amber-300' : 'text-foreground'">
+          {{ props.diagnostics.oauth.savedRedirectUri || '-' }}
+        </span>
+      </div>
+    </div>
     <div v-if="props.diagnostics?.lastLog" class="mt-3 rounded-lg border border-border/50 bg-background/60 px-2 py-1.5 text-xs text-muted-foreground">
       {{ formatSyncMode(props.diagnostics.lastLog.mode) }} · {{ formatSyncStatus(props.diagnostics.lastLog.status) }} · 新增 {{ props.diagnostics.lastLog.newCount }} 封
     </div>

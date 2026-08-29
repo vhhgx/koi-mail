@@ -29,17 +29,6 @@ import {
   serializeSentMessages,
 } from '../../../server/utils/sent-messages.js'
 import { buildStoredZip, uniqueZipEntryName, type StoredZipEntry } from '../../../server/utils/zip.js'
-import {
-  listIdleWatchers,
-  startAllIdleWatchers,
-  startIdleWatcher,
-  stopAllIdleWatchers,
-  stopIdleWatcher,
-} from '../../../server/utils/idle-watchers.js'
-import { getMailSchedulerState, startMailScheduler, stopMailScheduler } from '../../../server/utils/mail-scheduler.js'
-import { refreshSystemSettingsCache } from '../../../server/utils/system-settings.js'
-import { findNewRecipientDomains } from '../../../server/utils/recipient-risk.js'
-import { getRemoteImageCacheState, recordRemoteImageFailure, storeRemoteImageSuccess } from '../../../server/utils/remote-image-cache.js'
 
 const SESSION_COOKIE = 'lumina_session'
 const SESSION_TTL_DAYS = 7
@@ -445,24 +434,25 @@ router.get('/api/oauth/:provider/start', async (ctx) => {
   await requireAdmin(ctx)
   const provider = normalizeOAuthProvider(ctx.params.provider)
   const accountId = normalizeOptionalId(ctx.query.accountId, 'accountId') ?? ''
+  const returnTo = accountId ? oauthAccountSettingsPath(accountId) : '/'
   if (accountId) {
     const account = await prisma.account.findUnique({
       where: { id: accountId },
       select: { id: true, provider: true, oauthProvider: true, authType: true },
     })
     if (!account) {
-      redirectOAuthResult(ctx, provider, 'error', 'Account not found')
+      redirectOAuthResult(ctx, provider, 'error', 'Account not found', returnTo)
       return
     }
     if (account.authType !== 'oauth' || (account.oauthProvider || account.provider) !== provider) {
-      redirectOAuthResult(ctx, provider, 'error', `Selected account is not a ${provider} OAuth account`)
+      redirectOAuthResult(ctx, provider, 'error', `Selected account is not a ${provider} OAuth account`, returnTo)
       return
     }
   }
 
   const config = getOAuthClientConfig(provider)
   if (!config.clientId || !config.clientSecret) {
-    redirectOAuthResult(ctx, provider, 'error', `${config.envPrefix}_CLIENT_ID and ${config.envPrefix}_CLIENT_SECRET must be configured`)
+    redirectOAuthResult(ctx, provider, 'error', `${config.envPrefix}_CLIENT_ID and ${config.envPrefix}_CLIENT_SECRET must be configured`, returnTo)
     return
   }
 
@@ -475,7 +465,7 @@ router.get('/api/oauth/:provider/start', async (ctx) => {
     maxAge: 10 * 60 * 1000,
   })
   if (accountId) {
-    ctx.cookies.set(`lumina_oauth_context_${provider}`, JSON.stringify({ accountId }), {
+    ctx.cookies.set(`lumina_oauth_context_${provider}`, JSON.stringify({ accountId, returnTo }), {
       httpOnly: true,
       sameSite: 'lax',
       secure: isSecureRequest(ctx),
@@ -492,7 +482,7 @@ router.get('/api/oauth/:provider/start', async (ctx) => {
   if (provider === 'gmail') {
     const url = new URL('https://accounts.google.com/o/oauth2/v2/auth')
     url.searchParams.set('client_id', config.clientId)
-    url.searchParams.set('redirect_uri', getOAuthRedirectUri('gmail', ctx.origin))
+    url.searchParams.set('redirect_uri', getOAuthRedirectUri('gmail', getKoaRequestOrigin(ctx)))
     url.searchParams.set('response_type', 'code')
     url.searchParams.set('access_type', 'offline')
     url.searchParams.set('prompt', 'consent')
@@ -504,7 +494,7 @@ router.get('/api/oauth/:provider/start', async (ctx) => {
 
   const url = new URL('https://login.microsoftonline.com/common/oauth2/v2.0/authorize')
   url.searchParams.set('client_id', config.clientId)
-  url.searchParams.set('redirect_uri', getOAuthRedirectUri('outlook', ctx.origin))
+  url.searchParams.set('redirect_uri', getOAuthRedirectUri('outlook', getKoaRequestOrigin(ctx)))
   url.searchParams.set('response_type', 'code')
   url.searchParams.set('response_mode', 'query')
   url.searchParams.set('scope', providerDefaults.outlook.scopes.join(' '))
@@ -521,19 +511,20 @@ router.get('/api/oauth/:provider/callback', async (ctx) => {
     return
   }
 
+  let reconnectContext: { accountId?: string, returnTo?: string } = {}
   try {
     const stateCookieName = `lumina_oauth_state_${provider}`
     const expectedState = ctx.cookies.get(stateCookieName)
     ctx.cookies.set(stateCookieName, '', { path: `/api/oauth/${provider}`, maxAge: 0 })
     const contextCookieName = `lumina_oauth_context_${provider}`
-    const reconnectContext = parseReconnectContext(ctx.cookies.get(contextCookieName))
+    reconnectContext = parseReconnectContext(ctx.cookies.get(contextCookieName))
     ctx.cookies.set(contextCookieName, '', { path: `/api/oauth/${provider}`, maxAge: 0 })
 
     if (!state || !expectedState || state !== expectedState) {
       throw createHttpError(400, 'Invalid OAuth state', 'OAUTH_STATE_INVALID')
     }
 
-    const redirectUri = getOAuthRedirectUri(provider, ctx.origin)
+    const redirectUri = getOAuthRedirectUri(provider, getKoaRequestOrigin(ctx))
     const token = provider === 'gmail'
       ? await exchangeGmailCode(code, redirectUri)
       : await exchangeOutlookCode(code, redirectUri)
@@ -574,19 +565,41 @@ router.get('/api/oauth/:provider/callback', async (ctx) => {
       oauthRedirectUri: redirectUri,
     }
 
-    if (reconnectAccount) {
-      await prisma.account.update({ where: { id: reconnectAccount.id }, data: accountData })
-    } else {
-      await prisma.account.upsert({
+    const connectedAccount = reconnectAccount
+      ? await prisma.account.update({ where: { id: reconnectAccount.id }, data: accountData })
+      : await prisma.account.upsert({
         where: { email: token.email },
         create: { ...accountData, email: token.email },
         update: accountData,
       })
-    }
+    const user = await getCurrentUser(ctx)
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user?.id ?? null,
+      actorEmail: user?.email ?? null,
+      action: reconnectAccount ? 'account.oauth.reauthorize' : 'account.oauth.connect',
+      targetType: 'account',
+      targetId: connectedAccount.id,
+      accountId: connectedAccount.id,
+      metadata: { provider, redirectUri },
+    })
 
-    redirectOAuthResult(ctx, provider, 'success', `${token.email} connected`)
+    redirectOAuthResult(ctx, provider, 'success', `${token.email} connected`, reconnectContext.returnTo)
   } catch (error) {
-    redirectOAuthResult(ctx, provider, 'error', getOAuthErrorMessage(error))
+    const user = await getCurrentUser(ctx).catch(() => null)
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user?.id ?? null,
+      actorEmail: user?.email ?? null,
+      action: reconnectContext.accountId ? 'account.oauth.reauthorize' : 'account.oauth.connect',
+      targetType: 'account',
+      targetId: reconnectContext.accountId ?? null,
+      accountId: reconnectContext.accountId ?? null,
+      status: 'failure',
+      errorSummary: getOAuthErrorMessage(error),
+      metadata: { provider },
+    })
+    redirectOAuthResult(ctx, provider, 'error', getOAuthErrorMessage(error), reconnectContext.returnTo)
   }
 })
 
@@ -666,19 +679,6 @@ router.patch('/api/accounts/:id', async (ctx) => {
     }
     throw error
   })
-  const watcherRelevantUpdate = typeof payload.syncEnabled === 'boolean'
-    || typeof payload.idleEnabled === 'boolean'
-    || typeof payload.status === 'string'
-  const shouldRunWatcher = account.idleEnabled
-    && account.syncEnabled
-    && account.status !== 'disabled'
-    && account.status !== 'demo'
-  const watcher = watcherRelevantUpdate
-    ? shouldRunWatcher
-      ? await startIdleWatcher(account.id)
-      : await stopIdleWatcher(account.id)
-    : undefined
-  startMailScheduler()
 
   await writeAuditLog(ctx, {
     actorType: 'user',
@@ -694,7 +694,7 @@ router.patch('/api/accounts/:id', async (ctx) => {
     },
   })
 
-  ctx.body = { account: serializeAccount(account), ...(watcher ? { watcher } : {}) }
+  ctx.body = { account: serializeAccount(account) }
 })
 
 router.delete('/api/accounts/:id', async (ctx) => {
@@ -704,14 +704,12 @@ router.delete('/api/accounts/:id', async (ctx) => {
     throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
   }
 
-  await stopIdleWatcher(id)
   await prisma.account.delete({ where: { id } }).catch((error) => {
     if (isPrismaNotFound(error)) {
       throw createHttpError(404, '邮箱账号不存在', 'ACCOUNT_NOT_FOUND')
     }
     throw error
   })
-  startMailScheduler()
 
   await writeAuditLog(ctx, {
     actorType: 'user',
@@ -824,14 +822,14 @@ router.post('/api/accounts/:id/watcher/start', async (ctx) => {
   await requireAdmin(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
-  ctx.body = { watcher: await startIdleWatcher(id) }
+  ctx.body = { watcher: localWatcherStatus(id, 'stopped', 'koa-idle-watcher-not-started') }
 })
 
 router.post('/api/accounts/:id/watcher/stop', async (ctx) => {
   await requireAdmin(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
-  ctx.body = { watcher: await stopIdleWatcher(id) }
+  ctx.body = { watcher: localWatcherStatus(id, 'stopped') }
 })
 
 router.get('/api/admin/users', async (ctx) => {
@@ -2735,7 +2733,7 @@ router.post('/api/agent-dedicated/forwarded-messages/webhook', async (ctx) => {
 
 router.get('/api/scheduler', async (ctx) => {
   await requireAdmin(ctx)
-  ctx.body = { scheduler: getMailSchedulerState() }
+  ctx.body = { scheduler: getLocalSchedulerState() }
 })
 
 router.get('/api/folders', async (ctx) => {
@@ -2773,7 +2771,7 @@ router.get('/api/folders', async (ctx) => {
 
 router.get('/api/watchers', async (ctx) => {
   await requireAdmin(ctx)
-  ctx.body = { watchers: listIdleWatchers() }
+  ctx.body = { watchers: [] }
 })
 
 router.get('/api/sync-runs', async (ctx) => {
@@ -4623,24 +4621,9 @@ if (existsSync(webRoot)) {
   })
 }
 
-await refreshSystemSettingsCache()
-startMailScheduler()
-if (process.env.DISABLE_MAIL_IDLE_WATCHERS !== 'true') {
-  startAllIdleWatchers().catch((error) => {
-    console.error('[mail-sync] idle watcher startup failed', error)
-  })
-}
-
-const httpServer = app.listen(port, host, () => {
+app.listen(port, host, () => {
   console.log(`Lumina Mail Koa API listening on http://${host}:${port}`)
 })
-
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.once(signal, () => {
-    stopMailScheduler()
-    stopAllIdleWatchers().finally(() => httpServer.close())
-  })
-}
 
 type AuthUser = {
   id: string
@@ -4881,12 +4864,6 @@ function serializeAccount(account: {
   smtpUsername: string | null
   syncEnabled: boolean
   idleEnabled: boolean
-  syncFoldersJson: string
-  syncInitialDays: number
-  syncSpecialFolders: boolean
-  syncIntervalMs: number | null
-  syncMaxMessages: number
-  syncMaxBodyChars: number | null
   lastSyncAt: Date | null
   isAgentDedicated: boolean
   defaultAgentAppId: string | null
@@ -4911,12 +4888,6 @@ function serializeAccount(account: {
     smtpUsername: account.smtpUsername,
     syncEnabled: account.syncEnabled,
     idleEnabled: account.idleEnabled,
-    syncFolders: parseJsonArray(account.syncFoldersJson).filter((folder): folder is string => typeof folder === 'string'),
-    syncInitialDays: account.syncInitialDays,
-    syncSpecialFolders: account.syncSpecialFolders,
-    syncIntervalMs: account.syncIntervalMs,
-    syncMaxMessages: account.syncMaxMessages,
-    syncMaxBodyChars: account.syncMaxBodyChars,
     lastSyncAt: account.lastSyncAt,
     isAgentDedicated: account.isAgentDedicated,
     defaultAgentAppId: account.defaultAgentAppId,
@@ -5029,22 +5000,42 @@ function getOAuthClientConfig(provider: OAuthProvider) {
   }
 }
 
-function redirectOAuthResult(ctx: Koa.Context, provider: OAuthProvider, status: 'success' | 'error', message: string) {
-  const url = new URL('/', ctx.origin)
+function redirectOAuthResult(ctx: Koa.Context, provider: OAuthProvider, status: 'success' | 'error', message: string, returnTo = '/') {
+  const url = new URL(returnTo.startsWith('/') ? returnTo : '/', 'http://lumina.local')
   url.searchParams.set('oauth', status)
   url.searchParams.set('provider', provider)
   url.searchParams.set('message', message)
   ctx.redirect(`${url.pathname}${url.search}`)
 }
 
+function getKoaRequestOrigin(ctx: Koa.Context) {
+  const configured = process.env.APP_BASE_URL?.trim()
+  if (configured) {
+    try {
+      return new URL(configured).origin
+    } catch {
+      // Diagnostics will surface an invalid deployment URL elsewhere.
+    }
+  }
+  const host = ctx.get('host') || `127.0.0.1:${port}`
+  return `${ctx.protocol || 'http'}://${host}`
+}
+
 function parseReconnectContext(value?: string) {
   if (!value) return {}
   try {
     const context = JSON.parse(value)
-    return typeof context.accountId === 'string' ? { accountId: context.accountId } : {}
+    return {
+      ...(typeof context.accountId === 'string' ? { accountId: context.accountId } : {}),
+      ...(typeof context.returnTo === 'string' && context.returnTo.startsWith('/') ? { returnTo: context.returnTo } : {}),
+    }
   } catch {
     return {}
   }
+}
+
+function oauthAccountSettingsPath(accountId: string) {
+  return `/settings?section=accounts&accountId=${encodeURIComponent(accountId)}`
 }
 
 function getOAuthErrorMessage(error: unknown) {
@@ -5270,7 +5261,7 @@ function buildAccountDiagnostics(ctx: Koa.Context, account: any) {
   const smtpConfigured = hasValue(account.smtpHost) && hasValue(account.smtpPort) && hasValue(account.smtpUsername || account.username) && authConfigured
   const schedulerDisabled = process.env.DISABLE_MAIL_SCHEDULER === 'true'
   const idleWatchersDisabled = process.env.DISABLE_MAIL_IDLE_WATCHERS === 'true'
-  const schedulerState = getLocalSchedulerState()
+  const schedulerState = getMailSchedulerState()
   const mailSecretConfigured = isMailSecretConfigured()
   const activeSync = getAccountSyncRun(account.id)
   const demoAccount = isLocalDemoAccount(account)
@@ -5458,10 +5449,9 @@ async function listRetryJobsLocal(options: { status?: string | null, type?: stri
 }
 
 async function buildAccountHealth(ctx: Koa.Context) {
-  const requestOrigin = getKoaRequestOrigin(ctx)
-  const scheduler = getMailSchedulerState()
+  const requestOrigin = ctx.origin
+  const scheduler = getLocalSchedulerState()
   const syncByAccount = new Map(listSyncRuns().map((run) => [run.accountId, run]))
-  const watcherByAccount = new Map(listIdleWatchers().map((watcher) => [watcher.accountId, watcher]))
   const mailSecretConfigured = isMailSecretConfigured()
   const accounts = await prisma.account.findMany({
     orderBy: [{ status: 'asc' }, { createdAt: 'asc' }],
@@ -5516,7 +5506,7 @@ async function buildAccountHealth(ctx: Koa.Context) {
       lastError: account.lastError,
       lastLog: diagnostics.lastLog,
       activeSync: syncByAccount.get(account.id) ?? null,
-      watcher: watcherByAccount.get(account.id) ?? null,
+      watcher: null,
       retry,
       counts: {
         total: account._count.emails,
@@ -5609,6 +5599,31 @@ function hasValue(value: unknown) {
 
 function isLocalDemoAccount(account: { status: string, password: string | null }) {
   return account.status === 'demo' || account.password === 'encrypted-demo-token'
+}
+
+function getLocalSchedulerState() {
+  return {
+    enabled: false,
+    intervalMs: getConfiguredSyncIntervalMs(),
+    running: false,
+    skippedOverlaps: 0,
+  }
+}
+
+function getConfiguredSyncIntervalMs() {
+  const raw = Number(process.env.MAIL_SYNC_INTERVAL_MS ?? process.env.SYNC_INTERVAL_MS)
+  if (Number.isFinite(raw) && raw >= 30_000) {
+    return Math.floor(raw)
+  }
+  return 5 * 60 * 1000
+}
+
+function localWatcherStatus(accountId: string, status: 'stopped', reason?: string) {
+  return {
+    accountId,
+    status,
+    ...(reason ? { skipped: true, reason } : {}),
+  }
 }
 
 function inferFolderRole(folder: string) {
@@ -9791,12 +9806,6 @@ function normalizeAccountPatchPayload(input: unknown) {
     smtpUsername?: string | null
     syncEnabled?: boolean
     idleEnabled?: boolean
-    syncFoldersJson?: string
-    syncInitialDays?: number
-    syncSpecialFolders?: boolean
-    syncIntervalMs?: number | null
-    syncMaxMessages?: number
-    syncMaxBodyChars?: number | null
   } = {}
 
   if (typeof body.displayName !== 'undefined') data.displayName = normalizeAccountOptionalString(body.displayName, '显示名称')
@@ -9813,38 +9822,9 @@ function normalizeAccountPatchPayload(input: unknown) {
   if (typeof body.smtpUsername !== 'undefined') data.smtpUsername = normalizeAccountOptionalString(body.smtpUsername, 'SMTP 用户名')
   if (typeof body.syncEnabled !== 'undefined') data.syncEnabled = normalizeAccountBoolean(body.syncEnabled, true)
   if (typeof body.idleEnabled !== 'undefined') data.idleEnabled = normalizeAccountBoolean(body.idleEnabled, true)
-  if (typeof body.syncFolders !== 'undefined') data.syncFoldersJson = JSON.stringify(normalizeAccountSyncFolders(body.syncFolders))
-  if (typeof body.syncInitialDays !== 'undefined') data.syncInitialDays = normalizeAccountPolicyInteger(body.syncInitialDays, '首次同步天数', 1, 3650)
-  if (typeof body.syncSpecialFolders !== 'undefined') data.syncSpecialFolders = normalizeAccountBoolean(body.syncSpecialFolders, false)
-  if (typeof body.syncIntervalMs !== 'undefined') data.syncIntervalMs = normalizeNullableAccountPolicyInteger(body.syncIntervalMs, '账号同步间隔', 30_000, 24 * 60 * 60 * 1000)
-  if (typeof body.syncMaxMessages !== 'undefined') data.syncMaxMessages = normalizeAccountPolicyInteger(body.syncMaxMessages, '单次同步邮件数', 1, 5000)
-  if (typeof body.syncMaxBodyChars !== 'undefined') data.syncMaxBodyChars = normalizeNullableAccountPolicyInteger(body.syncMaxBodyChars, '正文保存上限', 10_000, 5_000_000)
 
   validatePartialAccountServerSettings(data)
   return data
-}
-
-function normalizeAccountSyncFolders(value: unknown) {
-  if (!Array.isArray(value)) {
-    throw createHttpError(400, '同步文件夹必须是数组', 'ACCOUNT_SYNC_FOLDERS_INVALID')
-  }
-  const folders = [...new Set(value.map((item) => normalizeAccountOptionalString(item, '同步文件夹')).filter(Boolean))]
-  if (!folders.length) throw createHttpError(400, '至少选择一个同步文件夹', 'ACCOUNT_SYNC_FOLDERS_REQUIRED')
-  if (folders.length > 50) throw createHttpError(400, '同步文件夹不能超过 50 个', 'ACCOUNT_SYNC_FOLDERS_LIMIT')
-  return folders
-}
-
-function normalizeAccountPolicyInteger(value: unknown, field: string, min: number, max: number) {
-  const number = typeof value === 'number' ? value : Number(value)
-  if (!Number.isInteger(number) || number < min || number > max) {
-    throw createHttpError(400, `${field}必须是 ${min}-${max} 的整数`, 'ACCOUNT_SYNC_POLICY_INVALID')
-  }
-  return number
-}
-
-function normalizeNullableAccountPolicyInteger(value: unknown, field: string, min: number, max: number) {
-  if (value === null || value === '') return null
-  return normalizeAccountPolicyInteger(value, field, min, max)
 }
 
 function validateAccountServerSettings(input: {

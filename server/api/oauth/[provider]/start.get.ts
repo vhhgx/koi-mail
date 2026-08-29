@@ -15,6 +15,7 @@ export default defineEventHandler(async (event) => {
     return redirectOAuthResult(event, provider, 'error', 'accountId must be provided once')
   }
   const accountId = typeof query.accountId === 'string' && query.accountId.trim() ? query.accountId.trim() : ''
+  const returnTo = accountId ? oauthAccountSettingsPath(accountId) : '/'
   if (accountId) {
     const account = await prisma.account.findUnique({
       where: { id: accountId },
@@ -22,16 +23,16 @@ export default defineEventHandler(async (event) => {
     })
 
     if (!account) {
-      return redirectOAuthResult(event, provider, 'error', 'Account not found')
+      return redirectOAuthResult(event, provider, 'error', 'Account not found', returnTo)
     }
     if (account.authType !== 'oauth' || (account.oauthProvider || account.provider) !== provider) {
-      return redirectOAuthResult(event, provider, 'error', `Selected account is not a ${provider} OAuth account`)
+      return redirectOAuthResult(event, provider, 'error', `Selected account is not a ${provider} OAuth account`, returnTo)
     }
   }
 
   const config = getOAuthClientConfig(provider)
   if (!config.clientId || !config.clientSecret) {
-    return redirectOAuthResult(event, provider, 'error', `${config.envPrefix}_CLIENT_ID and ${config.envPrefix}_CLIENT_SECRET must be configured`)
+    return redirectOAuthResult(event, provider, 'error', `${config.envPrefix}_CLIENT_ID and ${config.envPrefix}_CLIENT_SECRET must be configured`, returnTo)
   }
 
   const state = crypto.randomUUID()
@@ -43,7 +44,7 @@ export default defineEventHandler(async (event) => {
     maxAge: 10 * 60,
   })
   if (accountId) {
-    setCookie(event, `lumina_oauth_context_${provider}`, JSON.stringify({ accountId }), {
+    setCookie(event, `lumina_oauth_context_${provider}`, JSON.stringify({ accountId, returnTo }), {
       httpOnly: true,
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',
@@ -78,12 +79,16 @@ export default defineEventHandler(async (event) => {
   return sendRedirect(event, url.toString())
 })
 
-function redirectOAuthResult(event: Parameters<typeof sendRedirect>[0], provider: MailProvider, status: 'success' | 'error', message: string) {
-  const url = new URL('/', getRequestURL(event))
+function redirectOAuthResult(event: Parameters<typeof sendRedirect>[0], provider: MailProvider, status: 'success' | 'error', message: string, returnTo = '/') {
+  const url = new URL(returnTo.startsWith('/') ? returnTo : '/', getRequestURL(event))
   url.searchParams.set('oauth', status)
   url.searchParams.set('provider', provider)
   url.searchParams.set('message', message)
   return sendRedirect(event, url.pathname + url.search)
+}
+
+function oauthAccountSettingsPath(accountId: string) {
+  return `/settings?section=accounts&accountId=${encodeURIComponent(accountId)}`
 }
 
 function getOAuthClientConfig(provider: MailProvider) {

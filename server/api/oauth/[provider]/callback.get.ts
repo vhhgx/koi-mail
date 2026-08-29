@@ -1,6 +1,7 @@
 import { prisma } from '../../../utils/prisma'
 import { encryptSecret } from '../../../utils/crypto'
 import { providerDefaults, getOAuthRedirectUri, type MailProvider } from '../../../utils/providers'
+import { auditFailure, auditSuccess } from '../../../utils/audit'
 
 export default defineEventHandler(async (event) => {
   const provider = getRouterParam(event, 'provider') as MailProvider
@@ -12,13 +13,14 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'Invalid OAuth callback' })
   }
 
+  let reconnectContext: { accountId?: string, returnTo?: string } = {}
   try {
     const stateCookieName = `lumina_oauth_state_${provider}`
     const expectedState = getCookie(event, stateCookieName)
     deleteCookie(event, stateCookieName, {
       path: `/api/oauth/${provider}`,
     })
-    const reconnectContext = parseReconnectContext(getCookie(event, `lumina_oauth_context_${provider}`))
+    reconnectContext = parseReconnectContext(getCookie(event, `lumina_oauth_context_${provider}`))
     deleteCookie(event, `lumina_oauth_context_${provider}`, {
       path: `/api/oauth/${provider}`,
     })
@@ -68,13 +70,12 @@ export default defineEventHandler(async (event) => {
       oauthRedirectUri: redirectUri,
     }
 
-    if (reconnectAccount) {
-      await prisma.account.update({
+    const connectedAccount = reconnectAccount
+      ? await prisma.account.update({
         where: { id: reconnectAccount.id },
         data: accountData,
       })
-    } else {
-      await prisma.account.upsert({
+      : await prisma.account.upsert({
         where: { email: token.email },
         create: {
           ...accountData,
@@ -82,16 +83,30 @@ export default defineEventHandler(async (event) => {
         },
         update: accountData,
       })
-    }
+    await auditSuccess(event, {
+      action: reconnectAccount ? 'account.oauth.reauthorize' : 'account.oauth.connect',
+      targetType: 'account',
+      targetId: connectedAccount.id,
+      accountId: connectedAccount.id,
+      metadata: { provider, redirectUri },
+    })
 
-    return redirectOAuthResult(event, provider, 'success', `${token.email} connected`)
+    return redirectOAuthResult(event, provider, 'success', `${token.email} connected`, reconnectContext.returnTo)
   } catch (error) {
-    return redirectOAuthResult(event, provider, 'error', getOAuthErrorMessage(error))
+    await auditFailure(event, {
+      action: reconnectContext.accountId ? 'account.oauth.reauthorize' : 'account.oauth.connect',
+      targetType: 'account',
+      targetId: reconnectContext.accountId ?? null,
+      accountId: reconnectContext.accountId ?? null,
+      errorSummary: getOAuthErrorMessage(error),
+      metadata: { provider },
+    })
+    return redirectOAuthResult(event, provider, 'error', getOAuthErrorMessage(error), reconnectContext.returnTo)
   }
 })
 
-function redirectOAuthResult(event: Parameters<typeof sendRedirect>[0], provider: MailProvider, status: 'success' | 'error', message: string) {
-  const url = new URL('/', getRequestURL(event))
+function redirectOAuthResult(event: Parameters<typeof sendRedirect>[0], provider: MailProvider, status: 'success' | 'error', message: string, returnTo = '/') {
+  const url = new URL(returnTo.startsWith('/') ? returnTo : '/', getRequestURL(event))
   url.searchParams.set('oauth', status)
   url.searchParams.set('provider', provider)
   url.searchParams.set('message', message)
@@ -102,7 +117,10 @@ function parseReconnectContext(value?: string) {
   if (!value) return {}
   try {
     const context = JSON.parse(value)
-    return typeof context.accountId === 'string' ? { accountId: context.accountId } : {}
+    return {
+      ...(typeof context.accountId === 'string' ? { accountId: context.accountId } : {}),
+      ...(typeof context.returnTo === 'string' && context.returnTo.startsWith('/') ? { returnTo: context.returnTo } : {}),
+    }
   } catch {
     return {}
   }
