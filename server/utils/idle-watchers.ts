@@ -1,7 +1,7 @@
 import type { ImapFlow } from 'imapflow'
-import { prisma } from './prisma'
-import { createImapClient, isDemoAccount, syncAccount } from './real-mail'
-import { createApiError } from './route-errors'
+import { prisma } from './prisma.js'
+import { createImapClient, isDemoAccount, syncAccount } from './real-mail.js'
+import { createApiError } from './route-errors.js'
 
 type WatcherStatus = 'starting' | 'idle' | 'reconnecting' | 'stopped' | 'error'
 
@@ -153,7 +153,7 @@ export async function startAllIdleWatchers() {
   return started
 }
 
-async function stopAllIdleWatchers() {
+export async function stopAllIdleWatchers() {
   const accountIds = Array.from(watchers.keys())
   await Promise.all(accountIds.map((accountId) => stopIdleWatcher(accountId)))
 }
@@ -172,6 +172,9 @@ async function runWatcher(state: WatcherState) {
 
       const client = await createImapClient(account)
       state.client = client
+      client.on('error', (error) => {
+        state.lastError = error instanceof Error ? error.message : 'IMAP watcher connection failed'
+      })
       await client.connect()
       await client.mailboxOpen('INBOX')
       state.status = 'idle'
