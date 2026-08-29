@@ -1,4 +1,4 @@
-import { createApiError } from './route-errors'
+import { createApiError } from './route-errors.js'
 
 type EmailUpdatePayload = {
   isRead?: unknown

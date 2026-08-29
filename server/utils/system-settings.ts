@@ -1,4 +1,5 @@
-import { prisma } from './prisma'
+import { prisma } from './prisma.js'
+import { createApiError } from './route-errors.js'
 
 export type RemoteImageDefaultPolicy = 'block' | 'allow'
 
@@ -115,12 +116,12 @@ function normalizeInt(value: unknown, fallback: number, min: number, max: number
   const raw = typeof value === 'string' && value.trim() ? Number(value) : value
   if (raw == null || raw === '') return fallback
   if (typeof raw !== 'number' || !Number.isFinite(raw)) {
-    throw createError({ statusCode: 400, statusMessage: `${label}必须是数字` })
+    throw createApiError(400, 'SYSTEM_SETTING_NUMBER_INVALID', `${label}必须是数字`)
   }
 
   const normalized = Math.trunc(raw)
   if (normalized < min || normalized > max) {
-    throw createError({ statusCode: 400, statusMessage: `${label}必须在 ${min} 到 ${max} 之间` })
+    throw createApiError(400, 'SYSTEM_SETTING_RANGE_INVALID', `${label}必须在 ${min} 到 ${max} 之间`)
   }
   return normalized
 }

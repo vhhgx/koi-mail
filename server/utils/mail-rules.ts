@@ -1,6 +1,6 @@
 import type { Email, MailRule } from '@prisma/client'
 import { Prisma } from '@prisma/client'
-import { prisma } from './prisma'
+import { prisma } from './prisma.js'
 
 type RuleEmail = Pick<Email,
   | 'id'

@@ -1,5 +1,5 @@
 import type { Email, NotificationRule } from '@prisma/client'
-import { prisma } from './prisma'
+import { prisma } from './prisma.js'
 
 type NotificationEmail = Pick<Email,
   'id' | 'accountId' | 'subject' | 'fromName' | 'fromAddress' | 'to' | 'snippet' | 'date'
