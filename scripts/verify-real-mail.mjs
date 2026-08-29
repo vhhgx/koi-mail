@@ -1,5 +1,7 @@
 const baseUrl = (process.env.BASE_URL || process.env.APP_BASE_URL || 'http://localhost:3000').replace(/\/$/, '')
 const accountIdFilter = process.env.ACCOUNT_ID || ''
+const loginEmail = process.env.LOGIN_EMAIL || ''
+const loginPassword = process.env.LOGIN_PASSWORD || ''
 const runConnectionTests = process.env.RUN_CONNECTION_TESTS === '1'
 const runSync = process.env.RUN_SYNC === '1'
 const runIdle = process.env.RUN_IDLE === '1'
@@ -7,6 +9,7 @@ const runOAuth = process.env.RUN_OAUTH === '1'
 const sendTest = process.env.SEND_TEST === '1'
 const sendTo = process.env.SEND_TO || ''
 const idleReadyTimeoutMs = normalizePositiveInteger(process.env.IDLE_READY_TIMEOUT_MS, 10_000)
+let sessionCookie = process.env.LUMINA_SESSION_COOKIE || ''
 
 const results = []
 
@@ -18,10 +21,13 @@ class SkipCheck extends Error {
 }
 
 async function request(path, options = {}) {
+  const method = (options.method || 'GET').toUpperCase()
   const response = await fetch(`${baseUrl}${path}`, {
     ...options,
     headers: {
       ...(options.body ? { 'content-type': 'application/json' } : {}),
+      ...(sessionCookie ? { cookie: sessionCookie } : {}),
+      ...(['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? { 'x-lumina-action': 'true' } : {}),
       ...options.headers,
     },
   })
@@ -44,6 +50,9 @@ async function request(path, options = {}) {
 async function requestRedirect(path) {
   const response = await fetch(`${baseUrl}${path}`, {
     redirect: 'manual',
+    headers: {
+      ...(sessionCookie ? { cookie: sessionCookie } : {}),
+    },
   })
   const location = response.headers.get('location') || ''
 
@@ -108,6 +117,33 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+async function loginIfConfigured() {
+  if (sessionCookie) return
+
+  if (!loginEmail || !loginPassword) {
+    const auth = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: sessionCookie ? { cookie: sessionCookie } : {},
+    }).then((response) => response.ok ? response.json() : null).catch(() => null)
+    if (auth?.user) return
+    throw new Error('verify-real-mail requires authentication. Set LOGIN_EMAIL and LOGIN_PASSWORD, or provide LUMINA_SESSION_COOKIE.')
+  }
+
+  const response = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: loginEmail, password: loginPassword }),
+  })
+  const text = await response.text()
+  if (!response.ok) {
+    throw new Error(`login failed: ${response.status} ${text}`)
+  }
+  const setCookie = response.headers.get('set-cookie')
+  if (!setCookie) {
+    throw new Error('login response did not include a session cookie')
+  }
+  sessionCookie = setCookie.split(';')[0]
+}
+
 function isRealAccount(account) {
   return account.status !== 'demo' && account.status !== 'disabled'
 }
@@ -119,6 +155,8 @@ function pickAccounts(accounts) {
 
   return filtered
 }
+
+await loginIfConfigured()
 
 const accountsPayload = await check('load accounts', () => request('/api/accounts'))
 const accounts = Array.isArray(accountsPayload?.accounts) ? pickAccounts(accountsPayload.accounts) : []

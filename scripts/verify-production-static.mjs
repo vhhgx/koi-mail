@@ -2,8 +2,9 @@ import { existsSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
+import { createServer } from 'node:net'
 
-const port = Number(process.env.VERIFY_PORT ?? 3100)
+const port = process.env.VERIFY_PORT ? Number(process.env.VERIFY_PORT) : await findAvailablePort()
 const baseUrl = process.env.VERIFY_BASE_URL ?? `http://127.0.0.1:${port}`
 const serverEntry = 'dist/api/apps/api/src/index.js'
 const webIndex = 'apps/web/dist/index.html'
@@ -19,7 +20,10 @@ try {
     throw new Error(`missing ${webIndex}; run npm run build first`)
   }
 
-  if (shouldStartServer && !(await isHttpReady(`${baseUrl}/api/health`))) {
+  if (shouldStartServer) {
+    if (await isHttpReady(`${baseUrl}/api/health`)) {
+      throw new Error(`verification port is already in use: ${port}; use VERIFY_BASE_URL to verify an existing service`)
+    }
     server = startProductionServer()
   }
 
@@ -37,6 +41,18 @@ try {
   }
 }
 
+async function findAvailablePort() {
+  const probe = createServer()
+  probe.listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const address = probe.address()
+  const availablePort = typeof address === 'object' && address ? address.port : 0
+  probe.close()
+  await once(probe, 'close')
+  if (!availablePort) throw new Error('could not allocate a verification port')
+  return availablePort
+}
+
 function startProductionServer() {
   const child = spawn('node', [serverEntry], {
     cwd: process.cwd(),
@@ -45,6 +61,8 @@ function startProductionServer() {
       HOST: '127.0.0.1',
       PORT: String(port),
       WEB_DIST_DIR: 'apps/web/dist',
+      DISABLE_MAIL_SCHEDULER: 'true',
+      DISABLE_MAIL_IDLE_WATCHERS: 'true',
     },
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
