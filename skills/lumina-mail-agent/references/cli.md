@@ -114,15 +114,18 @@ List and download attachments:
 lumina-agent attachments list <messageId>
 lumina-agent attachments download <attachmentId> --output ./downloads
 lumina-agent attachments download <attachmentId> --output ./downloads --operation-id <operationId>
+lumina-agent attachments upload --account <accountId> ./file.pdf
 ```
 
 Create drafts, send, and reply:
 
 ```bash
-lumina-agent drafts create --to user@example.com --subject "Subject" --text "Draft body"
-lumina-agent send --to user@example.com --subject "Subject" --text "Body"
-lumina-agent reply <messageId> --text "Reply body"
+lumina-agent drafts create --to user@example.com --subject "Subject" --text "Draft body" --attachment-id <uploadedAttachmentId>
+lumina-agent send --to user@example.com --subject "Subject" --text "Body" --attachment-id <uploadedAttachmentId>
+lumina-agent reply <messageId> --text "Reply body" --attachment-id <uploadedAttachmentId>
 ```
+
+Use `attachments upload` for local files before creating a draft, sending, or replying with attachments. The returned attachment ID belongs to the selected `accountId`; use it only with that sender account.
 
 Update state:
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { dirname, extname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { basename, dirname, extname, join } from 'node:path'
 import { argv, env, exit, stderr, stdout } from 'node:process'
 import {
   buildDefaultMcpServerConfig,
@@ -74,8 +75,25 @@ type AgentMailboxesResponse = {
   }
 }
 
+type AgentAttachmentUploadResponse = {
+  attachment: {
+    id: string
+    filename: string
+    contentType: string
+    size: number
+    downloadable?: boolean
+    scanStatus?: string | null
+    scanVerdict?: string | null
+    scanDetail?: string | null
+    pdfPageCount?: number | null
+    previewStatus?: string | null
+    previewError?: string | null
+  }
+}
+
 const command = argv[2] || 'help'
 const args = argv.slice(3)
+const commandIdempotencyKey = env.LUMINA_IDEMPOTENCY_KEY?.trim() || randomUUID()
 
 try {
   if (command === 'login') await login(args)
@@ -376,7 +394,34 @@ async function attachments(args: string[]) {
     return
   }
 
-  throw new Error('attachments 只支持 list、download。')
+  if (subcommand === 'upload') {
+    const accountId = parseOption(rest, '--account') || parseOption(rest, '--account-id')
+    const filePath = firstPositional(rest)
+    if (!accountId || !filePath) throw new Error('用法：lumina-agent attachments upload --account <accountId> <file> [--content-type type] [--json]')
+    const fileStat = statSync(filePath)
+    if (!fileStat.isFile()) throw new Error(`上传路径不是文件：${filePath}`)
+    const content = readFileSync(filePath)
+    const result = await callAgentApi<AgentAttachmentUploadResponse>('/api/agent/attachments/upload', {
+      method: 'POST',
+      body: JSON.stringify({
+        accountId,
+        filename: basename(filePath),
+        contentType: parseOption(rest, '--content-type') || inferContentType(filePath),
+        size: content.length,
+        contentBase64: content.toString('base64'),
+      }),
+    })
+    if (shouldPrintJson(rest)) return printJson(result)
+    const attachment = record(result.attachment)
+    stdout.write(`附件已上传：${stringValue(attachment.id)}\n`)
+    stdout.write(`文件：${stringValue(attachment.filename)} (${stringValue(attachment.contentType) || 'application/octet-stream'}, ${formatBytes(Number(attachment.size || 0))})\n`)
+    stdout.write(`扫描：${stringValue(attachment.scanStatus) || 'unknown'}${attachment.scanDetail ? `，${String(attachment.scanDetail)}` : ''}\n`)
+    if (attachment.pdfPageCount) stdout.write(`PDF 页数：${String(attachment.pdfPageCount)}\n`)
+    stdout.write('下一步：在 drafts create、send 或 reply 中追加 --attachment-id <id> 使用该附件。\n')
+    return
+  }
+
+  throw new Error('attachments 只支持 list、download、upload。')
 }
 
 async function drafts(args: string[]) {
@@ -510,6 +555,19 @@ async function callMcpTool(name: string, toolArgs: Record<string, unknown>) {
   return parsed
 }
 
+async function callAgentApi<T>(path: string, init: RequestInit = {}) {
+  const config = readLuminaAgentConfig()
+  const baseUrl = resolveBaseUrl(config)
+  const token = resolveAgentToken(config)
+  if (!token) {
+    throw new Error('缺少 Agent token。\n下一步：执行 lumina-agent login --url <Lumina Mail 地址>，或设置 LUMINA_AGENT_TOKEN。')
+  }
+  return await requestJson<T>(`${baseUrl}${path}`, {
+    ...init,
+    ...authHeaders(token),
+  })
+}
+
 function authHeaders(token: string) {
   return {
     headers: { Authorization: `Bearer ${token}` },
@@ -523,6 +581,7 @@ async function requestJson<T>(url: string, init: RequestInit = {}) {
       ...init,
       headers: {
         'content-type': 'application/json',
+        ...(shouldUseIdempotencyKey(url, init.method) ? { 'idempotency-key': commandIdempotencyKey } : {}),
         ...(init.headers || {}),
       },
     })
@@ -532,11 +591,17 @@ async function requestJson<T>(url: string, init: RequestInit = {}) {
   const text = await response.text()
   const data = parseJsonObject(text)
   if (!response.ok) {
-    const message = data?.statusMessage || data?.message || data?.data?.message || `HTTP ${response.status}`
-    const code = data?.data?.code || data?.code
+    const message = data?.error?.message || data?.statusMessage || data?.message || data?.data?.message || `HTTP ${response.status}`
+    const code = data?.error?.code || data?.data?.code || data?.code
     throw new Error(`${message}${code ? ` (${code})` : ''}`)
   }
   return data as T
+}
+
+function shouldUseIdempotencyKey(url: string, method = 'GET') {
+  const normalizedMethod = method.toUpperCase()
+  return ['POST', 'PUT', 'PATCH', 'DELETE'].includes(normalizedMethod)
+    && (url.includes('/api/agent/') || url.endsWith('/api/mcp'))
 }
 
 function parseJsonObject(text: string): Record<string, any> {
@@ -789,6 +854,20 @@ function formatBytes(value: number) {
   return `${value}B`
 }
 
+function inferContentType(path: string) {
+  const extension = extname(path).toLowerCase()
+  if (extension === '.pdf') return 'application/pdf'
+  if (extension === '.txt' || extension === '.md') return 'text/plain'
+  if (extension === '.html' || extension === '.htm') return 'text/html'
+  if (extension === '.csv') return 'text/csv'
+  if (extension === '.json') return 'application/json'
+  if (extension === '.png') return 'image/png'
+  if (extension === '.jpg' || extension === '.jpeg') return 'image/jpeg'
+  if (extension === '.gif') return 'image/gif'
+  if (extension === '.zip') return 'application/zip'
+  return 'application/octet-stream'
+}
+
 function safeFilename(value: string) {
   return value.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim() || 'attachment.bin'
 }
@@ -836,9 +915,10 @@ Usage:
   lumina-agent threads read <messageId> [--take 50] [--json]
   lumina-agent attachments list <messageId> [--json]
   lumina-agent attachments download <attachmentId> --output <path-or-dir> [--operation-id id] [--json]
-  lumina-agent drafts create --to email --subject subject [--text body] [--html html] [--account id] [--json]
-  lumina-agent send --to email --subject subject (--text body|--html html) [--account id] [--operation-id id] [--json]
-  lumina-agent reply <messageId> --text body [--to email] [--account id] [--operation-id id] [--json]
+  lumina-agent attachments upload --account <accountId> <file> [--content-type type] [--json]
+  lumina-agent drafts create --to email --subject subject [--text body] [--html html] [--account id] [--attachment-id id] [--json]
+  lumina-agent send --to email --subject subject (--text body|--html html) [--account id] [--attachment-id id] [--operation-id id] [--json]
+  lumina-agent reply <messageId> --text body [--to email] [--account id] [--attachment-id id] [--operation-id id] [--json]
   lumina-agent mark <messageId> [--read true|false] [--flagged true|false] [--json]
   lumina-agent archive <messageId> [--json]
   lumina-agent delete <messageId> [--operation-id id] [--json]

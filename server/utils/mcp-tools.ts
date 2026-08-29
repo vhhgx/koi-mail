@@ -43,6 +43,7 @@ import { sendMail, serializeAgentAccount, syncRemoteEmailState } from './real-ma
 import { createApiError } from './route-errors'
 import { getCachedSystemSettings } from './system-settings'
 import { auditFailure, errorSummary } from './audit'
+import { findNewRecipientDomains } from './recipient-risk'
 
 export type JsonRpcRequest = {
   jsonrpc?: string
@@ -940,8 +941,13 @@ async function executeOrQueueSend(
         payload,
       })
     : null
+  const newRecipientDomains = confirmedOperation ? [] : await findNewRecipientDomains(payload.accountId, payload)
+  if (newRecipientDomains.length) {
+    commonSummary.risks.push(`首次向新域名发信：${newRecipientDomains.join('、')}`)
+    Object.assign(commonAuditMetadata, { newRecipientDomains })
+  }
 
-  if (!confirmedOperation && (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !getCachedSystemSettings().allowAgentAutoExecute)) {
+  if (!confirmedOperation && (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !getCachedSystemSettings().allowAgentAutoExecute || newRecipientDomains.length > 0)) {
     const operation = await prisma.agentOperation.create({
       data: {
         agentAppId: agent.id,

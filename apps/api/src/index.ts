@@ -102,6 +102,7 @@ app.use(cors({
   origin: (ctx) => ctx.get('origin') || '*',
 }))
 app.use(bodyParser())
+app.use(agentIdempotencyMiddleware)
 
 router.get('/api/health', async (ctx) => {
   await prisma.$queryRaw`SELECT 1`
@@ -204,7 +205,7 @@ router.post('/api/agent-auth/device/start', async (ctx) => {
   const body = asOptionalRecord(ctx.request.body)
   const codes = createAgentDeviceCodesLocal()
   const expiresAt = new Date(Date.now() + AGENT_DEVICE_AUTH_TTL_MS)
-  const baseUrl = ctx.origin
+  const baseUrl = getKoaRequestOrigin(ctx)
   const verificationUri = `${baseUrl}/agent/authorize?userCode=${encodeURIComponent(codes.userCode)}`
   const requestedAgentName = normalizeOptionalPlainText(body.agentName, 'Agent 名称', 120) || 'Lumina Agent'
   const requestedDeviceName = normalizeOptionalPlainText(body.deviceName, '设备名称', 120)
@@ -411,7 +412,7 @@ router.post('/api/agent-auth/device/cancel', async (ctx) => {
 
 router.get('/api/oauth/config', async (ctx) => {
   await requireAdmin(ctx)
-  const origin = ctx.origin
+  const origin = getKoaRequestOrigin(ctx)
   ctx.body = {
     providers: (['gmail', 'outlook'] as const).map((provider) => {
       const clientId = getProviderEnv(provider, 'CLIENT_ID')
@@ -1941,6 +1942,63 @@ router.get('/api/agent/messages/:id/attachments', async (ctx) => {
   }
 })
 
+router.post('/api/agent/attachments/upload', async (ctx) => {
+  const agent = await requireAgent(ctx)
+  const body = asRecord(ctx.request.body)
+  const accountId = normalizeOptionalId(body.accountId, 'accountId') ?? ''
+  if (!accountId) {
+    throw createHttpError(400, '发件邮箱不能为空', 'ACCOUNT_ID_REQUIRED')
+  }
+  await assertAgentAccountPermissionLocal(ctx, agent, accountId, 'canSend')
+
+  try {
+    await assertWritableAccount(accountId)
+    const contentBase64 = typeof body.contentBase64 === 'string' ? body.contentBase64 : ''
+    const attachment = await createUploadedDraftAttachmentLocal(accountId, {
+      filename: typeof body.filename === 'string' ? body.filename : '',
+      contentType: typeof body.contentType === 'string' && body.contentType.trim()
+        ? body.contentType
+        : 'application/octet-stream',
+      size: typeof body.size === 'number' && Number.isFinite(body.size)
+        ? Math.trunc(body.size)
+        : Buffer.from(contentBase64, 'base64').length,
+      contentBase64,
+    })
+
+    await auditAgentSuccessLocal(ctx, agent, {
+      action: 'agent.attachment.upload',
+      targetType: 'mailAttachment',
+      targetId: attachment.id,
+      accountId,
+      metadata: {
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        size: attachment.size,
+        scanStatus: attachment.scanStatus,
+        previewStatus: attachment.previewStatus,
+      },
+    })
+
+    ctx.body = { attachment: mapAttachmentRecord(attachment as unknown as Record<string, unknown>) }
+  } catch (error) {
+    await writeAuditLog(ctx, {
+      actorType: 'agent',
+      actorId: agent.id,
+      actorEmail: agent.name,
+      action: 'agent.attachment.upload',
+      accountId,
+      status: 'failure',
+      errorSummary: getUnknownErrorMessage(error),
+      metadata: {
+        filename: typeof body.filename === 'string' ? body.filename : null,
+        contentType: typeof body.contentType === 'string' ? body.contentType : null,
+        size: typeof body.size === 'number' ? body.size : null,
+      },
+    })
+    throw error
+  }
+})
+
 router.get('/api/agent/messages/:id', async (ctx) => {
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '邮件 ID 不能为空', 'EMAIL_ID_REQUIRED')
@@ -2250,7 +2308,8 @@ router.post('/api/agent/send', async (ctx) => {
   }
 
   const settings = await getSystemSettingsLocal()
-  if (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !settings.allowAgentAutoExecute) {
+  const newRecipientDomains = await findNewRecipientDomains(payload.accountId, payload)
+  if (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !settings.allowAgentAutoExecute || newRecipientDomains.length > 0) {
     const operation = await prisma.agentOperation.create({
       data: {
         agentAppId: agent.id,
@@ -2259,7 +2318,7 @@ router.post('/api/agent/send', async (ctx) => {
         accountId: payload.accountId,
         targetType: 'sentMessage',
         payloadJson: JSON.stringify(payload),
-        summaryJson: JSON.stringify(buildAgentSendSummary(agent.name, payload)),
+        summaryJson: JSON.stringify(buildAgentSendSummary(agent.name, payload, newRecipientDomains)),
         riskLevel: 'high',
         expiresAt: new Date(Date.now() + 30 * 60 * 1000),
       },
@@ -2275,6 +2334,7 @@ router.post('/api/agent/send', async (ctx) => {
         subject: payload.subject,
         fromName: payload.fromName ?? null,
         bodyType: getAgentSendBodyType(payload),
+        newRecipientDomains,
         ...summarizeOutgoingAttachmentsLocal(payload.attachments),
       },
     })
@@ -2422,7 +2482,8 @@ router.post('/api/agent/messages/:id/reply', async (ctx) => {
   }
 
   const settings = await getSystemSettingsLocal()
-  if (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !settings.allowAgentAutoExecute) {
+  const newRecipientDomains = await findNewRecipientDomains(payload.accountId, payload)
+  if (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !settings.allowAgentAutoExecute || newRecipientDomains.length > 0) {
     const operation = await prisma.agentOperation.create({
       data: {
         agentAppId: agent.id,
@@ -2432,7 +2493,7 @@ router.post('/api/agent/messages/:id/reply', async (ctx) => {
         targetType: 'email',
         targetId: source.id,
         payloadJson: JSON.stringify(payload),
-        summaryJson: JSON.stringify(buildAgentReplySummary(agent.name, source, payload)),
+        summaryJson: JSON.stringify(buildAgentReplySummary(agent.name, source, payload, newRecipientDomains)),
         riskLevel: 'high',
         expiresAt: new Date(Date.now() + 30 * 60 * 1000),
       },
@@ -2450,6 +2511,7 @@ router.post('/api/agent/messages/:id/reply', async (ctx) => {
         subject: payload.subject,
         fromName: payload.fromName ?? null,
         bodyType: getAgentSendBodyType(payload),
+        newRecipientDomains,
         ...summarizeOutgoingAttachmentsLocal(payload.attachments),
       },
     })
@@ -3794,36 +3856,12 @@ router.get('/api/images/proxy', async (ctx) => {
   const allowed = deserializeRemoteImages(email.remoteImagesJson).some((image: { url: string }) => image.url === url)
   if (!allowed) throw createHttpError(403, 'Image is not allowed for this email', 'REMOTE_IMAGE_NOT_ALLOWED')
 
-  const cached = await getRemoteImageCacheState(url)
-  if (cached.state === 'fresh' || cached.state === 'stale-backoff') {
-    setRemoteImageResponse(ctx, cached.contentType!, cached.content!, cached.state === 'fresh' ? 'hit' : 'stale')
-    return
-  }
-  if (cached.state === 'backoff') {
-    throw createHttpError(503, '远程图片源站暂时不可用，请稍后重试', 'REMOTE_IMAGE_RETRY_LATER', {
-      retryAt: cached.nextRetryAt.toISOString(),
-    })
-  }
-
-  try {
-    const { contentType, content } = await readRemoteImageResponse(await fetchRemoteImage(url))
-    await storeRemoteImageSuccess(url, contentType, content)
-    setRemoteImageResponse(ctx, contentType, content, 'miss')
-  } catch (error) {
-    await recordRemoteImageFailure(url, error).catch(() => undefined)
-    if (cached.state === 'stale') {
-      setRemoteImageResponse(ctx, cached.contentType!, cached.content!, 'stale')
-      return
-    }
-    throw error
-  }
-})
-
-async function readRemoteImageResponse(response: Response) {
+  const response = await fetchRemoteImage(url)
   const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || ''
   if (!contentType.startsWith('image/')) throw createHttpError(415, 'Remote resource is not an image', 'REMOTE_IMAGE_TYPE_INVALID')
   const contentLength = Number(response.headers.get('content-length') || 0)
   if (contentLength > MAX_REMOTE_IMAGE_BYTES) throw createHttpError(413, 'Remote image is too large', 'REMOTE_IMAGE_TOO_LARGE')
+
   const reader = response.body?.getReader()
   if (!reader) throw createHttpError(502, 'Remote image response is empty', 'REMOTE_IMAGE_EMPTY')
   const chunks: Uint8Array[] = []
@@ -3836,16 +3874,11 @@ async function readRemoteImageResponse(response: Response) {
     if (total > MAX_REMOTE_IMAGE_BYTES) throw createHttpError(413, 'Remote image is too large', 'REMOTE_IMAGE_TOO_LARGE')
     chunks.push(value)
   }
-  return { contentType, content: Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))) }
-}
-
-function setRemoteImageResponse(ctx: Koa.Context, contentType: string, content: Buffer, cache: 'hit' | 'miss' | 'stale') {
   ctx.set('content-type', contentType)
   ctx.set('cache-control', 'private, max-age=3600')
   ctx.set('x-content-type-options', 'nosniff')
-  ctx.set('x-lumina-image-cache', cache)
-  ctx.body = content
-}
+  ctx.body = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
+})
 
 router.post('/api/attachments', upload.single('file'), async (ctx) => {
   const file = (ctx as Koa.Context & { file?: UploadedFile }).file
@@ -5230,7 +5263,7 @@ function isPrivateIpv6(address: string) {
 }
 
 function buildAccountDiagnostics(ctx: Koa.Context, account: any) {
-  const requestOrigin = getKoaRequestOrigin(ctx)
+  const requestOrigin = ctx.origin
   const oauthProvider = account.oauthProvider || account.provider
   const gmailOAuthConfigured = hasValue(process.env.GMAIL_CLIENT_ID) && hasValue(process.env.GMAIL_CLIENT_SECRET)
   const outlookOAuthConfigured = hasValue(process.env.OUTLOOK_CLIENT_ID) && hasValue(process.env.OUTLOOK_CLIENT_SECRET)
@@ -6828,7 +6861,8 @@ async function mcpSendMessage(ctx: Koa.Context, agent: AgentIdentity, args: Reco
   await mergeMcpUploadedAttachments(payload, args)
 
   const settings = await getSystemSettingsLocal()
-  if (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !settings.allowAgentAutoExecute) {
+  const newRecipientDomains = await findNewRecipientDomains(payload.accountId, payload)
+  if (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !settings.allowAgentAutoExecute || newRecipientDomains.length > 0) {
     const operation = await prisma.agentOperation.create({
       data: {
         agentAppId: agent.id,
@@ -6837,7 +6871,7 @@ async function mcpSendMessage(ctx: Koa.Context, agent: AgentIdentity, args: Reco
         accountId: payload.accountId,
         targetType: 'sentMessage',
         payloadJson: JSON.stringify(payload),
-        summaryJson: JSON.stringify(buildAgentSendSummary(agent.name, payload)),
+        summaryJson: JSON.stringify(buildAgentSendSummary(agent.name, payload, newRecipientDomains)),
         riskLevel: 'high',
         expiresAt: new Date(Date.now() + 30 * 60 * 1000),
       },
@@ -6853,6 +6887,7 @@ async function mcpSendMessage(ctx: Koa.Context, agent: AgentIdentity, args: Reco
         subject: payload.subject,
         fromName: payload.fromName ?? null,
         bodyType: getAgentSendBodyType(payload),
+        newRecipientDomains,
         ...summarizeOutgoingAttachmentsLocal(payload.attachments),
       },
     })
@@ -6902,7 +6937,8 @@ async function mcpReplyMessage(ctx: Koa.Context, agent: AgentIdentity, args: Rec
   await mergeMcpUploadedAttachments(payload, args)
 
   const settings = await getSystemSettingsLocal()
-  if (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !settings.allowAgentAutoExecute) {
+  const newRecipientDomains = await findNewRecipientDomains(payload.accountId, payload)
+  if (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !settings.allowAgentAutoExecute || newRecipientDomains.length > 0) {
     const operation = await prisma.agentOperation.create({
       data: {
         agentAppId: agent.id,
@@ -6912,7 +6948,7 @@ async function mcpReplyMessage(ctx: Koa.Context, agent: AgentIdentity, args: Rec
         targetType: 'email',
         targetId: source.id,
         payloadJson: JSON.stringify(payload),
-        summaryJson: JSON.stringify(buildAgentReplySummary(agent.name, source, payload)),
+        summaryJson: JSON.stringify(buildAgentReplySummary(agent.name, source, payload, newRecipientDomains)),
         riskLevel: 'high',
         expiresAt: new Date(Date.now() + 30 * 60 * 1000),
       },
@@ -6930,6 +6966,7 @@ async function mcpReplyMessage(ctx: Koa.Context, agent: AgentIdentity, args: Rec
         subject: payload.subject,
         fromName: payload.fromName ?? null,
         bodyType: getAgentSendBodyType(payload),
+        newRecipientDomains,
         ...summarizeOutgoingAttachmentsLocal(payload.attachments),
       },
     })
@@ -7919,7 +7956,7 @@ async function markOutgoingMessageOperationFailedLocal(operationId: string | nul
   }).catch(() => undefined)
 }
 
-function buildAgentSendSummary(agentName: string, payload: ReturnType<typeof normalizeAgentExecutableSendPayload>) {
+function buildAgentSendSummary(agentName: string, payload: ReturnType<typeof normalizeAgentExecutableSendPayload>, newRecipientDomains: string[] = []) {
   return {
     agentName,
     accountId: payload.accountId,
@@ -7933,12 +7970,13 @@ function buildAgentSendSummary(agentName: string, payload: ReturnType<typeof nor
     ...summarizeOutgoingAttachmentsLocal(payload.attachments),
     risks: [
       'Agent 发信会代表该邮箱对外发送邮件，请确认收件人、主题和正文。',
+      ...(newRecipientDomains.length ? [`首次向新域名发信：${newRecipientDomains.join('、')}`] : []),
       ...(payload.attachments.length ? ['邮件包含附件，请确认附件名称、类型和大小符合预期。'] : []),
     ],
   }
 }
 
-function buildAgentReplySummary(agentName: string, source: { id: string, fromAddress: string, fromName: string | null, subject: string }, payload: ReturnType<typeof normalizeAgentExecutableSendPayload>) {
+function buildAgentReplySummary(agentName: string, source: { id: string, fromAddress: string, fromName: string | null, subject: string }, payload: ReturnType<typeof normalizeAgentExecutableSendPayload>, newRecipientDomains: string[] = []) {
   return {
     agentName,
     sourceEmailId: source.id,
@@ -7955,6 +7993,7 @@ function buildAgentReplySummary(agentName: string, source: { id: string, fromAdd
     ...summarizeOutgoingAttachmentsLocal(payload.attachments),
     risks: [
       'Agent 回复会代表该邮箱对外发送邮件，请确认上下文、收件人和正文。',
+      ...(newRecipientDomains.length ? [`首次向新域名发信：${newRecipientDomains.join('、')}`] : []),
       ...(payload.attachments.length ? ['回复包含附件，请确认附件名称、类型和大小符合预期。'] : []),
     ],
   }
@@ -11086,6 +11125,95 @@ function normalizeLimit(value: unknown) {
 
 function hashSessionToken(token: string) {
   return createHash('sha256').update(token).digest('hex')
+}
+
+async function agentIdempotencyMiddleware(ctx: Koa.Context, next: Koa.Next) {
+  const method = ctx.method.toUpperCase()
+  const isAgentWrite = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
+    && (ctx.path.startsWith('/api/agent/') || ctx.path === '/api/mcp')
+  const key = ctx.get('idempotency-key').trim()
+  if (!isAgentWrite || !key) {
+    await next()
+    return
+  }
+  if (!/^[A-Za-z0-9._:-]{8,200}$/.test(key)) {
+    throw createHttpError(400, 'Idempotency-Key 必须是 8-200 位字母、数字或 ._:-', 'IDEMPOTENCY_KEY_INVALID')
+  }
+
+  const authorization = ctx.get('authorization')
+  const actorScopeHash = createHash('sha256').update(authorization || 'anonymous').digest('hex')
+  const id = createHash('sha256').update(`${actorScopeHash}\n${method}\n${ctx.path}\n${key}`).digest('hex')
+  const requestValue = ctx.path === '/api/mcp' && ctx.request.body && typeof ctx.request.body === 'object'
+    ? { ...(ctx.request.body as Record<string, unknown>), id: undefined }
+    : ctx.request.body
+  const requestHash = createHash('sha256')
+    .update(stableJsonStringify({ body: requestValue ?? null, contentType: ctx.get('content-type'), contentLength: ctx.get('content-length') }))
+    .digest('hex')
+
+  await prisma.idempotencyRecord.deleteMany({ where: { expiresAt: { lte: new Date() } } }).catch(() => undefined)
+  let record = await prisma.idempotencyRecord.findUnique({ where: { id } })
+  if (record && record.requestHash !== requestHash) {
+    throw createHttpError(409, '同一个 Idempotency-Key 不能用于不同请求', 'IDEMPOTENCY_KEY_REUSED')
+  }
+  if (record?.status === 'completed' && record.responseJson && record.responseStatus) {
+    ctx.status = record.responseStatus
+    ctx.set('x-idempotent-replay', 'true')
+    const replay = JSON.parse(record.responseJson)
+    if (ctx.path === '/api/mcp' && replay && typeof replay === 'object') {
+      replay.id = (ctx.request.body as Record<string, unknown> | undefined)?.id ?? replay.id
+    }
+    ctx.body = replay
+    return
+  }
+  if (record?.status === 'processing') {
+    throw createHttpError(409, '相同请求正在处理中，请稍后使用同一 Idempotency-Key 重试', 'IDEMPOTENCY_REQUEST_IN_PROGRESS')
+  }
+
+  try {
+    record = await prisma.idempotencyRecord.create({
+      data: {
+        id,
+        actorScopeHash,
+        key,
+        method,
+        path: ctx.path,
+        requestHash,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      },
+    })
+  } catch {
+    throw createHttpError(409, '相同请求正在处理中，请稍后使用同一 Idempotency-Key 重试', 'IDEMPOTENCY_REQUEST_IN_PROGRESS')
+  }
+
+  try {
+    await next()
+    if (ctx.status < 500 && ctx.body !== undefined) {
+      const responseJson = JSON.stringify(ctx.body)
+      if (Buffer.byteLength(responseJson) <= 1024 * 1024) {
+        await prisma.idempotencyRecord.update({
+          where: { id: record.id },
+          data: { status: 'completed', responseStatus: ctx.status, responseJson },
+        })
+      } else {
+        await prisma.idempotencyRecord.delete({ where: { id: record.id } })
+      }
+    }
+  } catch (error) {
+    await prisma.idempotencyRecord.delete({ where: { id: record.id } }).catch(() => undefined)
+    throw error
+  }
+}
+
+function stableJsonStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJsonStringify).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => typeof item !== 'undefined')
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, item]) => `${JSON.stringify(key)}:${stableJsonStringify(item)}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
 }
 
 function normalizeLoginPayload(input: unknown) {

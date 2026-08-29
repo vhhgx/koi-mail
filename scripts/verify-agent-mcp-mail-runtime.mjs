@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { PrismaClient } from '@prisma/client'
@@ -30,24 +30,30 @@ async function waitForServer(baseUrl, timeoutMs = 30000) {
 }
 
 async function rpc(baseUrl, token, method, params) {
+  const { response, body } = await rpcResponse(baseUrl, token, method, params)
+  if (!response.ok || body.error) {
+    throw new Error(body.error?.message || body.message || `HTTP ${response.status}`)
+  }
+  return body.result
+}
+
+async function rpcResponse(baseUrl, token, method, params, options = {}) {
   const response = await fetch(`${baseUrl}/api/mcp`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       authorization: `Bearer ${token}`,
+      ...(options.idempotencyKey ? { 'idempotency-key': options.idempotencyKey } : {}),
     },
     body: JSON.stringify({
       jsonrpc: '2.0',
-      id: Date.now(),
+      id: options.id ?? Date.now(),
       method,
       params,
     }),
   })
   const body = await response.json()
-  if (!response.ok || body.error) {
-    throw new Error(body.error?.message || body.message || `HTTP ${response.status}`)
-  }
-  return body.result
+  return { response, body }
 }
 
 function parseToolResult(result) {
@@ -257,6 +263,36 @@ try {
     throw new Error(`${error instanceof Error ? error.message : String(error)}\nAPI stdout:\n${stdout}\nAPI stderr:\n${stderr}`)
   }
 
+  const idempotencyKey = 'runtime-create-draft-0001'
+  const idempotentParams = {
+    name: 'create_draft',
+    arguments: {
+      to: 'idempotent@example.com',
+      subject: 'Idempotent runtime draft',
+      bodyText: 'This draft must only be created once.',
+    },
+  }
+  const firstIdempotent = await rpcResponse(baseUrl, token, 'tools/call', idempotentParams, { idempotencyKey, id: 1001 })
+  const secondIdempotent = await rpcResponse(baseUrl, token, 'tools/call', idempotentParams, { idempotencyKey, id: 1002 })
+  assert(firstIdempotent.response.ok && secondIdempotent.response.ok, 'idempotent MCP requests should succeed')
+  assert(secondIdempotent.response.headers.get('x-idempotent-replay') === 'true', 'second MCP response was not replayed')
+  assert(secondIdempotent.body.id === 1002, 'replayed JSON-RPC response did not preserve the current request id')
+  const firstDraft = parseToolResult(firstIdempotent.body.result).draft
+  const secondDraft = parseToolResult(secondIdempotent.body.result).draft
+  assert(firstDraft.id === secondDraft.id, 'idempotent replay returned a different draft')
+
+  const conflicting = await rpcResponse(baseUrl, token, 'tools/call', {
+    ...idempotentParams,
+    arguments: { ...idempotentParams.arguments, subject: 'Conflicting draft' },
+  }, { idempotencyKey, id: 1003 })
+  assert(conflicting.response.status === 409, 'reusing an idempotency key for a different request should return 409')
+  assert(conflicting.body.error?.code === 'IDEMPOTENCY_KEY_REUSED', 'idempotency conflict error code is wrong')
+
+  prisma = new PrismaClient()
+  assert(await prisma.draftMessage.count({ where: { subject: 'Idempotent runtime draft' } }) === 1, 'idempotent request created duplicate drafts')
+  await prisma.$disconnect()
+  prisma = null
+
   const listed = await rpc(baseUrl, token, 'tools/list')
   const toolNames = listed.tools.map((tool) => tool.name)
   for (const name of ['list_mailboxes', 'list_messages', 'analyze_message', 'read_thread', 'batch_messages']) {
@@ -313,6 +349,74 @@ try {
   })
   assert(replyConfirm.requiresConfirmation === true && replyConfirm.operationId, 'reply_message should require confirmation')
 
+  prisma = new PrismaClient()
+  await prisma.agentApp.update({
+    where: { id: seeded.agent.id },
+    data: { requireWriteConfirmation: false, allowWriteWithoutConfirmation: true },
+  })
+  await prisma.systemSetting.upsert({
+    where: { key: 'allowAgentAutoExecute' },
+    create: { key: 'allowAgentAutoExecute', value: 'true' },
+    update: { value: 'true' },
+  })
+  await prisma.sentMessage.create({
+    data: {
+      accountId: seeded.account.id,
+      to: 'known@known-domain.example',
+      subject: 'Known recipient history',
+      bodyText: 'History marker',
+      status: 'sent',
+    },
+  })
+  await prisma.$disconnect()
+  prisma = null
+
+  const newDomain = await callTool(baseUrl, token, 'send_message', {
+    to: 'new@never-contacted.example',
+    subject: 'New domain policy',
+    bodyText: 'This must require confirmation.',
+  })
+  assert(newDomain.requiresConfirmation === true, 'first send to a new recipient domain should require confirmation')
+  prisma = new PrismaClient()
+  const newDomainOperation = await prisma.agentOperation.findUnique({ where: { id: newDomain.operationId } })
+  const newDomainSummary = JSON.parse(newDomainOperation?.summaryJson || '{}')
+  assert(newDomainSummary.risks?.some((risk) => risk.includes('never-contacted.example')), 'new-domain confirmation summary is missing the domain risk')
+  await prisma.$disconnect()
+  prisma = null
+
+  let knownDomainError = ''
+  try {
+    await callTool(baseUrl, token, 'send_message', {
+      to: 'again@known-domain.example',
+      subject: 'Known domain policy',
+      bodyText: 'This should pass the new-domain gate.',
+    })
+  } catch (error) {
+    knownDomainError = error instanceof Error ? error.message : String(error)
+  }
+  assert(
+    knownDomainError.includes('Demo account does not send') || knownDomainError.includes('演示邮箱不能发送真实邮件'),
+    `known recipient domain was unexpectedly blocked: ${knownDomainError}`,
+  )
+
+  const { getRemoteImageCacheState, recordRemoteImageFailure, storeRemoteImageSuccess } = await import('../dist/api/server/utils/remote-image-cache.js')
+  await storeRemoteImageSuccess('https://images.example.test/logo.png', 'image/png', Buffer.from('cached-image'))
+  const freshImage = await getRemoteImageCacheState('https://images.example.test/logo.png')
+  assert(freshImage.state === 'fresh' && freshImage.content.toString() === 'cached-image', 'remote image fresh cache failed')
+  prisma = new PrismaClient()
+  await prisma.remoteImageCache.update({
+    where: { urlHash: createHash('sha256').update('https://images.example.test/logo.png').digest('hex') },
+    data: { expiresAt: new Date(Date.now() - 1000) },
+  })
+  await prisma.$disconnect()
+  prisma = null
+  await recordRemoteImageFailure('https://images.example.test/logo.png', new Error('source unavailable'))
+  const staleImage = await getRemoteImageCacheState('https://images.example.test/logo.png')
+  assert(staleImage.state === 'stale-backoff' && staleImage.content.toString() === 'cached-image', 'remote image stale fallback failed')
+  await recordRemoteImageFailure('https://images.example.test/missing.png', new Error('source unavailable'))
+  const failedImage = await getRemoteImageCacheState('https://images.example.test/missing.png')
+  assert(failedImage.state === 'backoff', 'remote image failure backoff was not persisted')
+
   const batch = await callTool(baseUrl, token, 'batch_messages', {
     ids: [seeded.root.id, seeded.reply.id],
     action: 'archive',
@@ -359,10 +463,29 @@ try {
   assert(cliDownload.includes('附件已保存'), 'CLI attachment download missing success output')
   assert(readFileSync(join(downloadDir, 'runtime-invoice.pdf'), 'utf8') === '%PDF-runtime%', 'CLI attachment download saved wrong content')
 
-  const cliDraft = runCli(['drafts', 'create', '--to', 'draft-cli@example.com', '--subject', 'Runtime CLI draft', '--text', 'CLI draft body'], cliEnv)
-  assert(cliDraft.includes('草稿已创建'), 'CLI draft create missing success output')
+  const uploadPath = join(dir, 'cli-upload.txt')
+  writeFileSync(uploadPath, 'uploaded attachment content')
+  const cliUploaded = JSON.parse(runCli(['attachments', 'upload', '--account', seeded.account.id, uploadPath, '--json'], cliEnv))
+  assert(cliUploaded.attachment?.id, 'CLI attachment upload did not return an attachment id')
+  assert(cliUploaded.attachment.filename === 'cli-upload.txt', 'CLI attachment upload returned wrong filename')
 
-  const cliSend = runCli(['send', '--to', 'send-cli@example.com', '--subject', 'Runtime CLI send', '--text', 'CLI send body'], cliEnv)
+  const cliDraft = JSON.parse(runCli([
+    'drafts',
+    'create',
+    '--to',
+    'draft-cli@example.com',
+    '--subject',
+    'Runtime CLI draft',
+    '--text',
+    'CLI draft body',
+    '--attachment-id',
+    cliUploaded.attachment.id,
+    '--json',
+  ], cliEnv))
+  assert(cliDraft.draft?.id && cliDraft.draft.subject === 'Runtime CLI draft', 'CLI draft create returned wrong draft')
+  assert(cliDraft.draft.attachments?.some((attachment) => attachment.id === cliUploaded.attachment.id), 'CLI draft create did not attach uploaded attachment id')
+
+  const cliSend = runCli(['send', '--to', 'send-cli@example.com', '--subject', 'Runtime CLI send', '--text', 'CLI send body', '--attachment-id', cliUploaded.attachment.id], cliEnv)
   assert(cliSend.includes('需要在 Lumina Mail 中确认') && cliSend.includes('operationId'), 'CLI send output missing confirmation')
 
   const cliReply = runCli(['reply', seeded.root.id, '--text', 'CLI reply body'], cliEnv)

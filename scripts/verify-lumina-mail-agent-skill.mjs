@@ -42,6 +42,8 @@ for (const phrase of [
   'lumina-agent mcp-config --format codex',
   'lumina-agent mcp',
   'lumina-agent token --show',
+  'lumina-agent attachments upload',
+  '--attachment-id',
   'LUMINA_AGENT_CONFIG',
   'LUMINA_AGENT_TOKEN',
 ]) {
@@ -64,6 +66,8 @@ for (const phrase of [
   'archive_message',
   'delete_message',
   'batch_messages',
+  'draftAttachmentIds',
+  'lumina-agent attachments upload',
   'requiresConfirmation',
   'operationId',
   'hasAttachment',

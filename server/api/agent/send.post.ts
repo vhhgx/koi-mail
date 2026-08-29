@@ -7,6 +7,7 @@ import { prisma } from '../../utils/prisma'
 import { sendMail } from '../../utils/real-mail'
 import { getConfirmedOutgoingMessageOperation, markOutgoingMessageOperationExecuted, markOutgoingMessageOperationFailed } from '../../utils/agent-send-confirmation'
 import { getCachedSystemSettings } from '../../utils/system-settings'
+import { findNewRecipientDomains } from '../../utils/recipient-risk'
 
 export default defineEventHandler(async (event) => {
   const agent = await requireAgent(event)
@@ -82,7 +83,8 @@ export default defineEventHandler(async (event) => {
     assertOutgoingAttachmentLimits(payload.attachments)
   }
 
-  if (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !getCachedSystemSettings().allowAgentAutoExecute) {
+  const newRecipientDomains = await findNewRecipientDomains(payload.accountId, payload)
+  if (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !getCachedSystemSettings().allowAgentAutoExecute || newRecipientDomains.length > 0) {
     const attachmentSummary = summarizeOutgoingAttachments(payload.attachments)
     const operation = await prisma.agentOperation.create({
       data: {
@@ -92,7 +94,7 @@ export default defineEventHandler(async (event) => {
         accountId: payload.accountId,
         targetType: 'sentMessage',
         payloadJson: JSON.stringify(payload),
-        summaryJson: JSON.stringify(buildSendSummary(agent.name, payload)),
+        summaryJson: JSON.stringify(buildSendSummary(agent.name, payload, newRecipientDomains)),
         riskLevel: 'high',
         expiresAt: new Date(Date.now() + 30 * 60 * 1000),
       },
@@ -109,6 +111,7 @@ export default defineEventHandler(async (event) => {
         subject: payload.subject,
         fromName: payload.fromName ?? null,
         bodyType: getBodyType(payload),
+        newRecipientDomains,
         ...attachmentSummary,
       },
     })
@@ -166,7 +169,7 @@ export default defineEventHandler(async (event) => {
   }
 })
 
-function buildSendSummary(agentName: string, payload: ReturnType<typeof normalizeSendPayload>) {
+function buildSendSummary(agentName: string, payload: ReturnType<typeof normalizeSendPayload>, newRecipientDomains: string[] = []) {
   return {
     agentName,
     accountId: payload.accountId,
@@ -180,6 +183,7 @@ function buildSendSummary(agentName: string, payload: ReturnType<typeof normaliz
     ...summarizeOutgoingAttachments(payload.attachments),
     risks: [
       'Agent 发信会代表该邮箱对外发送邮件，请确认收件人、主题和正文。',
+      ...(newRecipientDomains.length ? [`首次向新域名发信：${newRecipientDomains.join('、')}`] : []),
       ...(payload.attachments.length ? ['邮件包含附件，请确认附件名称、类型和大小符合预期。'] : []),
     ],
   }

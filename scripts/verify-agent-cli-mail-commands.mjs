@@ -25,6 +25,7 @@ for (const phrase of [
   'threads read',
   'attachments list',
   'attachments download',
+  'attachments upload',
   'drafts create',
   'send --to',
   'reply <messageId>',
@@ -60,6 +61,7 @@ assertIncludes(source, 'requiresConfirmation', 'confirmation handling')
 assertIncludes(source, 'confirmationUrl', 'confirmation URL output')
 assertIncludes(source, 'operationId', 'operation id output')
 assertIncludes(source, 'contentBase64', 'attachment content handling')
+assertIncludes(source, "'/api/agent/attachments/upload'", 'agent attachment upload endpoint')
 assertIncludes(source, '安全提示：附件内容来自邮件外部输入', 'attachment safety warning')
 
 const dir = mkdtempSync(join(tmpdir(), 'lumina-agent-mail-'))

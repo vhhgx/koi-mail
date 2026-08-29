@@ -6,6 +6,7 @@ import { normalizeSendPayload } from '../../../../utils/message-validation'
 import { prisma } from '../../../../utils/prisma'
 import { sendMail } from '../../../../utils/real-mail'
 import { getCachedSystemSettings } from '../../../../utils/system-settings'
+import { findNewRecipientDomains } from '../../../../utils/recipient-risk'
 import { createApiError } from '../../../../utils/route-errors'
 import { getConfirmedOutgoingMessageOperation, markOutgoingMessageOperationExecuted, markOutgoingMessageOperationFailed } from '../../../../utils/agent-send-confirmation'
 
@@ -120,7 +121,8 @@ export default defineEventHandler(async (event) => {
     assertOutgoingAttachmentLimits(payload.attachments)
   }
 
-  if (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !getCachedSystemSettings().allowAgentAutoExecute) {
+  const newRecipientDomains = await findNewRecipientDomains(payload.accountId, payload)
+  if (agent.requireWriteConfirmation || !agent.allowWriteWithoutConfirmation || !getCachedSystemSettings().allowAgentAutoExecute || newRecipientDomains.length > 0) {
     const attachmentSummary = summarizeOutgoingAttachments(payload.attachments)
     const operation = await prisma.agentOperation.create({
       data: {
@@ -131,7 +133,7 @@ export default defineEventHandler(async (event) => {
         targetType: 'email',
         targetId: source.id,
         payloadJson: JSON.stringify(payload),
-        summaryJson: JSON.stringify(buildReplySummary(agent.name, source, payload)),
+        summaryJson: JSON.stringify(buildReplySummary(agent.name, source, payload, newRecipientDomains)),
         riskLevel: 'high',
         expiresAt: new Date(Date.now() + 30 * 60 * 1000),
       },
@@ -150,6 +152,7 @@ export default defineEventHandler(async (event) => {
         subject: payload.subject,
         fromName: payload.fromName ?? null,
         bodyType: getBodyType(payload),
+        newRecipientDomains,
         ...attachmentSummary,
       },
     })
@@ -231,6 +234,7 @@ function buildReplySummary(
   agentName: string,
   source: { id: string, fromAddress: string, fromName: string | null, subject: string },
   payload: ReturnType<typeof normalizeSendPayload>,
+  newRecipientDomains: string[] = [],
 ) {
   return {
     agentName,
@@ -248,6 +252,7 @@ function buildReplySummary(
     ...summarizeOutgoingAttachments(payload.attachments),
     risks: [
       'Agent 回复会代表该邮箱对外发送邮件，请确认上下文、收件人和正文。',
+      ...(newRecipientDomains.length ? [`首次向新域名发信：${newRecipientDomains.join('、')}`] : []),
       ...(payload.attachments.length ? ['回复包含附件，请确认附件名称、类型和大小符合预期。'] : []),
     ],
   }
