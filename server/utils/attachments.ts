@@ -166,7 +166,7 @@ export async function createUploadedDraftAttachment(accountId: string, input: Ou
       filename: attachment.filename,
       contentType: attachment.contentType,
       size: attachment.size,
-      content: attachment.content,
+      content: toPrismaBytes(attachment.content),
       contentHash,
       ...scan,
       ...preview,
@@ -269,7 +269,7 @@ export async function replaceEmailAttachments(emailId: string, accountId: string
         filename: attachment.filename,
         contentType: attachment.contentType,
         size: attachment.size,
-        content: attachment.content,
+        content: toPrismaBytes(attachment.content),
         contentHash: getAttachmentContentHash(attachment.content),
         ...scan,
         ...preview,
@@ -297,7 +297,7 @@ export async function replaceDraftAttachments(draftMessageId: string, accountId:
         filename: attachment.filename,
         contentType: attachment.contentType,
         size: attachment.size,
-        content: attachment.content,
+        content: toPrismaBytes(attachment.content),
         contentHash: getAttachmentContentHash(attachment.content),
         ...scan,
         ...preview,
@@ -320,7 +320,7 @@ export async function replaceSentAttachments(sentMessageId: string, accountId: s
         filename: attachment.filename,
         contentType: attachment.contentType,
         size: attachment.size,
-        content: attachment.content,
+        content: toPrismaBytes(attachment.content),
         contentHash: getAttachmentContentHash(attachment.content),
         ...scan,
         ...preview,
@@ -680,6 +680,10 @@ function normalizeBase64(value: unknown) {
 
 export function getAttachmentContentHash(content: Buffer) {
   return createHash('sha256').update(content).digest('hex')
+}
+
+function toPrismaBytes(content: Buffer): Uint8Array<ArrayBuffer> {
+  return Uint8Array.from(content)
 }
 
 function formatBytes(bytes: number) {

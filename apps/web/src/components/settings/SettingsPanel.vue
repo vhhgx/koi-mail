@@ -57,11 +57,35 @@ type AttachmentSummaryResponse = {
     pdf: number
     infected: number
     skipped: number
+    pending: number
+    failed: number
+    contentUnavailable: number
+    unscanned: number
     totalBytes: number
     downloadCount: number
   }
+  scanner: {
+    provider: string
+    configured: boolean
+    reachable: boolean | null
+    host?: string
+    port?: number
+    timeoutMs?: number
+    failClosed: boolean
+    detail: string
+  }
   bySource: Array<{
     source: string
+    count: number
+    bytes: number
+  }>
+  byScanStatus: Array<{
+    status: string
+    count: number
+    bytes: number
+  }>
+  byScanVerdict: Array<{
+    verdict: string | null
     count: number
     bytes: number
   }>
@@ -107,14 +131,30 @@ const emit = defineEmits<{
 }>()
 
 const route = useRoute()
+const router = useRouter()
 const activeSection = ref<SectionId>(normalizeSectionId(route.query.section))
 const operationNotice = ref('')
 const systemNotice = ref('')
 const attachmentCleanupResult = ref<null | Record<string, unknown>>(null)
+const attachmentRescanResult = ref<null | Record<string, unknown>>(null)
+const attachmentRescanId = ref('')
+const attachmentRescanStatuses = ref<string[]>(['pending', 'skipped'])
+const attachmentRescanLimit = ref(50)
 const contactsNotice = ref('')
 const rulesNotice = ref('')
 const notificationsNotice = ref('')
 const templatesNotice = ref('')
+
+const oauthResult = typeof route.query.oauth === 'string' ? route.query.oauth : ''
+if (oauthResult === 'success' || oauthResult === 'error') {
+  const provider = typeof route.query.provider === 'string' ? route.query.provider : 'OAuth'
+  const message = typeof route.query.message === 'string' ? route.query.message : ''
+  operationNotice.value = oauthResult === 'success'
+    ? `${provider} 已重新连接${message ? `：${message}` : ''}`
+    : `${provider} 连接失败${message ? `：${message}` : ''}`
+  const { oauth: _oauth, provider: _provider, message: _message, ...query } = route.query
+  void router.replace({ query })
+}
 const contactScopeFilter = ref<'all' | 'personal' | 'shared'>('shared')
 const contactSearch = ref('')
 const contactForm = reactive({
@@ -224,14 +264,28 @@ const { data: attachmentSummaryData, refresh: refreshAttachmentSummary } = await
       pdf: 0,
       infected: 0,
       skipped: 0,
+      pending: 0,
+      failed: 0,
+      contentUnavailable: 0,
+      unscanned: 0,
       totalBytes: 0,
       downloadCount: 0,
     },
+    scanner: {
+      provider: 'local_policy',
+      configured: false,
+      reachable: null,
+      failClosed: false,
+      detail: '未配置外部附件扫描器，仅使用本地附件类型策略。',
+    },
     bySource: [],
+    byScanStatus: [],
+    byScanVerdict: [],
     recentDownloads: [],
   }),
 })
 const attachmentSummary = computed(() => attachmentSummaryData.value.summary)
+const attachmentScanner = computed(() => attachmentSummaryData.value.scanner)
 
 const { data: healthData } = await useFetch<{
   summary: {
@@ -304,6 +358,16 @@ watch(
     }
   },
 )
+
+watch(activeSection, (section) => {
+  if (props.embedded || route.query.section === section) return
+  void router.replace({
+    query: {
+      ...route.query,
+      section,
+    },
+  })
+})
 
 const activeSectionMeta = computed(() => sections.find((section) => section.id === activeSection.value) ?? sections[0])
 const healthSummary = computed(() => healthData.value.summary)
@@ -398,6 +462,73 @@ async function runAttachmentCleanup(dryRun: boolean) {
     })
     attachmentCleanupResult.value = result.result
     systemNotice.value = dryRun ? '附件清理预览已生成' : '附件清理已执行'
+    await refreshAttachmentSummary()
+  } catch (error) {
+    systemNotice.value = getErrorMessage(error)
+  }
+}
+
+async function exportAttachmentCleanupReport() {
+  systemNotice.value = ''
+  try {
+    const response = await fetch('/api/admin/attachments/cleanup-report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dryRun: true }),
+    })
+    if (!response.ok) {
+      throw new Error(await response.text())
+    }
+    const blob = await response.blob()
+    const disposition = response.headers.get('content-disposition') || ''
+    const filename = /filename="([^"]+)"/.exec(disposition)?.[1] || `attachment-cleanup-preview-${new Date().toISOString().slice(0, 10)}.json`
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    systemNotice.value = '附件清理报告已导出'
+  } catch (error) {
+    systemNotice.value = getErrorMessage(error)
+  }
+}
+
+async function rescanAttachmentById() {
+  const id = attachmentRescanId.value.trim()
+  if (!id) {
+    systemNotice.value = '请输入附件 ID'
+    return
+  }
+  systemNotice.value = ''
+  attachmentRescanResult.value = null
+  try {
+    const result = await $fetch<{ attachment: Record<string, unknown> }>(`/api/attachments/${encodeURIComponent(id)}/scan`, {
+      method: 'POST',
+    })
+    attachmentRescanResult.value = result.attachment
+    systemNotice.value = '附件重新扫描完成'
+    await refreshAttachmentSummary()
+  } catch (error) {
+    systemNotice.value = getErrorMessage(error)
+  }
+}
+
+async function rescanAttachmentsByStatus() {
+  systemNotice.value = ''
+  attachmentRescanResult.value = null
+  try {
+    const result = await $fetch<{ result: Record<string, unknown> }>('/api/admin/attachments/rescan', {
+      method: 'POST',
+      body: {
+        statuses: attachmentRescanStatuses.value,
+        limit: attachmentRescanLimit.value,
+      },
+    })
+    attachmentRescanResult.value = result.result
+    systemNotice.value = '批量重新扫描完成'
     await refreshAttachmentSummary()
   } catch (error) {
     systemNotice.value = getErrorMessage(error)
@@ -659,6 +790,40 @@ function attachmentSourceLabel(source: string) {
   if (source === 'outgoing') return '发信'
   if (source === 'draft') return '草稿'
   return source || '未知'
+}
+
+function attachmentScanStatusLabel(status: string) {
+  if (status === 'pending') return '待扫描'
+  if (status === 'clean') return '已通过'
+  if (status === 'infected') return '已拦截'
+  if (status === 'skipped') return '已跳过'
+  return status || '未知'
+}
+
+function attachmentScanVerdictLabel(verdict?: string | null) {
+  if (verdict === 'external_scan_failed') return '外部扫描失败'
+  if (verdict === 'content_unavailable') return '内容不可用'
+  if (verdict === 'blocked_file_type') return '类型被拦截'
+  if (verdict === 'eicar_test_signature') return '测试病毒特征'
+  if (verdict === 'clamav_clean') return 'ClamAV 通过'
+  if (verdict === 'clamav_infected') return 'ClamAV 拦截'
+  if (verdict === 'local_policy_clean') return '本地策略通过'
+  return verdict || '未知结论'
+}
+
+function attachmentScannerLabel(scanner: AttachmentSummaryResponse['scanner']) {
+  if (scanner.provider === 'clamav') {
+    if (scanner.reachable === true) return 'ClamAV 可连接'
+    if (scanner.reachable === false) return 'ClamAV 不可连接'
+    return 'ClamAV 未探测'
+  }
+  return '本地策略'
+}
+
+function attachmentScannerDetail(scanner: AttachmentSummaryResponse['scanner']) {
+  const endpoint = scanner.host && scanner.port ? `${scanner.host}:${scanner.port}` : ''
+  const policy = scanner.failClosed ? '失败时阻止' : '失败时跳过'
+  return [endpoint, scanner.configured ? policy : '', scanner.detail].filter(Boolean).join(' / ')
 }
 
 function attachmentDownloadDetail(log: AttachmentSummaryResponse['recentDownloads'][number]) {
@@ -926,7 +1091,7 @@ function normalizeSectionId(value: unknown): SectionId {
             <div class="rounded-lg border border-border bg-background p-4">
               <h3 class="text-sm font-semibold">附件保留与清理</h3>
               <p class="mt-1 text-xs text-muted-foreground">清理过期未绑定草稿附件，并释放超过下载上限的旧收信附件内容。</p>
-              <div class="mt-4 grid gap-3 md:grid-cols-4">
+              <div class="mt-4 grid gap-3 md:grid-cols-5">
                 <div class="rounded-lg border border-border/60 bg-slate-50 p-3 dark:bg-white/5">
                   <div class="flex items-center gap-2 text-xs text-muted-foreground">
                     <Paperclip class="size-3.5" />
@@ -943,7 +1108,14 @@ function normalizeSectionId(value: unknown): SectionId {
                 <div class="rounded-lg border border-border/60 bg-slate-50 p-3 dark:bg-white/5">
                   <div class="text-xs text-muted-foreground">扫描风险</div>
                   <div class="mt-2 text-xl font-semibold tabular-nums">{{ attachmentSummary.infected }}</div>
-                  <div class="mt-1 text-xs text-muted-foreground">跳过扫描 {{ attachmentSummary.skipped }} 个</div>
+                  <div class="mt-1 text-xs text-muted-foreground">跳过 {{ attachmentSummary.skipped }} / 待扫 {{ attachmentSummary.pending }}</div>
+                </div>
+                <div class="rounded-lg border border-border/60 bg-slate-50 p-3 dark:bg-white/5">
+                  <div class="text-xs text-muted-foreground">ClamAV 状态</div>
+                  <div class="mt-2 text-sm font-semibold" :class="attachmentScanner.reachable === false ? 'text-amber-700 dark:text-amber-300' : ''">
+                    {{ attachmentScannerLabel(attachmentScanner) }}
+                  </div>
+                  <div class="mt-1 line-clamp-2 text-xs text-muted-foreground">{{ attachmentScannerDetail(attachmentScanner) }}</div>
                 </div>
                 <div class="rounded-lg border border-border/60 bg-slate-50 p-3 dark:bg-white/5">
                   <div class="flex items-center gap-2 text-xs text-muted-foreground">
@@ -962,6 +1134,42 @@ function normalizeSectionId(value: unknown): SectionId {
                   class="rounded-md px-2 py-1 text-[11px]"
                 >
                   {{ attachmentSourceLabel(item.source) }} {{ item.count }} 个 / {{ formatAttachmentSize(item.bytes) }}
+                </Badge>
+              </div>
+              <div class="mt-3 grid gap-2 md:grid-cols-4">
+                <div class="rounded-md border border-border/60 px-3 py-2 text-xs">
+                  <div class="text-muted-foreground">未扫描记录</div>
+                  <div class="mt-1 font-semibold tabular-nums">{{ attachmentSummary.unscanned }}</div>
+                </div>
+                <div class="rounded-md border border-border/60 px-3 py-2 text-xs">
+                  <div class="text-muted-foreground">外部扫描失败</div>
+                  <div class="mt-1 font-semibold tabular-nums">{{ attachmentSummary.failed }}</div>
+                </div>
+                <div class="rounded-md border border-border/60 px-3 py-2 text-xs">
+                  <div class="text-muted-foreground">内容不可用</div>
+                  <div class="mt-1 font-semibold tabular-nums">{{ attachmentSummary.contentUnavailable }}</div>
+                </div>
+                <div class="rounded-md border border-border/60 px-3 py-2 text-xs">
+                  <div class="text-muted-foreground">扫描状态种类</div>
+                  <div class="mt-1 font-semibold tabular-nums">{{ attachmentSummaryData.byScanStatus.length }}</div>
+                </div>
+              </div>
+              <div v-if="attachmentSummaryData.byScanStatus.length || attachmentSummaryData.byScanVerdict.length" class="mt-3 flex flex-wrap gap-2">
+                <Badge
+                  v-for="item in attachmentSummaryData.byScanStatus"
+                  :key="`status-${item.status}`"
+                  variant="secondary"
+                  class="rounded-md px-2 py-1 text-[11px]"
+                >
+                  {{ attachmentScanStatusLabel(item.status) }} {{ item.count }} 个
+                </Badge>
+                <Badge
+                  v-for="item in attachmentSummaryData.byScanVerdict"
+                  :key="`verdict-${item.verdict}`"
+                  variant="outline"
+                  class="rounded-md px-2 py-1 text-[11px]"
+                >
+                  {{ attachmentScanVerdictLabel(item.verdict) }} {{ item.count }} 个
                 </Badge>
               </div>
               <div v-if="attachmentSummaryData.recentDownloads.length" class="mt-4 rounded-lg border border-border/60">
@@ -985,9 +1193,31 @@ function normalizeSectionId(value: unknown): SectionId {
               <div class="mt-4 flex flex-wrap gap-2">
                 <Button variant="outline" class="h-9 rounded-lg" @click="refreshAttachmentSummary()">刷新统计</Button>
                 <Button variant="outline" class="h-9 rounded-lg" @click="runAttachmentCleanup(true)">预览清理</Button>
+                <Button variant="outline" class="h-9 rounded-lg" @click="exportAttachmentCleanupReport">导出清理报告</Button>
                 <Button class="h-9 rounded-lg" @click="runAttachmentCleanup(false)">执行清理</Button>
               </div>
               <pre v-if="attachmentCleanupResult" class="mt-3 max-h-56 overflow-auto rounded-md bg-slate-950 p-3 text-xs text-slate-100">{{ JSON.stringify(attachmentCleanupResult, null, 2) }}</pre>
+              <div class="mt-4 grid gap-3 rounded-lg border border-border/60 p-3">
+                <div>
+                  <div class="text-xs font-medium text-muted-foreground">手动重新扫描</div>
+                  <p class="mt-1 text-xs text-muted-foreground">单个附件可按 ID 立即重新扫描；批量重扫默认处理待扫描和跳过扫描附件。</p>
+                </div>
+                <div class="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto]">
+                  <Input v-model="attachmentRescanId" class="h-9" placeholder="附件 ID" />
+                  <Button variant="outline" class="h-9 rounded-lg" @click="rescanAttachmentById">重扫单个附件</Button>
+                </div>
+                <div class="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                  <label class="flex items-center gap-1.5"><input v-model="attachmentRescanStatuses" value="pending" type="checkbox"> 待扫描</label>
+                  <label class="flex items-center gap-1.5"><input v-model="attachmentRescanStatuses" value="skipped" type="checkbox"> 跳过扫描</label>
+                  <label class="flex items-center gap-1.5"><input v-model="attachmentRescanStatuses" value="infected" type="checkbox"> 已拦截</label>
+                  <label class="ml-auto flex items-center gap-2">
+                    <span>批量上限</span>
+                    <Input v-model.number="attachmentRescanLimit" type="number" min="1" max="200" class="h-8 w-24" />
+                  </label>
+                  <Button class="h-9 rounded-lg" @click="rescanAttachmentsByStatus">批量重新扫描</Button>
+                </div>
+                <pre v-if="attachmentRescanResult" class="max-h-56 overflow-auto rounded-md bg-slate-950 p-3 text-xs text-slate-100">{{ JSON.stringify(attachmentRescanResult, null, 2) }}</pre>
+              </div>
             </div>
             <div class="rounded-lg border border-border bg-background p-4">
               <h3 class="text-sm font-semibold">权限与 Agent</h3>
