@@ -26,6 +26,9 @@ COPY --from=build /app/apps/web/dist ./apps/web/dist
 COPY --from=build /app/prisma ./prisma
 COPY --from=build /app/scripts ./scripts
 COPY --from=build /app/server ./server
+RUN mkdir -p /data/attachments \
+  && chown -R node:node /app /data
+USER node
 EXPOSE 3000
 VOLUME ["/data"]
-CMD ["sh", "-c", "npx prisma db push && npm run start"]
+CMD ["sh", "-c", "touch /data/lumina.db && npm run db:migrate:deploy && npm run start"]
