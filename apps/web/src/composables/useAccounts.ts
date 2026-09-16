@@ -58,14 +58,14 @@ function createEmptyAccountSettings(): AccountSettingsForm {
     smtpUsername: '',
     syncFolders: ['INBOX'],
     syncInitialDays: 30,
-    syncSpecialFolders: false,
+    syncSpecialFolders: true,
     syncIntervalMinutes: null,
     syncMaxMessages: 500,
     syncMaxBodyChars: null,
   }
 }
 
-export async function useAccounts(options: {
+export function useAccounts(options: {
   initialAccountId?: string | null
   syncRouteQuery?: boolean
   setNotice?: (message: string) => void
@@ -82,7 +82,7 @@ export async function useAccounts(options: {
   const {
     data: accountsData,
     refresh: refreshAccounts,
-  } = await useFetch<AccountsResponse>('/api/accounts', {
+  } = useFetch<AccountsResponse>('/api/accounts', {
     default: () => ({ accounts: [] }),
   })
 
