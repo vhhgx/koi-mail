@@ -1,6 +1,5 @@
-import type { AuthUser } from './auth'
-import { prisma } from './prisma'
-import { getCachedSystemSettings } from './system-settings'
+import { prisma } from './prisma.js'
+import { getCachedSystemSettings } from './system-settings.js'
 
 export type RemoteImagePreferenceScope = 'sender' | 'account'
 
@@ -8,7 +7,7 @@ export function buildRemoteImagePreferenceKey(scope: RemoteImagePreferenceScope,
   return `${scope}:${value.trim().toLowerCase()}`
 }
 
-export async function shouldAutoLoadRemoteImages(user: AuthUser, email: {
+export async function shouldAutoLoadRemoteImages(user: { id: string }, email: {
   accountId: string
   fromAddress: string
 }) {

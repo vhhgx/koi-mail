@@ -1,13 +1,13 @@
-import { createApiError } from './route-errors'
+import { createApiError } from './route-errors.js'
 
-const ALLOWED_EMAIL_VIEWS = new Set(['new', 'all', 'history', 'starred'])
+const ALLOWED_EMAIL_VIEWS = new Set(['new', 'all', 'history', 'starred', 'sent'])
 const DEFAULT_EMAIL_LIST_LIMIT = 100
 const MAX_EMAIL_LIST_LIMIT = 200
 const MAX_SEARCH_LENGTH = 120
 const ALLOWED_TICKET_STATUSES = new Set(['open', 'in_progress', 'waiting', 'closed'])
 const ALLOWED_SORTS = new Set(['date_desc', 'sla_asc', 'sla_desc'])
 
-export type EmailListView = 'new' | 'all' | 'history' | 'starred'
+export type EmailListView = 'new' | 'all' | 'history' | 'starred' | 'sent'
 
 export type NormalizedEmailListQuery = {
   view: EmailListView
@@ -90,7 +90,7 @@ function normalizeView(value: unknown): EmailListView {
   const view = singleString(value, 'view')
 
   if (!ALLOWED_EMAIL_VIEWS.has(view)) {
-    throw createApiError(400, 'EMAIL_VIEW_INVALID', '邮件视图必须是 new、all、history 或 starred')
+    throw createApiError(400, 'EMAIL_VIEW_INVALID', '邮件视图必须是 new、all、history、starred 或 sent')
   }
 
   return view as EmailListView

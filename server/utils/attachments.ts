@@ -1,7 +1,9 @@
-import type { MailAttachment } from '@prisma/client'
+import type { MailAttachment, Prisma } from '@prisma/client'
 import type { Attachment } from 'mailparser'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
+import { dirname, resolve, sep } from 'node:path'
 import { prisma } from './prisma.js'
 import { createApiError } from './route-errors.js'
 import { getCachedSystemSettings } from './system-settings.js'
@@ -242,7 +244,7 @@ export function prepareIncomingAttachments(attachments: Attachment[]): StoredAtt
       filename: normalizeFilename(attachment.filename || `attachment-${index + 1}`),
       contentType: normalizeContentType(attachment.contentType),
       size,
-      content: size <= MAX_INCOMING_STORED_ATTACHMENT_BYTES ? content : null,
+      content,
       contentId: attachment.cid || null,
       disposition: attachment.contentDisposition || null,
     }
@@ -250,36 +252,64 @@ export function prepareIncomingAttachments(attachments: Attachment[]): StoredAtt
 }
 
 export async function replaceEmailAttachments(emailId: string, accountId: string, attachments: StoredAttachmentInput[]) {
-  await prisma.mailAttachment.deleteMany({ where: { emailId } })
-
+  const previous = await prisma.mailAttachment.findMany({
+    where: { emailId },
+    select: { contentPath: true },
+  })
+  const storedPaths: string[] = []
+  const records: Prisma.MailAttachmentCreateManyInput[] = []
   const metadata: AttachmentMetadata[] = []
-  for (const attachment of attachments) {
-    if (!attachment.content) {
-      metadata.push(toMetadata(attachment, null))
-      continue
-    }
 
-    const scan = await scanAttachmentContent(attachment.filename, attachment.contentType, attachment.content)
-    const preview = inspectAttachmentPreview(attachment.filename, attachment.contentType, attachment.content)
-    const record = await prisma.mailAttachment.create({
-      data: {
+  try {
+    for (const attachment of attachments) {
+      if (!attachment.content) {
+        metadata.push(toMetadata(attachment, null))
+        continue
+      }
+
+      const id = randomUUID()
+      const scan = await scanAttachmentContent(attachment.filename, attachment.contentType, attachment.content)
+      const preview = inspectAttachmentPreview(attachment.filename, attachment.contentType, attachment.content)
+      const contentPath = attachment.size > MAX_INCOMING_STORED_ATTACHMENT_BYTES
+        ? await storeAttachmentContent(accountId, attachment.content)
+        : null
+      if (contentPath) storedPaths.push(contentPath)
+      records.push({
+        id,
         accountId,
         emailId,
         source: 'incoming',
         filename: attachment.filename,
         contentType: attachment.contentType,
         size: attachment.size,
-        content: toPrismaBytes(attachment.content),
+        content: contentPath ? null : toPrismaBytes(attachment.content),
+        contentPath,
         contentHash: getAttachmentContentHash(attachment.content),
         ...scan,
         ...preview,
         contentId: attachment.contentId,
         disposition: attachment.disposition,
-      },
+      })
+      metadata.push({
+        ...toMetadata(attachment, id),
+        scanStatus: scan.scanStatus,
+        scanVerdict: scan.scanVerdict,
+        scanDetail: scan.scanDetail,
+      })
+    }
+
+    await prisma.$transaction(async (transaction) => {
+      await transaction.mailAttachment.deleteMany({ where: { emailId } })
+      if (records.length) {
+        await transaction.mailAttachment.createMany({ data: records })
+      }
     })
-    metadata.push(toMetadata(attachment, record.id))
+  } catch (error) {
+    await removeStoredAttachmentContents(storedPaths)
+    throw error
   }
 
+  await removeStoredAttachmentContents(previous.map((attachment) => attachment.contentPath))
   return metadata
 }
 
@@ -329,15 +359,15 @@ export async function replaceSentAttachments(sentMessageId: string, accountId: s
   }
 }
 
-export function attachmentRecordsToMetadata(records: Pick<MailAttachment, 'id' | 'filename' | 'contentType' | 'size' | 'content' | 'scanStatus' | 'scanVerdict' | 'scanDetail' | 'pdfPageCount' | 'previewStatus' | 'previewError'>[]): AttachmentMetadata[] {
+export function attachmentRecordsToMetadata(records: Pick<MailAttachment, 'id' | 'filename' | 'contentType' | 'size' | 'content' | 'contentPath' | 'scanStatus' | 'scanVerdict' | 'scanDetail' | 'pdfPageCount' | 'previewStatus' | 'previewError'>[]): AttachmentMetadata[] {
   const maxBytes = getCachedSystemSettings().maxAttachmentDownloadBytes
   return records.map((record) => ({
     id: record.id,
     filename: record.filename,
     contentType: record.contentType,
     size: record.size,
-    downloadable: Boolean(record.content) && record.size <= maxBytes && record.scanStatus !== 'infected',
-    downloadUnavailableReason: getDownloadUnavailableReason(Boolean(record.content), record.size, maxBytes, record.scanStatus),
+    downloadable: Boolean(record.content || record.contentPath) && record.size <= maxBytes && record.scanStatus === 'clean',
+    downloadUnavailableReason: getDownloadUnavailableReason(Boolean(record.content || record.contentPath), record.size, maxBytes, record.scanStatus),
     scanStatus: record.scanStatus,
     scanVerdict: record.scanVerdict,
     scanDetail: record.scanDetail,
@@ -375,13 +405,53 @@ export function outgoingAttachmentsToMetadata(attachments: OutgoingAttachment[])
 }
 
 export function assertAttachmentScanAllowsUse(record: Pick<MailAttachment, 'filename' | 'scanStatus' | 'scanVerdict' | 'scanDetail'>) {
-  if (record.scanStatus === 'infected') {
-    throw createApiError(400, 'ATTACHMENT_SECURITY_BLOCKED', `附件 ${record.filename} 未通过安全扫描`, {
+  if (record.scanStatus !== 'clean') {
+    throw createApiError(400, record.scanStatus === 'infected' ? 'ATTACHMENT_SECURITY_BLOCKED' : 'ATTACHMENT_SCAN_INCOMPLETE', `附件 ${record.filename} 未通过安全扫描`, {
       filename: record.filename,
       scanVerdict: record.scanVerdict,
       scanDetail: record.scanDetail,
     })
   }
+}
+
+export async function readStoredAttachmentContent(record: Pick<MailAttachment, 'content' | 'contentPath'>) {
+  if (record.content) return Buffer.from(record.content)
+  if (!record.contentPath) return null
+  const path = resolveAttachmentStoragePath(record.contentPath)
+  return await readFile(path).catch(() => null)
+}
+
+export async function removeStoredAttachmentContents(contentPaths: Array<string | null | undefined>) {
+  await Promise.all(contentPaths.map((contentPath) => removeStoredAttachmentContent(contentPath)))
+}
+
+export async function cleanupOrphanedAttachmentFiles(options: { now?: Date; gracePeriodMs?: number } = {}) {
+  const root = getAttachmentStorageRoot()
+  const gracePeriodMs = options.gracePeriodMs ?? 24 * 60 * 60 * 1000
+  const cutoff = (options.now ?? new Date()).getTime() - gracePeriodMs
+  const referenced = new Set((await prisma.mailAttachment.findMany({
+    where: { contentPath: { not: null } },
+    select: { contentPath: true },
+  })).flatMap((record) => record.contentPath ? [record.contentPath] : []))
+
+  const entries = await readdir(root, { recursive: true, withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return []
+    throw error
+  })
+  let removedFiles = 0
+  let removedBytes = 0
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const absolutePath = resolve(entry.parentPath, entry.name)
+    const relativePath = absolutePath.slice(root.length + 1).split(sep).join('/')
+    if (referenced.has(relativePath)) continue
+    const fileStat = await stat(absolutePath).catch(() => null)
+    if (!fileStat || fileStat.mtimeMs > cutoff) continue
+    await unlink(absolutePath).catch(() => undefined)
+    removedFiles += 1
+    removedBytes += fileStat.size
+  }
+  return { removedFiles, removedBytes }
 }
 
 export function summarizeOutgoingAttachments(attachments: OutgoingAttachment[]): AttachmentSummary {
@@ -486,8 +556,40 @@ function extractPdfPageCount(content: Buffer) {
 function getDownloadUnavailableReason(hasContent: boolean, size: number | null, maxBytes: number, scanStatus?: string | null) {
   if (!hasContent) return '内容不可用'
   if (scanStatus === 'infected') return '安全扫描发现风险'
+  if (scanStatus !== 'clean') return '安全扫描尚未完成'
   if (typeof size === 'number' && size > maxBytes) return `超过系统下载上限 ${formatBytes(maxBytes)}`
   return null
+}
+
+async function storeAttachmentContent(accountId: string, content: Buffer) {
+  const accountDirectory = createHash('sha256').update(accountId).digest('hex').slice(0, 24)
+  const relativePath = `${accountDirectory}/${randomUUID()}.bin`
+  const path = resolveAttachmentStoragePath(relativePath)
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+  await writeFile(path, content, { flag: 'wx', mode: 0o600 })
+  return relativePath
+}
+
+async function removeStoredAttachmentContent(contentPath: string | null | undefined) {
+  if (!contentPath) return
+  await unlink(resolveAttachmentStoragePath(contentPath)).catch(() => undefined)
+}
+
+function resolveAttachmentStoragePath(relativePath: string) {
+  const root = getAttachmentStorageRoot()
+  const path = resolve(root, relativePath)
+  if (path !== root && !path.startsWith(`${root}${sep}`)) {
+    throw new Error('Attachment storage path escapes configured root')
+  }
+  return path
+}
+
+export function getAttachmentStorageRoot() {
+  return resolve(process.env.ATTACHMENT_STORAGE_DIR?.trim() || defaultAttachmentStorageDirectory())
+}
+
+function defaultAttachmentStorageDirectory() {
+  return process.env.NODE_ENV === 'production' ? '/data/attachments' : 'prisma/attachments'
 }
 
 export async function scanAttachmentContent(filename: string, contentType: string, content: Buffer | null): Promise<ScanResult> {

@@ -1,16 +1,23 @@
 import { Prisma } from '@prisma/client'
-import { createError } from 'h3'
+
+export class ApiRouteError extends Error {
+  readonly status: number
+  readonly statusCode: number
+  readonly statusMessage: string
+  readonly data: { code: string; message: string; details?: unknown }
+
+  constructor(statusCode: number, code: string, message: string, details?: unknown) {
+    super(message)
+    this.name = 'ApiRouteError'
+    this.status = statusCode
+    this.statusCode = statusCode
+    this.statusMessage = message
+    this.data = { code, message, ...(typeof details === 'undefined' ? {} : { details }) }
+  }
+}
 
 export function createApiError(statusCode: number, code: string, message: string, details?: unknown) {
-  return createError({
-    statusCode,
-    statusMessage: message,
-    data: {
-      code,
-      message,
-      details,
-    },
-  })
+  return new ApiRouteError(statusCode, code, message, details)
 }
 
 export function throwNotFoundForMissingRecord(error: unknown, message: string, code = 'NOT_FOUND'): never {

@@ -1,5 +1,6 @@
 import { providerDefaults } from './providers'
 import { createApiError } from './route-errors'
+import { normalizeMailHost } from './mail-host'
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/
 const ALLOWED_PROVIDERS = new Set(['custom', 'gmail', 'outlook'])
@@ -228,14 +229,16 @@ function normalizeStatus(value: unknown) {
 }
 
 function normalizeHost(value: unknown, field: string) {
-  const host = normalizeOptionalString(value, field)
+  const rawHost = normalizeOptionalString(value, field)
+  const host = rawHost ? normalizeMailHost(rawHost) : null
   if (!host) return undefined
   assertHostShape(host, field)
   return host
 }
 
 function normalizeNullableHost(value: unknown, field: string) {
-  const host = normalizeOptionalString(value, field)
+  const rawHost = normalizeOptionalString(value, field)
+  const host = rawHost ? normalizeMailHost(rawHost) : null
   if (!host) return null
   assertHostShape(host, field)
   return host

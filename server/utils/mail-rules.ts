@@ -25,6 +25,7 @@ type RuleEmail = Pick<Email,
   | 'snippet'
   | 'bodyText'
   | 'bodyHtml'
+  | 'assignmentSourceEmailId'
 >
 
 export function serializeRule(rule: MailRule & { executions?: Array<{ id: string }> }) {
@@ -177,7 +178,7 @@ async function applyRule(rule: MailRule, email: RuleEmail) {
 
 async function assignEmailToDedicatedAgentMailbox(email: RuleEmail, targetAccountId: string) {
   const currentLabels = deserializeLabels(email.labelsJson)
-  if (email.accountId === targetAccountId || currentLabels.some((label) => label.startsWith('assigned-source:'))) {
+  if (email.accountId === targetAccountId || email.assignmentSourceEmailId) {
     return { ok: true, skipped: true, assignedEmailId: email.id, targetAccountEmail: '当前专属邮箱' }
   }
 
@@ -193,8 +194,7 @@ async function assignEmailToDedicatedAgentMailbox(email: RuleEmail, targetAccoun
     where: {
       accountId: target.id,
       folder: 'INBOX',
-      messageId: email.messageId,
-      labelsJson: { contains: `assigned-source:${email.id}` },
+      assignmentSourceEmailId: email.id,
     },
     select: { id: true },
   })
@@ -240,6 +240,7 @@ async function assignEmailToDedicatedAgentMailbox(email: RuleEmail, targetAccoun
       bodyText: email.bodyText,
       bodyHtml: email.bodyHtml,
       agentTicketStatus: 'open',
+      assignmentSourceEmailId: email.id,
     },
   })
 
@@ -247,7 +248,7 @@ async function assignEmailToDedicatedAgentMailbox(email: RuleEmail, targetAccoun
 }
 
 function matchesRule(rule: MailRule, email: RuleEmail) {
-  if (rule.assignToAgentAccountId && deserializeLabels(email.labelsJson).some((label) => label.startsWith('assigned-source:'))) return false
+  if (rule.assignToAgentAccountId && email.assignmentSourceEmailId) return false
   if (rule.fromContains && !contains(`${email.fromName ?? ''} ${email.fromAddress}`, rule.fromContains)) return false
   if (rule.toContains && !contains(email.to, rule.toContains)) return false
   if (rule.subjectContains && !contains(email.subject, rule.subjectContains)) return false
@@ -294,4 +295,5 @@ const ruleEmailSelect = {
   snippet: true,
   bodyText: true,
   bodyHtml: true,
+  assignmentSourceEmailId: true,
 } satisfies Prisma.EmailSelect

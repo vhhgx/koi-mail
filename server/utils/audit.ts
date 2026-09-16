@@ -1,5 +1,3 @@
-import type { H3Event } from 'h3'
-import { getCurrentUser } from './auth'
 import { prisma } from './prisma'
 
 type AuditStatus = 'success' | 'failure'
@@ -19,24 +17,28 @@ export type AuditLogInput = {
   metadata?: Record<string, unknown>
 }
 
-export async function writeAuditLog(event: H3Event | null, input: AuditLogInput) {
-  try {
-    const currentUser = !input.actorId && input.actorType !== 'agent' && event
-      ? await getCurrentUser(event).catch(() => null)
-      : null
+export type AuditRequestContext = {
+  actorId?: string | null
+  actorEmail?: string | null
+  requestId?: string | null
+  ip?: string | null
+  userAgent?: string | null
+}
 
+export async function writeAuditLog(context: AuditRequestContext | null, input: AuditLogInput) {
+  try {
     await prisma.auditLog.create({
       data: {
-        actorType: input.actorType ?? (currentUser ? 'user' : 'system'),
-        actorId: input.actorId ?? currentUser?.id ?? null,
-        actorEmail: truncate(input.actorEmail ?? currentUser?.email ?? null, 255),
+        actorType: input.actorType ?? (context?.actorId ? 'user' : 'system'),
+        actorId: input.actorId ?? context?.actorId ?? null,
+        actorEmail: truncate(input.actorEmail ?? context?.actorEmail ?? null, 255),
         action: truncate(input.action, 120) ?? 'unknown',
         targetType: truncate(input.targetType ?? null, 80),
         targetId: truncate(input.targetId ?? null, 120),
         accountId: truncate(input.accountId ?? null, 120),
-        requestId: truncate(input.requestId ?? getRequestId(event), 120),
-        ip: truncate(event ? getRequestIp(event) : null, 120),
-        userAgent: truncate(event ? getHeader(event, 'user-agent') ?? null : null, 500),
+        requestId: truncate(input.requestId ?? context?.requestId ?? null, 120),
+        ip: truncate(context?.ip ?? null, 120),
+        userAgent: truncate(context?.userAgent ?? null, 500),
         status: input.status ?? 'success',
         errorSummary: truncate(input.errorSummary ?? null, 1000),
         metadataJson: stringifyMetadata(input.metadata),
@@ -47,12 +49,12 @@ export async function writeAuditLog(event: H3Event | null, input: AuditLogInput)
   }
 }
 
-export function auditSuccess(event: H3Event | null, input: Omit<AuditLogInput, 'status'>) {
-  return writeAuditLog(event, { ...input, status: 'success' })
+export function auditSuccess(context: AuditRequestContext | null, input: Omit<AuditLogInput, 'status'>) {
+  return writeAuditLog(context, { ...input, status: 'success' })
 }
 
-export function auditFailure(event: H3Event | null, input: Omit<AuditLogInput, 'status'>) {
-  return writeAuditLog(event, { ...input, status: 'failure' })
+export function auditFailure(context: AuditRequestContext | null, input: Omit<AuditLogInput, 'status'>) {
+  return writeAuditLog(context, { ...input, status: 'failure' })
 }
 
 export function errorSummary(error: unknown) {
@@ -77,16 +79,4 @@ function stringifyMetadata(metadata: Record<string, unknown> | undefined) {
 function truncate(value: string | null | undefined, max: number) {
   if (!value) return null
   return value.length > max ? value.slice(0, max) : value
-}
-
-function getRequestId(event: H3Event | null) {
-  if (!event) return null
-  return getHeader(event, 'x-request-id') ?? getHeader(event, 'x-correlation-id') ?? null
-}
-
-function getRequestIp(event: H3Event) {
-  return getHeader(event, 'x-forwarded-for')?.split(',')[0]?.trim()
-    ?? getHeader(event, 'x-real-ip')
-    ?? event.node.req.socket.remoteAddress
-    ?? null
 }

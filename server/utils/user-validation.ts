@@ -5,29 +5,30 @@ const MIN_PASSWORD_LENGTH = 12
 export function normalizeLoginPayload(input: unknown) {
   const body = asRecord(input)
   return {
-    email: normalizeEmail(body.email),
+    email: normalizeUsername(body.email),
     password: normalizePassword(body.password, 1),
   }
 }
 
 export function normalizeSetupPayload(input: unknown) {
   const body = asRecord(input)
-  const email = normalizeEmail(body.email)
+  const email = normalizeUsername(body.email)
+  const displayName = normalizeOptionalString(body.displayName, '显示名称')
   return {
     email,
-    displayName: normalizeOptionalString(body.displayName, '显示名称'),
-    password: normalizePassword(body.password, { email }),
+    displayName,
+    password: normalizePassword(body.password, { username: email, displayName }),
   }
 }
 
 export function normalizeUserCreatePayload(input: unknown) {
   const body = asRecord(input)
-  const email = normalizeEmail(body.email)
+  const email = normalizeUsername(body.email)
   const displayName = normalizeOptionalString(body.displayName, '显示名称')
   return {
     email,
     displayName,
-    password: normalizePassword(body.password, { email, displayName }),
+    password: normalizePassword(body.password, { username: email, displayName }),
     role: normalizeRole(body.role),
     status: normalizeStatus(body.status),
     permissions: normalizePermissions(body.permissions),
@@ -45,13 +46,13 @@ export function normalizeUserPatchPayload(input: unknown) {
     permissions?: Array<{ accountId: string, canRead: boolean, canWrite: boolean, canSend: boolean }>
   } = {}
 
-  if (typeof body.email !== 'undefined') result.email = normalizeEmail(body.email)
+  if (typeof body.email !== 'undefined') result.email = normalizeUsername(body.email)
   if (typeof body.displayName !== 'undefined') result.displayName = normalizeOptionalString(body.displayName, '显示名称')
   if (typeof body.password !== 'undefined' && body.password !== '') {
-    const emailForPassword = result.email ?? (typeof body.email === 'string' ? body.email : undefined)
+    const usernameForPassword = result.email ?? (typeof body.email === 'string' ? body.email : undefined)
     const displayNameForPassword = result.displayName ?? (typeof body.displayName === 'string' ? body.displayName : undefined)
     result.password = normalizePassword(body.password, {
-      email: emailForPassword,
+      username: usernameForPassword,
       displayName: displayNameForPassword,
     })
   }
@@ -62,22 +63,23 @@ export function normalizeUserPatchPayload(input: unknown) {
   return result
 }
 
-function normalizeEmail(value: unknown) {
+function normalizeUsername(value: unknown) {
   if (typeof value !== 'string') {
-    throw createApiError(400, 'USER_EMAIL_REQUIRED', '用户邮箱不能为空')
+    throw createApiError(400, 'USERNAME_REQUIRED', '用户名不能为空')
   }
 
-  const email = value.trim().toLowerCase()
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
-    throw createApiError(400, 'USER_EMAIL_INVALID', '用户邮箱格式不正确')
+  const username = value.trim().toLowerCase()
+  const maxLength = username.includes('@') ? 254 : 64
+  if (!username || username.length > maxLength || /[\s\u0000-\u001f\u007f]/u.test(username)) {
+    throw createApiError(400, 'USERNAME_INVALID', '用户名格式不正确，请使用不含空格的普通字符串')
   }
 
-  return email
+  return username
 }
 
 function normalizePassword(
   value: unknown,
-  context: { email?: string, displayName?: string | null } | number,
+  context: { username?: string, displayName?: string | null } | number,
 ) {
   if (typeof value !== 'string') {
     throw createApiError(400, 'USER_PASSWORD_REQUIRED', '用户密码不能为空')
@@ -99,7 +101,7 @@ function normalizePassword(
   return value
 }
 
-function assertStrongPassword(password: string, context: { email?: string, displayName?: string | null }) {
+function assertStrongPassword(password: string, context: { username?: string, displayName?: string | null }) {
   const checks = [
     /[a-z]/.test(password),
     /[A-Z]/.test(password),
@@ -116,14 +118,14 @@ function assertStrongPassword(password: string, context: { email?: string, displ
     'admin',
     'qwerty',
     '123456',
-    context.email?.split('@')[0],
+    context.username?.split('@')[0],
     context.displayName,
   ]
     .filter((value): value is string => typeof value === 'string' && value.trim().length >= 4)
     .map((value) => value.trim().toLowerCase())
 
   if (weakValues.some((value) => lowerPassword.includes(value))) {
-    throw createApiError(400, 'USER_PASSWORD_CONTAINS_WEAK_WORD', '用户密码不能包含常见弱口令、邮箱名称或显示名称')
+    throw createApiError(400, 'USER_PASSWORD_CONTAINS_WEAK_WORD', '用户密码不能包含常见弱口令、用户名或显示名称')
   }
 }
 

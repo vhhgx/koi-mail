@@ -1,6 +1,5 @@
-import { writeAuditLog } from './audit'
-import { getMailSecretFingerprint, isMailSecretConfigured } from './crypto'
-import { prisma } from './prisma'
+import { getMailSecretFingerprint, isMailSecretConfigured } from './crypto.js'
+import { prisma } from './prisma.js'
 
 const MAIL_SECRET_FINGERPRINT_KEY = '__internal.mailSecretFingerprint'
 
@@ -81,15 +80,17 @@ async function countEncryptedCredentials() {
 }
 
 async function auditSecretCheck(status: string, message: string, encryptedCredentialCount: number) {
-  await writeAuditLog(null, {
-    actorType: 'system',
-    action: 'system.mailSecret.check',
-    targetType: 'systemSetting',
-    status: status === 'mismatch' ? 'failure' : 'success',
-    errorSummary: status === 'mismatch' ? message : null,
-    metadata: {
-      status,
-      encryptedCredentialCount,
+  await prisma.auditLog.create({
+    data: {
+      actorType: 'system',
+      action: 'system.mailSecret.check',
+      targetType: 'systemSetting',
+      status: status === 'mismatch' ? 'failure' : 'success',
+      errorSummary: status === 'mismatch' ? message : null,
+      metadataJson: JSON.stringify({
+        status,
+        encryptedCredentialCount,
+      }),
     },
-  })
+  }).catch(() => undefined)
 }

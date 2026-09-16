@@ -68,7 +68,62 @@ function sanitizeInlineStyle(style: string, tagName: string) {
       continue
     }
 
-    if (property === 'text-align' && ['p', 'h1', 'h2'].includes(tagName) && ['left', 'center', 'right', 'justify'].includes(value.toLowerCase())) {
+    if (property === 'display' && ['none', 'block', 'inline', 'inline-block', 'table', 'table-row', 'table-cell'].includes(value.toLowerCase())) {
+      safeDeclarations.push(`${property}: ${value.toLowerCase()}`)
+      continue
+    }
+
+    if (['width', 'height', 'min-width', 'min-height', 'max-width', 'max-height'].includes(property) && isSafeCssDimension(value)) {
+      safeDeclarations.push(`${property}: ${value.toLowerCase()}`)
+      continue
+    }
+
+    if (['margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left'].includes(property) && isSafeCssSpacing(value, true)) {
+      safeDeclarations.push(`${property}: ${value.toLowerCase()}`)
+      continue
+    }
+
+    if (['padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left'].includes(property) && isSafeCssSpacing(value, false)) {
+      safeDeclarations.push(`${property}: ${value.toLowerCase()}`)
+      continue
+    }
+
+    if (property === 'line-height' && isSafeLineHeight(value)) {
+      safeDeclarations.push(`${property}: ${value.toLowerCase()}`)
+      continue
+    }
+
+    if (['overflow', 'overflow-x', 'overflow-y'].includes(property) && ['visible', 'hidden', 'auto', 'scroll', 'clip'].includes(value.toLowerCase())) {
+      safeDeclarations.push(`${property}: ${value.toLowerCase()}`)
+      continue
+    }
+
+    if (property === 'visibility' && ['visible', 'hidden', 'collapse'].includes(value.toLowerCase())) {
+      safeDeclarations.push(`${property}: ${value.toLowerCase()}`)
+      continue
+    }
+
+    if (property === 'opacity' && isSafeOpacity(value)) {
+      safeDeclarations.push(`${property}: ${value.toLowerCase()}`)
+      continue
+    }
+
+    if (property === 'font-weight' && isSafeFontWeight(value)) {
+      safeDeclarations.push(`${property}: ${value.toLowerCase()}`)
+      continue
+    }
+
+    if (property === 'text-align' && ['left', 'center', 'right', 'justify'].includes(value.toLowerCase())) {
+      safeDeclarations.push(`${property}: ${value.toLowerCase()}`)
+      continue
+    }
+
+    if (property === 'vertical-align' && ['baseline', 'top', 'middle', 'bottom', 'text-top', 'text-bottom', 'sub', 'super'].includes(value.toLowerCase())) {
+      safeDeclarations.push(`${property}: ${value.toLowerCase()}`)
+      continue
+    }
+
+    if (property === 'white-space' && ['normal', 'nowrap', 'pre', 'pre-wrap', 'pre-line', 'break-spaces'].includes(value.toLowerCase())) {
       safeDeclarations.push(`${property}: ${value.toLowerCase()}`)
     }
   }
@@ -88,17 +143,62 @@ function isSafeFontSize(value: string) {
   return /^(?:1[0-9]|2[0-4])(?:px|pt)$/i.test(value.trim())
 }
 
+function isSafeCssDimension(value: string) {
+  const normalized = value.trim().toLowerCase()
+  return normalized === 'auto' || normalized === 'none' || isSafeCssLength(normalized)
+}
+
+function isSafeCssSpacing(value: string, allowAuto: boolean) {
+  const parts = value.trim().toLowerCase().split(/\s+/)
+  return parts.length >= 1
+    && parts.length <= 4
+    && parts.every((part) => (allowAuto && part === 'auto') || isSafeCssLength(part))
+}
+
+function isSafeLineHeight(value: string) {
+  const normalized = value.trim().toLowerCase()
+  if (normalized === 'normal' || isSafeCssLength(normalized)) return true
+  if (!/^\d+(?:\.\d+)?$/.test(normalized)) return false
+  const numericValue = Number(normalized)
+  return Number.isFinite(numericValue) && numericValue >= 0 && numericValue <= 10
+}
+
+function isSafeCssLength(value: string) {
+  const match = /^(\d+(?:\.\d+)?)(px|pt|em|rem|%)?$/.exec(value.trim().toLowerCase())
+  if (!match) return false
+
+  const numericValue = Number(match[1])
+  const unit = match[2] ?? ''
+  if (!Number.isFinite(numericValue) || numericValue < 0) return false
+  if (!unit) return numericValue === 0
+  if (unit === '%') return numericValue <= 100
+  if (unit === 'em' || unit === 'rem') return numericValue <= 100
+  return numericValue <= 10_000
+}
+
+function isSafeOpacity(value: string) {
+  return /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(value.trim())
+}
+
+function isSafeFontWeight(value: string) {
+  const normalized = value.trim().toLowerCase()
+  return ['normal', 'bold', 'bolder', 'lighter'].includes(normalized)
+    || /^(?:[1-9]00)$/.test(normalized)
+}
+
 function sanitizeImageTag(tag: string, options: SanitizeEmailHtmlOptions) {
   const src = getAttribute(tag, 'src')?.trim() ?? ''
   const alt = getAttribute(tag, 'alt')?.trim() ?? ''
   const width = normalizeDimension(getAttribute(tag, 'width'))
   const height = normalizeDimension(getAttribute(tag, 'height'))
+  const style = sanitizeInlineStyle(getAttribute(tag, 'style')?.trim() ?? '', 'img')
   const transformedSrc = src ? options.transformImageSrc?.(src) ?? defaultImageSrc(src) : null
   const attrs = [
     transformedSrc ? `src="${escapeAttribute(transformedSrc)}"` : 'data-lumina-blocked-image="true"',
     alt ? `alt="${escapeAttribute(alt)}"` : 'alt=""',
     width ? `width="${width}"` : '',
     height ? `height="${height}"` : '',
+    style ? `style="${escapeAttribute(style)}"` : '',
     'loading="lazy"',
     'referrerpolicy="no-referrer"',
   ].filter(Boolean).join(' ')

@@ -22,6 +22,7 @@ import { applyRulesForEmail } from './mail-rules.js'
 import { triggerNotificationsForEmail } from './notifications.js'
 import { createApiError } from './route-errors.js'
 import { createSentMessageAttempt } from './sent-messages.js'
+import { normalizeMailHost } from './mail-host.js'
 
 type AccountInput = {
   email: string
@@ -131,6 +132,7 @@ export async function createPasswordAccount(input: AccountInput) {
     smtpPort: input.smtpPort || defaults?.smtpPort,
     smtpTls: input.smtpTls ?? defaults?.smtpTls ?? true,
     smtpUsername: input.smtpUsername || input.username || input.email,
+    syncSpecialFolders: true,
     ...(input.authType !== 'oauth'
       ? {
           oauthProvider: null,
@@ -315,7 +317,7 @@ async function createImapClient(accountInput: Account) {
   }
 
   return new ImapFlow({
-    host: account.host,
+    host: normalizeMailHost(account.host),
     port: account.port,
     secure: account.tls,
     auth: accessToken
@@ -349,7 +351,7 @@ async function createSmtpTransporter(accountInput: Account) {
   return {
     account,
     transporter: nodemailer.createTransport({
-      host: account.smtpHost,
+      host: normalizeMailHost(account.smtpHost),
       port: account.smtpPort,
       secure: account.smtpTls ?? account.smtpPort === 465,
       auth: accessToken
@@ -498,7 +500,7 @@ async function skipRemoteAccountOperation(account: Account, mode: string, starte
 
 export async function syncAccount(accountId: string, mode = 'manual', options: { folder?: string, enqueueOnFailure?: boolean } = {}) {
   const folderPath = normalizeSyncFolderPath(options.folder)
-  const syncRun = tryStartSyncRun(accountId, folderPath, mode)
+  const syncRun = await tryStartSyncRun(accountId, folderPath, mode)
 
   if (!syncRun.started) {
     await prisma.syncLog.create({
@@ -526,7 +528,7 @@ export async function syncAccount(accountId: string, mode = 'manual', options: {
   try {
     return await syncAccountUnlocked(accountId, mode, { folder: folderPath, enqueueOnFailure: options.enqueueOnFailure })
   } finally {
-    finishSyncRun(syncRun.key)
+    await finishSyncRun(syncRun.key)
   }
 }
 
@@ -1221,8 +1223,9 @@ export async function syncRemoteEmailState(emailId: string, updates: {
     return { ok: true, skipped: true, reason: 'sync-disabled' }
   }
 
-  const client = await createImapClient(email.account)
+  let client: ImapFlow | null = null
   try {
+    client = await createImapClient(email.account)
     await client.connect()
     const mailboxPath = normalizeMailboxPath(updates.sourceFolder || email.folder)
     await client.mailboxOpen(mailboxPath)
@@ -1264,7 +1267,7 @@ export async function syncRemoteEmailState(emailId: string, updates: {
     return { ok: true, ...(movedTo ? { folder: movedTo } : {}) }
   } catch (error) {
     try {
-      await client.logout()
+      await client?.logout()
     } catch {
       // Connection may already be closed.
     }
@@ -1563,7 +1566,7 @@ function resolveSpecialFolder(folders: RemoteMailboxFolder[], purpose: 'archive'
 
 function inferFolderRole(folder: RemoteMailboxFolder) {
   if (folder.specialUse === '\\Inbox' || folder.path.toLowerCase() === 'inbox') return 'inbox'
-  if (folder.specialUse === '\\Sent' || folderHasAnyName(folder, ['sent', 'sent mail', 'sent messages', 'sent items'])) return 'sent'
+  if (folder.specialUse === '\\Sent' || folderHasAnyName(folder, ['sent', 'sent mail', 'sent messages', 'sent items', '已发送', '已发送邮件', '已寄出'])) return 'sent'
   if (folder.specialUse === '\\Archive' || folderHasAnyName(folder, ['archive', 'archives'])) return 'archive'
   if (folder.specialUse === '\\All' || folderHasAnyName(folder, ['all mail'])) return 'all'
   if (folder.specialUse === '\\Drafts' || folderHasAnyName(folder, ['drafts'])) return 'drafts'
