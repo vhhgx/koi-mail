@@ -36,7 +36,7 @@ const {
   addRecipient,
   insertSignature,
   insertTemplate,
-} = await useCompose()
+} = useCompose()
 
 function draftStatusClass(status: string) {
   if (status === 'saved') return 'border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
@@ -52,8 +52,10 @@ function draftStatusClass(status: string) {
     <div class="mx-auto flex min-h-screen w-full max-w-[1400px] flex-col gap-4 p-4 sm:p-6 lg:p-8">
       <header class="glass bento-card flex items-center justify-between gap-3 p-4">
         <div class="flex items-center gap-3">
-          <Button as="a" href="/" variant="ghost" size="icon" class="h-9 w-9 rounded-xl">
-            <ArrowLeft class="h-4 w-4" />
+          <Button as-child variant="ghost" size="icon" class="h-9 w-9 rounded-xl">
+            <RouterLink :to="{ name: 'mailbox' }" aria-label="返回邮件">
+              <ArrowLeft class="h-4 w-4" />
+            </RouterLink>
           </Button>
           <div>
             <h1 class="text-xl font-semibold tracking-tight">写邮件</h1>
@@ -61,9 +63,13 @@ function draftStatusClass(status: string) {
           </div>
         </div>
         <div class="flex flex-wrap gap-2">
-          <Button as="a" href="/templates" variant="outline" class="h-9 rounded-xl">模板与签名</Button>
-          <Button as="a" :href="selectedAccountId ? `/settings?accountId=${selectedAccountId}` : '/settings'" variant="outline" class="h-9 rounded-xl">
-            邮箱设置
+          <Button as-child variant="outline" class="h-9 rounded-xl">
+            <RouterLink :to="{ name: 'templates' }">模板与签名</RouterLink>
+          </Button>
+          <Button as-child variant="outline" class="h-9 rounded-xl">
+            <RouterLink :to="{ name: 'settings', query: selectedAccountId ? { accountId: selectedAccountId } : {} }">
+              邮箱设置
+            </RouterLink>
           </Button>
         </div>
       </header>
@@ -114,7 +120,7 @@ function draftStatusClass(status: string) {
         <span class="truncate">{{ draftSaveLabel }}</span>
       </div>
 
-      <div class="grid gap-4 xl:grid-cols-[1fr_360px]">
+      <div class="grid min-w-0 gap-4 xl:grid-cols-[1fr_360px]">
         <ComposeForm
           v-model:compose-account-id="composeAccountId"
           v-model:compose="compose"
@@ -137,7 +143,7 @@ function draftStatusClass(status: string) {
           @retry-attachment="retryAttachment"
         />
 
-        <aside class="grid gap-4">
+        <aside class="grid min-w-0 gap-4">
           <DraftList
             :draft-messages="draftMessages"
             :deleting-draft-id="deletingDraftId"

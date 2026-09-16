@@ -359,7 +359,7 @@ function attachmentPreviewLabel(attachment: ComposeState['attachments'][number])
 </script>
 
 <template>
-  <main class="glass bento-card p-4">
+  <main class="glass bento-card min-w-0 p-4">
     <div class="grid gap-3">
       <Select v-model="composeAccountId">
         <SelectTrigger class="h-10 rounded-xl bg-white/70 dark:bg-white/5">

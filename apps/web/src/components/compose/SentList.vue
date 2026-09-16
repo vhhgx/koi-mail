@@ -85,7 +85,7 @@ function attemptLabel(attempt: NonNullable<SentMessageItem['attempts']>[number])
 </script>
 
 <template>
-  <section class="glass bento-card p-4">
+  <section class="glass bento-card min-w-0 p-4">
     <div class="mb-3 flex items-center justify-between gap-3">
       <div class="text-sm font-semibold">已发送邮件</div>
       <Badge variant="secondary">{{ props.sentMessages.length }}</Badge>

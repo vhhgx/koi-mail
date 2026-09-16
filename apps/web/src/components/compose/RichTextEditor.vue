@@ -68,6 +68,8 @@ const editor = useEditor({
         levels: [1, 2],
       },
       codeBlock: false,
+      link: false,
+      underline: false,
     }),
     Underline,
     TextAlign.configure({
@@ -764,7 +766,9 @@ defineExpose({
       <div v-if="linkError" class="mt-2 text-xs text-red-600 dark:text-red-300">{{ linkError }}</div>
     </div>
 
-    <EditorContent v-show="previewMode === 'edit'" :editor="editor" :class="props.minHeightClass" />
+    <div v-show="previewMode === 'edit'" :class="props.minHeightClass">
+      <EditorContent v-if="editor" :editor="editor" />
+    </div>
     <div
       v-show="previewMode === 'html'"
       :class="[
