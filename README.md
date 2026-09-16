@@ -21,7 +21,7 @@ Lumina Mail 是一个基于 Vue 3、Vite、Koa、Prisma 和 SQLite 的多邮箱�
 ```bash
 npm install
 cp .env.example .env
-npm run db:push
+npm run db:migrate:deploy
 npm run db:seed
 npm run dev
 ```
@@ -67,6 +67,7 @@ npm run verify:completion-audit
 DATABASE_URL="file:./dev.db"
 MAIL_SECRET="replace-with-a-long-random-secret"
 APP_BASE_URL="http://localhost:3000"
+CORS_ALLOWED_ORIGINS="http://localhost:5173,http://127.0.0.1:5173"
 
 GMAIL_CLIENT_ID=""
 GMAIL_CLIENT_SECRET=""
@@ -80,13 +81,14 @@ DISABLE_MAIL_IDLE_WATCHERS="false"
 - `DATABASE_URL`：SQLite 数据库路径。
 - `MAIL_SECRET`：用于 AES-GCM 加密邮箱密码、OAuth access token 和 refresh token。真实环境必须替换为长随机字符串；生产环境使用空值或示例占位值会拒绝加密新凭据。
 - `APP_BASE_URL`：OAuth redirect URI 的基地址。本地未设置时，OAuth start/callback/config/diagnostics 会使用当前请求 origin；部署和真实 OAuth app 建议显式设置，确保回调地址和后台 token refresh 行为稳定。
+- `CORS_ALLOWED_ORIGINS`：允许携带 session cookie 调用 API 的浏览器 Origin，多个地址用逗号分隔。生产环境请显式填写前端地址；未填写时不会反射任意 Origin。
 - `GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET`：Gmail OAuth 应用凭据。
 - `OUTLOOK_CLIENT_ID` / `OUTLOOK_CLIENT_SECRET`：Microsoft OAuth 应用凭据。
 - `MAIL_SYNC_INTERVAL_MS`：后端定时同步间隔，默认 5 分钟。
 - `DISABLE_MAIL_SCHEDULER`：设为 `true` 可关闭后端定时同步。
 - `DISABLE_MAIL_IDLE_WATCHERS`：设为 `true` 可关闭 IMAP IDLE watcher。
 
-生产部署、SQLite 备份恢复、`MAIL_SECRET` 保管和 systemd/pm2 常驻运行见 [BACKUP_AND_DEPLOYMENT.md](./BACKUP_AND_DEPLOYMENT.md)。Phase 5/Agent/Phase 6 之后的运行态收敛、ClamAV 接入、附件清理报告、Agent CLI npm 发布前检查和生产观测项见 [0707-运行态部署与AgentCLI发布收敛清单.md](./0707-运行态部署与AgentCLI发布收敛清单.md)。
+生产部署、SQLite 备份恢复、`MAIL_SECRET` 保管和 systemd/pm2 常驻运行见 [BACKUP_AND_DEPLOYMENT.md](./docs/BACKUP_AND_DEPLOYMENT.md)。Phase 5/Agent/Phase 6 之后的运行态收敛、ClamAV 接入、附件清理报告、Agent CLI npm 发布前检查和生产观测项见 [0707-运行态部署与AgentCLI发布收敛清单.md](./docs/0707-运行态部署与AgentCLI发布收敛清单.md)。
 
 ## Gmail OAuth
 
@@ -364,7 +366,7 @@ npm run verify:mail-rendering
 每次改动后至少运行：
 
 ```bash
-npm run db:push
+npm run db:migrate:deploy
 npm run db:seed
 npm run build
 ```
