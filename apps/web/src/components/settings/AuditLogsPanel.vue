@@ -33,7 +33,7 @@ const query = computed(() => ({
   ...(filters.value.targetType ? { targetType: filters.value.targetType } : {}),
 }))
 
-const { data, pending, refresh } = await useFetch<{ logs: AuditLog[], nextCursor?: string | null }>('/api/admin/audit', {
+const { data, pending, refresh } = useFetch<{ logs: AuditLog[], nextCursor?: string | null }>('/api/admin/audit', {
   query,
   default: () => ({ logs: [] }),
 })

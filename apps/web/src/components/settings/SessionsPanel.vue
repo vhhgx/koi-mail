@@ -20,7 +20,7 @@ type AdminSession = {
 
 const notice = ref('')
 const includeRevoked = ref(false)
-const { data, pending, refresh } = await useFetch<{ sessions: AdminSession[] }>('/api/admin/sessions', {
+const { data, pending, refresh } = useFetch<{ sessions: AdminSession[] }>('/api/admin/sessions', {
   query: computed(() => ({ includeRevoked: includeRevoked.value ? 'true' : 'false' })),
   default: () => ({ sessions: [] }),
 })

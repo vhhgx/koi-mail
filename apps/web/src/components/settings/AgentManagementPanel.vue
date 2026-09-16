@@ -81,13 +81,13 @@ const newAgent = ref({
   permissions: [] as AgentPermission[],
 })
 
-const { data: agentsData, pending, refresh } = await useFetch<{ agents: AgentApp[] }>('/api/admin/agents', {
+const { data: agentsData, pending, refresh } = useFetch<{ agents: AgentApp[] }>('/api/admin/agents', {
   default: () => ({ agents: [] }),
 })
-const { data: operationsData, refresh: refreshOperations } = await useFetch<{ operations: AgentOperation[] }>('/api/admin/agent-operations', {
+const { data: operationsData, refresh: refreshOperations } = useFetch<{ operations: AgentOperation[] }>('/api/admin/agent-operations', {
   default: () => ({ operations: [] }),
 })
-const { data: accountsData } = await useFetch<{ accounts: AccountOption[] }>('/api/accounts', {
+const { data: accountsData } = useFetch<{ accounts: AccountOption[] }>('/api/accounts', {
   default: () => ({ accounts: [] }),
 })
 
@@ -197,6 +197,10 @@ function setDefaultSender(target: { permissions: AgentPermission[] }, accountId:
 async function createAgent() {
   notice.value = ''
   generatedKey.value = ''
+  if (!newAgent.value.name.trim()) {
+    notice.value = '请输入 Agent 名称'
+    return
+  }
   try {
     const result = await $fetch<{ apiKey: string }>('/api/admin/agents', {
       method: 'POST',

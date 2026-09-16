@@ -43,10 +43,10 @@ const newUser = ref({
   permissions: [] as Array<{ accountId: string, canRead: boolean, canWrite: boolean, canSend: boolean }>,
 })
 
-const { data: usersData, pending: usersPending, refresh: refreshUsers } = await useFetch<{ users: ManagedUser[] }>('/api/admin/users', {
+const { data: usersData, pending: usersPending, refresh: refreshUsers } = useFetch<{ users: ManagedUser[] }>('/api/admin/users', {
   default: () => ({ users: [] }),
 })
-const { data: accountsData } = await useFetch<{ accounts: AccountOption[] }>('/api/accounts', {
+const { data: accountsData } = useFetch<{ accounts: AccountOption[] }>('/api/accounts', {
   default: () => ({ accounts: [] }),
 })
 
@@ -64,6 +64,14 @@ function permissionFor(user: ManagedUser | typeof newUser.value, accountId: stri
 
 async function createUser() {
   notice.value = ''
+  if (!newUser.value.email.trim()) {
+    notice.value = '请输入用户邮箱'
+    return
+  }
+  if (!newUser.value.password) {
+    notice.value = '请输入初始密码'
+    return
+  }
   try {
     await $fetch('/api/admin/users', {
       method: 'POST',
@@ -132,7 +140,7 @@ function getErrorMessage(error: unknown) {
     <section class="rounded-lg border border-border bg-background p-4">
       <h3 class="mb-3 text-sm font-semibold">创建用户</h3>
       <div class="grid gap-3 md:grid-cols-2">
-        <Input v-model="newUser.email" class="h-10" placeholder="邮箱" />
+        <Input v-model="newUser.email" autocomplete="username" class="h-10" placeholder="用户名" />
         <Input v-model="newUser.displayName" class="h-10" placeholder="显示名称" />
         <Input v-model="newUser.password" type="password" class="h-10" placeholder="至少 12 位，包含 3 类字符" />
         <div class="flex gap-2">
@@ -160,7 +168,7 @@ function getErrorMessage(error: unknown) {
       <div v-if="usersPending" class="rounded-lg border border-border bg-background p-6 text-sm text-muted-foreground">加载中...</div>
       <div v-for="user in users" :key="user.id" class="rounded-lg border border-border bg-background p-4">
         <div class="grid gap-3 md:grid-cols-[1fr_1fr_1fr_auto_auto_auto] md:items-center">
-          <Input v-model="user.email" class="h-10" />
+          <Input v-model="user.email" aria-label="用户名" autocomplete="off" class="h-10" />
           <Input v-model="user.displayName" class="h-10" placeholder="显示名称" />
           <Input v-model="user.passwordDraft" type="password" class="h-10" placeholder="重置密码，留空不修改" />
           <Button type="button" variant="outline" class="h-10 rounded-lg" @click="user.role = user.role === 'admin' ? 'user' : 'admin'">{{ user.role === 'admin' ? '管理员' : '普通用户' }}</Button>

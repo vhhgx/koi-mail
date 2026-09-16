@@ -53,13 +53,13 @@ const newGroup = ref({
   permissions: [] as GroupPermission[],
 })
 
-const { data: groupsData, pending, refresh } = await useFetch<{ groups: UserGroup[] }>('/api/admin/groups', {
+const { data: groupsData, pending, refresh } = useFetch<{ groups: UserGroup[] }>('/api/admin/groups', {
   default: () => ({ groups: [] }),
 })
-const { data: usersData } = await useFetch<{ users: UserOption[] }>('/api/admin/users', {
+const { data: usersData } = useFetch<{ users: UserOption[] }>('/api/admin/users', {
   default: () => ({ users: [] }),
 })
-const { data: accountsData } = await useFetch<{ accounts: AccountOption[] }>('/api/accounts', {
+const { data: accountsData } = useFetch<{ accounts: AccountOption[] }>('/api/accounts', {
   default: () => ({ accounts: [] }),
 })
 
@@ -111,6 +111,10 @@ function hasMember(target: { memberUserIds: string[] } | UserGroup, userId: stri
 
 async function createGroup() {
   notice.value = ''
+  if (!newGroup.value.name.trim()) {
+    notice.value = '请输入用户组名称'
+    return
+  }
   try {
     await $fetch('/api/admin/groups', {
       method: 'POST',

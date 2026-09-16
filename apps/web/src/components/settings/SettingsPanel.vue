@@ -27,7 +27,6 @@ import type {
   MailSignatureItem,
   MailTemplateItem,
   MailRulesResponse,
-  NotificationLogItem,
   NotificationLogsResponse,
   NotificationRuleItem,
   NotificationRulesResponse,
@@ -121,9 +120,11 @@ type SectionId =
 const props = withDefaults(defineProps<{
   embedded?: boolean
   initialAccountId?: string | null
+  initialSection?: SectionId
 }>(), {
   embedded: false,
   initialAccountId: null,
+  initialSection: 'accounts',
 })
 
 const emit = defineEmits<{
@@ -132,7 +133,8 @@ const emit = defineEmits<{
 
 const route = useRoute()
 const router = useRouter()
-const activeSection = ref<SectionId>(normalizeSectionId(route.query.section))
+const activeSection = ref<SectionId>(normalizeSectionId(route.query.section ?? props.initialSection))
+const settingsContent = ref<HTMLElement | null>(null)
 const operationNotice = ref('')
 const systemNotice = ref('')
 const attachmentCleanupResult = ref<null | Record<string, unknown>>(null)
@@ -192,6 +194,7 @@ const signatureForm = reactive({
   name: '',
   accountId: '',
   contentText: '',
+  contentHtml: '',
   isDefault: true,
 })
 const templateForm = reactive({
@@ -199,6 +202,7 @@ const templateForm = reactive({
   category: '',
   subject: '',
   bodyText: '',
+  bodyHtml: '',
 })
 
 function setNotice(message: string) {
@@ -220,7 +224,7 @@ const {
   saveAccountSettings: saveAccountSettingsBase,
   updateSelectedAccount: updateSelectedAccountBase,
   deleteSelectedAccount: deleteSelectedAccountBase,
-} = await useAccounts({
+} = useAccounts({
   initialAccountId: props.initialAccountId ?? (typeof route.query.accountId === 'string' ? route.query.accountId : null),
   syncRouteQuery: !props.embedded,
   setNotice,
@@ -232,7 +236,7 @@ const {
   diagnostics,
   diagnosticsIssues,
   refreshDiagnosticsState,
-} = await useDiagnostics(selectedAccountId)
+} = useDiagnostics(selectedAccountId)
 
 const {
   isTestingAccount,
@@ -249,14 +253,14 @@ const {
   refresh: refreshSettingsState,
 })
 
-const { data: systemData, pending: systemPending, refresh: refreshSystemSettings } = await useFetch<{ settings: SystemSettings, defaults: SystemSettings }>('/api/admin/system-settings', {
+const { data: systemData, pending: systemPending, refresh: refreshSystemSettings } = useFetch<{ settings: SystemSettings, defaults: SystemSettings }>('/api/admin/system-settings', {
   default: () => ({
     settings: defaultSystemSettings(),
     defaults: defaultSystemSettings(),
   }),
 })
 const systemForm = reactive<SystemSettings>({ ...systemData.value.settings })
-const { data: attachmentSummaryData, refresh: refreshAttachmentSummary } = await useFetch<AttachmentSummaryResponse>('/api/admin/attachments/summary', {
+const { data: attachmentSummaryData, refresh: refreshAttachmentSummary } = useFetch<AttachmentSummaryResponse>('/api/admin/attachments/summary', {
   default: () => ({
     summary: {
       total: 0,
@@ -287,7 +291,7 @@ const { data: attachmentSummaryData, refresh: refreshAttachmentSummary } = await
 const attachmentSummary = computed(() => attachmentSummaryData.value.summary)
 const attachmentScanner = computed(() => attachmentSummaryData.value.scanner)
 
-const { data: healthData } = await useFetch<{
+const { data: healthData } = useFetch<{
   summary: {
     total: number
     healthy: number
@@ -307,7 +311,7 @@ const { data: healthData } = await useFetch<{
     accounts: [],
   }),
 })
-const { data: contactsData, pending: contactsPending, refresh: refreshContacts } = await useFetch<ContactsResponse>('/api/admin/contacts', {
+const { data: contactsData, pending: contactsPending, refresh: refreshContacts } = useFetch<ContactsResponse>('/api/admin/contacts', {
   query: computed(() => ({
     scope: contactScopeFilter.value,
     q: contactSearch.value || undefined,
@@ -316,14 +320,14 @@ const { data: contactsData, pending: contactsPending, refresh: refreshContacts }
   watch: [contactScopeFilter, contactSearch],
   default: () => ({ contacts: [] }),
 })
-const { data: rulesData, refresh: refreshRules } = await useFetch<MailRulesResponse>('/api/rules', { default: () => ({ rules: [] }) })
-const { data: executionsData, refresh: refreshExecutions } = await useFetch<MailRuleExecutionsResponse>('/api/rule-executions', {
+const { data: rulesData, refresh: refreshRules } = useFetch<MailRulesResponse>('/api/rules', { default: () => ({ rules: [] }) })
+const { data: executionsData, refresh: refreshExecutions } = useFetch<MailRuleExecutionsResponse>('/api/rule-executions', {
   default: () => ({ executions: [] }),
 })
-const { data: notificationRulesData, refresh: refreshNotificationRules } = await useFetch<NotificationRulesResponse>('/api/notifications/rules', { default: () => ({ rules: [] }) })
-const { data: notificationLogsData, refresh: refreshNotificationLogs } = await useFetch<NotificationLogsResponse>('/api/notifications/logs', { default: () => ({ logs: [] }) })
-const { data: templatesData, refresh: refreshTemplates } = await useFetch<TemplatesResponse>('/api/templates', { default: () => ({ templates: [] }) })
-const { data: signaturesData, refresh: refreshSignatures } = await useFetch<SignaturesResponse>('/api/signatures', { default: () => ({ signatures: [] }) })
+const { data: notificationRulesData, refresh: refreshNotificationRules } = useFetch<NotificationRulesResponse>('/api/notifications/rules', { default: () => ({ rules: [] }) })
+const { data: notificationLogsData, refresh: refreshNotificationLogs } = useFetch<NotificationLogsResponse>('/api/notifications/logs', { default: () => ({ logs: [] }) })
+const { data: templatesData, refresh: refreshTemplates } = useFetch<TemplatesResponse>('/api/templates', { default: () => ({ templates: [] }) })
+const { data: signaturesData, refresh: refreshSignatures } = useFetch<SignaturesResponse>('/api/signatures', { default: () => ({ signatures: [] }) })
 
 watch(
   () => systemData.value.settings,
@@ -359,14 +363,19 @@ watch(
   },
 )
 
-watch(activeSection, (section) => {
-  if (props.embedded || route.query.section === section) return
-  void router.replace({
-    query: {
-      ...route.query,
-      section,
-    },
-  })
+watch(activeSection, async (section) => {
+  if (!props.embedded && route.query.section !== section) {
+    void router.replace({
+      query: {
+        ...route.query,
+        section,
+      },
+    })
+  }
+
+  await nextTick()
+  settingsContent.value?.scrollTo({ top: 0, left: 0 })
+  if (import.meta.client) window.scrollTo({ top: 0, left: 0 })
 })
 
 const activeSectionMeta = computed(() => sections.find((section) => section.id === activeSection.value) ?? sections[0])
@@ -473,7 +482,10 @@ async function exportAttachmentCleanupReport() {
   try {
     const response = await fetch('/api/admin/attachments/cleanup-report', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Lumina-Action': 'true',
+      },
       body: JSON.stringify({ dryRun: true }),
     })
     if (!response.ok) {
@@ -537,6 +549,10 @@ async function rescanAttachmentsByStatus() {
 
 async function saveContact() {
   contactsNotice.value = ''
+  if (!contactForm.email.trim()) {
+    contactsNotice.value = '请输入邮箱地址'
+    return
+  }
   try {
     await $fetch('/api/admin/contacts', {
       method: 'POST',
@@ -577,6 +593,10 @@ async function deleteContact(contact: ContactItem) {
 
 async function createRule() {
   rulesNotice.value = ''
+  if (!ruleForm.name.trim()) {
+    rulesNotice.value = '请输入规则名称'
+    return
+  }
   try {
     await $fetch('/api/rules', {
       method: 'POST',
@@ -638,6 +658,10 @@ async function deleteRule(rule: MailRuleItem) {
 
 async function createNotificationRule() {
   notificationsNotice.value = ''
+  if (!notificationForm.name.trim()) {
+    notificationsNotice.value = '请输入通知规则名称'
+    return
+  }
   try {
     await $fetch('/api/notifications/rules', {
       method: 'POST',
@@ -703,10 +727,11 @@ async function createSignature() {
         name: signatureForm.name,
         accountId: signatureForm.accountId || null,
         contentText: signatureForm.contentText,
+        contentHtml: signatureForm.contentHtml,
         isDefault: signatureForm.isDefault,
       },
     })
-    Object.assign(signatureForm, { name: '', accountId: '', contentText: '', isDefault: true })
+    Object.assign(signatureForm, { name: '', accountId: '', contentText: '', contentHtml: '', isDefault: true })
     templatesNotice.value = '签名已保存'
     await refreshSignatures()
   } catch (error) {
@@ -730,9 +755,15 @@ async function createTemplate() {
   try {
     await $fetch('/api/templates', {
       method: 'POST',
-      body: templateForm,
+      body: {
+        name: templateForm.name,
+        category: templateForm.category,
+        subject: templateForm.subject,
+        bodyText: templateForm.bodyText,
+        bodyHtml: templateForm.bodyHtml,
+      },
     })
-    Object.assign(templateForm, { name: '', category: '', subject: '', bodyText: '' })
+    Object.assign(templateForm, { name: '', category: '', subject: '', bodyText: '', bodyHtml: '' })
     templatesNotice.value = '模板已保存'
     await refreshTemplates()
   } catch (error) {
@@ -778,11 +809,6 @@ function splitLabels(value: string) {
 
 function scopeLabel(scope: string) {
   return scope === 'shared' ? '共享' : '个人'
-}
-
-function accountLabel(accountId?: string | null) {
-  if (!accountId) return '全部邮箱'
-  return accounts.value.find((account) => account.id === accountId)?.email ?? '指定邮箱'
 }
 
 function attachmentSourceLabel(source: string) {
@@ -833,47 +859,6 @@ function attachmentDownloadDetail(log: AttachmentSummaryResponse['recentDownload
   return [filename, size].filter(Boolean).join(' / ')
 }
 
-function ruleConditionText(rule: MailRuleItem) {
-  return [
-    rule.fromContains ? `发件人包含 ${rule.fromContains}` : '',
-    rule.toContains ? `收件人包含 ${rule.toContains}` : '',
-    rule.subjectContains ? `主题包含 ${rule.subjectContains}` : '',
-    typeof rule.hasAttachment === 'boolean' ? (rule.hasAttachment ? '有附件' : '无附件') : '',
-  ].filter(Boolean).join('；') || '无条件'
-}
-
-function ruleActionText(rule: MailRuleItem) {
-  return [
-    ...rule.addLabels.map((label) => `添加标签 ${label}`),
-    rule.archive ? '归档' : '',
-    rule.markRead ? '标记已读' : '',
-    rule.flag ? '星标' : '',
-    rule.assignToAgentAccountId ? `分派到 ${dedicatedAgentAccounts.value.find((account) => account.id === rule.assignToAgentAccountId)?.email ?? '专属 Agent 邮箱'}` : '',
-  ].filter(Boolean).join('；') || '无动作'
-}
-
-function notificationConditionText(rule: NotificationRuleItem) {
-  return [
-    rule.accountId ? accountLabel(rule.accountId) : '',
-    rule.fromContains ? `发件人包含 ${rule.fromContains}` : '',
-    rule.subjectContains ? `主题包含 ${rule.subjectContains}` : '',
-    rule.keyword ? `关键词 ${rule.keyword}` : '',
-  ].filter(Boolean).join('；') || '全部新邮件'
-}
-
-function notificationChannelText(rule: NotificationRuleItem) {
-  return [
-    rule.browserEnabled ? '浏览器' : '',
-    rule.webhookUrl ? 'Webhook' : '',
-  ].filter(Boolean).join(' / ') || '未配置'
-}
-
-function notificationStatusLabel(log: NotificationLogItem) {
-  if (log.status === 'sent') return '已发送'
-  if (log.status === 'matched') return '已匹配'
-  return '失败'
-}
-
 function getErrorMessage(error: unknown) {
   if (error && typeof error === 'object' && 'data' in error) {
     const data = (error as { data?: { statusMessage?: string, message?: string } }).data
@@ -907,8 +892,8 @@ function normalizeSectionId(value: unknown): SectionId {
 </script>
 
 <template>
-  <div :class="props.embedded ? 'flex h-full min-h-0 bg-[#f4f5f8] text-foreground dark:bg-[#080808]' : 'flex min-h-dvh bg-slate-50 text-foreground dark:bg-[#080808]'">
-    <aside class="flex w-[232px] shrink-0 flex-col border-r border-border/70 bg-zinc-950/5 p-3 dark:bg-white/5">
+  <div :class="props.embedded ? 'flex h-full min-h-0 flex-col bg-[#f4f5f8] text-foreground dark:bg-[#080808] md:flex-row' : 'flex min-h-dvh flex-col bg-slate-50 text-foreground dark:bg-[#080808] md:h-dvh md:overflow-hidden md:flex-row'">
+    <aside class="flex w-full shrink-0 flex-col border-b border-border/70 bg-zinc-950/5 p-3 dark:bg-white/5 md:min-h-0 md:w-[232px] md:border-b-0 md:border-r">
       <div class="mb-4 flex items-center justify-between gap-2 px-2">
         <div class="min-w-0">
           <h1 class="truncate text-base font-semibold">设置</h1>
@@ -917,31 +902,34 @@ function normalizeSectionId(value: unknown): SectionId {
         <Button v-if="props.embedded" variant="ghost" size="icon" class="size-8 rounded-md" aria-label="关闭设置" @click="emit('close')">
           <X class="size-4" />
         </Button>
-        <Button v-else as="a" href="/" variant="ghost" size="icon" class="size-8 rounded-md" aria-label="返回邮件">
-          <ArrowLeft class="size-4" />
+        <Button v-else as-child variant="ghost" size="icon" class="size-8 rounded-md">
+          <RouterLink :to="{ name: 'mailbox' }" aria-label="返回邮件">
+            <ArrowLeft class="size-4" />
+          </RouterLink>
         </Button>
       </div>
 
-      <div class="min-h-0 flex-1 overflow-y-auto">
+      <div class="flex max-w-full gap-1 overflow-x-auto md:block md:min-h-0 md:flex-1 md:overflow-y-auto">
         <button
           v-for="section in sections"
           :key="section.id"
-          class="mb-1 flex w-full items-center gap-3 rounded-md px-3 py-2 text-left transition-colors"
+          class="flex w-auto shrink-0 items-center gap-3 rounded-md px-3 py-2 text-left transition-colors md:mb-1 md:w-full"
           :class="activeSection === section.id ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-950' : 'text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-white/10'"
+          :aria-current="activeSection === section.id ? 'page' : undefined"
           type="button"
           @click="activeSection = section.id"
         >
           <component :is="section.icon" class="size-4 shrink-0" />
           <span class="min-w-0">
             <span class="block truncate text-sm font-medium">{{ section.label }}</span>
-            <span class="block truncate text-[11px] opacity-70">{{ section.description }}</span>
+            <span class="hidden truncate text-[11px] opacity-70 md:block">{{ section.description }}</span>
           </span>
         </button>
       </div>
     </aside>
 
-    <main class="min-w-0 flex-1 overflow-y-auto">
-      <div class="mx-auto flex w-full max-w-6xl flex-col gap-4 px-6 py-5">
+    <main ref="settingsContent" class="min-w-0 flex-1 overflow-y-auto">
+      <div class="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-5 sm:px-6">
         <header class="flex items-center justify-between gap-3">
           <div class="min-w-0">
             <h2 class="truncate text-xl font-semibold">{{ activeSectionMeta.label }}</h2>
@@ -1002,34 +990,11 @@ function normalizeSectionId(value: unknown): SectionId {
           </div>
         </section>
 
-        <section v-else-if="activeSection === 'health'" class="grid gap-4">
-          <div class="grid gap-3 sm:grid-cols-4">
-            <div class="rounded-lg border border-border bg-background p-4">
-              <div class="text-xs text-muted-foreground">账号总数</div>
-              <div class="mt-2 text-2xl font-semibold tabular-nums">{{ healthSummary.total }}</div>
-            </div>
-            <div class="rounded-lg border border-border bg-background p-4">
-              <div class="text-xs text-muted-foreground">健康</div>
-              <div class="mt-2 text-2xl font-semibold text-emerald-600 tabular-nums">{{ healthSummary.healthy }}</div>
-            </div>
-            <div class="rounded-lg border border-border bg-background p-4">
-              <div class="text-xs text-muted-foreground">需关注</div>
-              <div class="mt-2 text-2xl font-semibold text-amber-600 tabular-nums">{{ healthSummary.warning }}</div>
-            </div>
-            <div class="rounded-lg border border-border bg-background p-4">
-              <div class="text-xs text-muted-foreground">受阻</div>
-              <div class="mt-2 text-2xl font-semibold text-red-600 tabular-nums">{{ healthSummary.blocked }}</div>
-            </div>
-          </div>
-          <div class="rounded-lg border border-border bg-background p-4">
-            <h3 class="text-sm font-semibold">需处理账号</h3>
-            <div v-if="!problemAccounts.length" class="mt-4 text-sm text-muted-foreground">当前没有需处理账号。</div>
-            <div v-for="account in problemAccounts" :key="account.id" class="mt-3 rounded-md border border-border/70 p-3">
-              <div class="font-medium">{{ account.email }}</div>
-              <div class="mt-1 text-xs text-muted-foreground">{{ account.issues.join('；') || '状态需关注' }}</div>
-            </div>
-          </div>
-        </section>
+        <AccountHealthPanel
+          v-else-if="activeSection === 'health'"
+          :summary="healthSummary"
+          :accounts="problemAccounts"
+        />
 
         <section v-else-if="activeSection === 'system'" class="grid gap-4">
           <div v-if="systemNotice" class="rounded-lg border border-indigo-500/20 bg-indigo-500/10 px-3 py-2 text-sm text-indigo-700 dark:text-indigo-300">
@@ -1301,216 +1266,43 @@ function normalizeSectionId(value: unknown): SectionId {
           </div>
         </section>
 
-        <section v-else-if="activeSection === 'rules'" class="grid gap-4 xl:grid-cols-[360px_1fr]">
-          <form class="rounded-lg border border-border bg-background p-4" @submit.prevent="createRule">
-            <div class="flex items-center justify-between gap-3">
-              <h3 class="text-sm font-semibold">创建规则</h3>
-              <Button variant="outline" class="h-8 rounded-lg text-xs" type="button" @click="runRules">手动运行</Button>
-            </div>
-            <div v-if="rulesNotice" class="mt-3 rounded-md border border-indigo-500/20 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-700 dark:text-indigo-300">{{ rulesNotice }}</div>
-            <div class="mt-4 grid gap-3">
-              <Input v-model="ruleForm.name" class="h-10" placeholder="规则名称" />
-              <Input v-model="ruleForm.fromContains" class="h-10" placeholder="发件人包含" />
-              <Input v-model="ruleForm.toContains" class="h-10" placeholder="收件人包含" />
-              <Input v-model="ruleForm.subjectContains" class="h-10" placeholder="主题包含" />
-              <select v-model="ruleForm.hasAttachment" class="h-10 rounded-md border border-input bg-background px-3 text-sm">
-                <option value="any">附件不限</option>
-                <option value="true">有附件</option>
-                <option value="false">无附件</option>
-              </select>
-              <Input v-model="ruleForm.addLabelsText" class="h-10" placeholder="添加标签，用逗号分隔" />
-              <div class="grid gap-2 text-sm text-muted-foreground">
-                <label class="flex items-center gap-2"><input v-model="ruleForm.archive" type="checkbox">归档</label>
-                <label class="flex items-center gap-2"><input v-model="ruleForm.markRead" type="checkbox">标记已读</label>
-                <label class="flex items-center gap-2"><input v-model="ruleForm.flag" type="checkbox">星标</label>
-              </div>
-              <select v-model="ruleForm.assignToAgentAccountId" class="h-10 rounded-md border border-input bg-background px-3 text-sm">
-                <option value="">不分派到专属 Agent 邮箱</option>
-                <option
-                  v-for="account in dedicatedAgentAccounts"
-                  :key="account.id"
-                  :value="account.id"
-                >
-                  分派到 {{ account.displayName || account.email }}
-                </option>
-              </select>
-              <Button class="h-10 rounded-lg" type="submit">保存规则</Button>
-            </div>
-          </form>
+        <RulesPanel
+          v-else-if="activeSection === 'rules'"
+          :form="ruleForm"
+          :accounts="dedicatedAgentAccounts"
+          :rules="rules"
+          :executions="ruleExecutions"
+          :notice="rulesNotice"
+          @create="createRule"
+          @run="runRules"
+          @delete="deleteRule"
+        />
 
-          <div class="grid gap-4">
-            <div class="rounded-lg border border-border bg-background p-4">
-              <div class="mb-3 flex items-center justify-between gap-3">
-                <h3 class="text-sm font-semibold">规则列表</h3>
-                <Badge variant="secondary">{{ rules.length }}</Badge>
-              </div>
-              <div v-if="!rules.length" class="py-8 text-center text-sm text-muted-foreground">暂无规则</div>
-              <div v-else class="divide-y divide-border">
-                <div v-for="rule in rules" :key="rule.id" class="flex items-start justify-between gap-3 py-3">
-                  <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <span class="font-medium">{{ rule.name }}</span>
-                      <Badge variant="secondary" class="text-[10px]">{{ rule.status === 'active' ? '启用' : '停用' }}</Badge>
-                      <Badge variant="outline" class="text-[10px]">执行 {{ rule.executionCount ?? 0 }}</Badge>
-                    </div>
-                    <div class="mt-1 text-xs text-muted-foreground">{{ ruleConditionText(rule) }}</div>
-                    <div class="mt-1 text-xs text-muted-foreground">{{ ruleActionText(rule) }}</div>
-                  </div>
-                  <Button variant="ghost" class="h-8 rounded-lg text-xs text-red-600 hover:text-red-700" @click="deleteRule(rule)">删除</Button>
-                </div>
-              </div>
-            </div>
+        <NotificationsPanel
+          v-else-if="activeSection === 'notifications'"
+          :form="notificationForm"
+          :accounts="accounts"
+          :rules="notificationRules"
+          :logs="notificationLogs"
+          :notice="notificationsNotice"
+          @create="createNotificationRule"
+          @request-permission="requestBrowserPermission"
+          @delete="deleteNotificationRule"
+        />
 
-            <div class="rounded-lg border border-border bg-background p-4">
-              <div class="mb-3 flex items-center justify-between gap-3">
-                <h3 class="text-sm font-semibold">执行日志</h3>
-                <Badge variant="secondary">{{ ruleExecutions.length }}</Badge>
-              </div>
-              <div v-if="!ruleExecutions.length" class="py-8 text-center text-sm text-muted-foreground">暂无执行日志</div>
-              <div v-else class="divide-y divide-border">
-                <div v-for="execution in ruleExecutions" :key="execution.id" class="py-3">
-                  <div class="flex flex-wrap items-center gap-2 text-sm">
-                    <span class="font-medium">{{ execution.ruleName }}</span>
-                    <span class="text-muted-foreground">{{ new Date(execution.matchedAt).toLocaleString('zh-CN') }}</span>
-                  </div>
-                  <div class="mt-1 truncate text-xs text-muted-foreground">{{ execution.emailFromAddress }} / {{ execution.emailSubject }}</div>
-                  <div class="mt-1 flex flex-wrap gap-1">
-                    <Badge v-for="action in execution.actions" :key="action" variant="secondary" class="text-[10px]">{{ action }}</Badge>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section v-else-if="activeSection === 'notifications'" class="grid gap-4 xl:grid-cols-[360px_1fr]">
-          <form class="rounded-lg border border-border bg-background p-4" @submit.prevent="createNotificationRule">
-            <div class="flex items-center justify-between gap-3">
-              <h3 class="text-sm font-semibold">创建通知规则</h3>
-              <Button variant="outline" class="h-8 rounded-lg text-xs" type="button" @click="requestBrowserPermission">允许通知</Button>
-            </div>
-            <div v-if="notificationsNotice" class="mt-3 rounded-md border border-indigo-500/20 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-700 dark:text-indigo-300">{{ notificationsNotice }}</div>
-            <div class="mt-4 grid gap-3">
-              <Input v-model="notificationForm.name" class="h-10" placeholder="规则名称" />
-              <select v-model="notificationForm.accountId" class="h-10 rounded-md border border-input bg-background px-3 text-sm">
-                <option value="">全部邮箱</option>
-                <option v-for="account in accounts" :key="account.id" :value="account.id">{{ account.email }}</option>
-              </select>
-              <Input v-model="notificationForm.fromContains" class="h-10" placeholder="发件人包含" />
-              <Input v-model="notificationForm.subjectContains" class="h-10" placeholder="主题包含" />
-              <Input v-model="notificationForm.keyword" class="h-10" placeholder="主题或摘要关键词" />
-              <Input v-model="notificationForm.webhookUrl" class="h-10" placeholder="Webhook URL" />
-              <label class="flex items-center gap-2 text-sm text-muted-foreground">
-                <input v-model="notificationForm.browserEnabled" type="checkbox">
-                <span>浏览器通知</span>
-              </label>
-              <Button class="h-10 rounded-lg" type="submit">保存通知规则</Button>
-            </div>
-          </form>
-
-          <div class="grid gap-4">
-            <div class="rounded-lg border border-border bg-background p-4">
-              <div class="mb-3 flex items-center justify-between gap-3">
-                <h3 class="text-sm font-semibold">通知规则</h3>
-                <Badge variant="secondary">{{ notificationRules.length }}</Badge>
-              </div>
-              <div v-if="!notificationRules.length" class="py-8 text-center text-sm text-muted-foreground">暂无通知规则</div>
-              <div v-else class="divide-y divide-border">
-                <div v-for="rule in notificationRules" :key="rule.id" class="flex items-start justify-between gap-3 py-3">
-                  <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <span class="font-medium">{{ rule.name }}</span>
-                      <Badge variant="secondary" class="text-[10px]">{{ rule.status === 'active' ? '启用' : '停用' }}</Badge>
-                      <Badge variant="outline" class="text-[10px]">{{ notificationChannelText(rule) }}</Badge>
-                    </div>
-                    <div class="mt-1 text-xs text-muted-foreground">{{ notificationConditionText(rule) }}</div>
-                    <div v-if="rule.webhookUrl" class="mt-1 truncate text-xs text-muted-foreground">{{ rule.webhookUrl }}</div>
-                  </div>
-                  <Button variant="ghost" class="h-8 rounded-lg text-xs text-red-600 hover:text-red-700" @click="deleteNotificationRule(rule)">删除</Button>
-                </div>
-              </div>
-            </div>
-
-            <div class="rounded-lg border border-border bg-background p-4">
-              <div class="mb-3 flex items-center justify-between gap-3">
-                <h3 class="text-sm font-semibold">通知日志</h3>
-                <Badge variant="secondary">{{ notificationLogs.length }}</Badge>
-              </div>
-              <div v-if="!notificationLogs.length" class="py-8 text-center text-sm text-muted-foreground">暂无通知日志</div>
-              <div v-else class="divide-y divide-border">
-                <div v-for="log in notificationLogs" :key="log.id" class="py-3">
-                  <div class="flex flex-wrap items-center gap-2 text-sm">
-                    <span class="font-medium">{{ log.ruleName }}</span>
-                    <Badge variant="secondary" class="text-[10px]">{{ log.channel }}</Badge>
-                    <Badge variant="outline" class="text-[10px]">{{ notificationStatusLabel(log) }}</Badge>
-                    <span class="text-muted-foreground">{{ new Date(log.createdAt).toLocaleString('zh-CN') }}</span>
-                  </div>
-                  <div class="mt-1 truncate text-xs text-muted-foreground">{{ log.emailFromAddress }} / {{ log.emailSubject }}</div>
-                  <div v-if="log.errorSummary" class="mt-1 text-xs text-red-600 dark:text-red-300">{{ log.errorSummary }}</div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section v-else-if="activeSection === 'templates'" class="grid gap-4 xl:grid-cols-2">
-          <div v-if="templatesNotice" class="rounded-lg border border-indigo-500/20 bg-indigo-500/10 px-3 py-2 text-sm text-indigo-700 dark:text-indigo-300 xl:col-span-2">{{ templatesNotice }}</div>
-          <div class="rounded-lg border border-border bg-background p-4">
-            <h3 class="mb-3 text-sm font-semibold">签名</h3>
-            <form class="grid gap-3" @submit.prevent="createSignature">
-              <Input v-model="signatureForm.name" class="h-10" placeholder="签名名称" />
-              <select v-model="signatureForm.accountId" class="h-10 rounded-md border border-input bg-background px-3 text-sm">
-                <option value="">全局默认</option>
-                <option v-for="account in accounts" :key="account.id" :value="account.id">{{ account.email }}</option>
-              </select>
-              <textarea v-model="signatureForm.contentText" class="min-h-28 rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" placeholder="签名内容" />
-              <label class="flex items-center gap-2 text-sm text-muted-foreground">
-                <input v-model="signatureForm.isDefault" type="checkbox">
-                <span>设为默认签名</span>
-              </label>
-              <Button class="h-10 rounded-lg" type="submit">保存签名</Button>
-            </form>
-            <div class="mt-4 divide-y divide-border">
-              <div v-if="!signatures.length" class="py-8 text-center text-sm text-muted-foreground">暂无签名</div>
-              <div v-for="signature in signatures" :key="signature.id" class="flex items-start justify-between gap-3 py-3">
-                <div class="min-w-0">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="font-medium">{{ signature.name }}</span>
-                    <Badge v-if="signature.isDefault" variant="secondary" class="text-[10px]">默认</Badge>
-                  </div>
-                  <div class="mt-1 text-xs text-muted-foreground">{{ accountLabel(signature.accountId) }}</div>
-                  <pre class="mt-2 whitespace-pre-wrap text-xs text-muted-foreground">{{ signature.contentText }}</pre>
-                </div>
-                <Button variant="ghost" class="h-8 rounded-lg text-xs text-red-600 hover:text-red-700" @click="deleteSignature(signature)">删除</Button>
-              </div>
-            </div>
-          </div>
-
-          <div class="rounded-lg border border-border bg-background p-4">
-            <h3 class="mb-3 text-sm font-semibold">常用模板</h3>
-            <form class="grid gap-3" @submit.prevent="createTemplate">
-              <Input v-model="templateForm.name" class="h-10" placeholder="模板名称" />
-              <Input v-model="templateForm.category" class="h-10" placeholder="分类" />
-              <Input v-model="templateForm.subject" class="h-10" placeholder="默认主题" />
-              <textarea v-model="templateForm.bodyText" class="min-h-28 rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" placeholder="模板正文" />
-              <Button class="h-10 rounded-lg" type="submit">保存模板</Button>
-            </form>
-            <div class="mt-4 divide-y divide-border">
-              <div v-if="!templates.length" class="py-8 text-center text-sm text-muted-foreground">暂无模板</div>
-              <div v-for="template in templates" :key="template.id" class="flex items-start justify-between gap-3 py-3">
-                <div class="min-w-0">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="font-medium">{{ template.name }}</span>
-                    <Badge v-if="template.category" variant="secondary" class="text-[10px]">{{ template.category }}</Badge>
-                  </div>
-                  <div v-if="template.subject" class="mt-1 text-xs text-muted-foreground">{{ template.subject }}</div>
-                  <pre class="mt-2 whitespace-pre-wrap text-xs text-muted-foreground">{{ template.bodyText }}</pre>
-                </div>
-                <Button variant="ghost" class="h-8 rounded-lg text-xs text-red-600 hover:text-red-700" @click="deleteTemplate(template)">删除</Button>
-              </div>
-            </div>
-          </div>
-        </section>
+        <TemplatesPanel
+          v-else-if="activeSection === 'templates'"
+          :signature-form="signatureForm"
+          :template-form="templateForm"
+          :accounts="accounts"
+          :signatures="signatures"
+          :templates="templates"
+          :notice="templatesNotice"
+          @create-signature="createSignature"
+          @delete-signature="deleteSignature"
+          @create-template="createTemplate"
+          @delete-template="deleteTemplate"
+        />
 
         <UserManagementPanel v-else-if="activeSection === 'users'" />
         <UserGroupsPanel v-else-if="activeSection === 'groups'" />

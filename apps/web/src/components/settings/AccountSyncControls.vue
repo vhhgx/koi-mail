@@ -34,7 +34,7 @@ const emit = defineEmits<{
           {{ props.selectedWatcher?.reconnectAttempts ? `重试 ${props.selectedWatcher.reconnectAttempts} 次` : '用于测试连接、拉取邮件和启动 IDLE' }}
         </div>
       </div>
-      <Button variant="ghost" size="icon" class="h-9 w-9 rounded-xl" @click="emit('refresh')">
+      <Button variant="ghost" size="icon" class="h-9 w-9 rounded-xl" aria-label="刷新同步状态" @click="emit('refresh')">
         <RefreshCw class="h-4 w-4" />
       </Button>
     </div>

@@ -37,7 +37,13 @@ const emit = defineEmits<{
   <aside class="glass bento-card p-4">
     <div class="mb-4 flex items-center justify-between gap-2">
       <div class="text-sm font-semibold">账号</div>
-      <Button variant="ghost" size="icon" class="h-8 w-8 rounded-lg" @click="showAccountForm = !showAccountForm">
+      <Button
+        variant="ghost"
+        size="icon"
+        class="h-8 w-8 rounded-lg"
+        :aria-label="showAccountForm ? '关闭新增邮箱' : '新增邮箱'"
+        @click="showAccountForm = !showAccountForm"
+      >
         <Plus class="h-4 w-4" />
       </Button>
     </div>

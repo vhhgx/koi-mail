@@ -26,7 +26,7 @@ const dedicatedDefaultAgent = computed(() => {
   return account.agentAuthorizations?.find((authorization) => authorization.agentAppId === account.defaultAgentAppId) ?? null
 })
 
-const { data: folderData, pending: foldersPending, refresh: refreshFolders } = await useAsyncData<FoldersResponse>(
+const { data: folderData, pending: foldersPending, refresh: refreshFolders } = useAsyncData<FoldersResponse>(
   'settings-account-folders',
   async () => props.selectedAccountId
     ? await $fetch<FoldersResponse>(`/api/accounts/${props.selectedAccountId}/folders`)

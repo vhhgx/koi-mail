@@ -22,7 +22,7 @@ const filters = ref({
   accountId: '',
 })
 
-const { data, pending, refresh } = await useFetch<{ jobs: RetryJob[] }>('/api/admin/retry-jobs', {
+const { data, pending, refresh } = useFetch<{ jobs: RetryJob[] }>('/api/admin/retry-jobs', {
   query: computed(() => ({
     status: filters.value.status,
     ...(filters.value.type ? { type: filters.value.type } : {}),

@@ -58,7 +58,7 @@ type AccountAccess = {
 }
 
 const activeView = ref<'users' | 'accounts'>('users')
-const { data, pending, refresh } = await useFetch<{ users: UserAccess[], accounts: AccountAccess[] }>('/api/admin/authorizations', {
+const { data, pending, refresh } = useFetch<{ users: UserAccess[], accounts: AccountAccess[] }>('/api/admin/authorizations', {
   default: () => ({ users: [], accounts: [] }),
 })
 
