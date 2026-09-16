@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { useDark, useToggle } from '@vueuse/core'
-import { defineAsyncComponent } from 'vue'
 
-const SettingsPanel = defineAsyncComponent(() => import('~/components/settings/SettingsPanel.vue'))
 const mobilePane = ref<'navigation' | 'list' | 'detail'>('list')
+const router = useRouter()
 
 const isDark = useDark()
 const toggleDark = useToggle(isDark)
@@ -17,7 +16,6 @@ const {
   selectedEmailId,
   selectedBatchEmailIds,
   selectedFolder,
-  showSettingsOverlay,
   isSyncing,
   accountsPending,
   emailsPending,
@@ -56,6 +54,13 @@ const {
   resetAdvancedFilters,
 } = useMailbox()
 
+function openSettings() {
+  void router.push({
+    name: 'settings',
+    query: selectedAccountId.value ? { accountId: selectedAccountId.value } : {},
+  })
+}
+
 async function openEmail(email: Parameters<typeof selectEmail>[0]) {
   mobilePane.value = 'detail'
   await selectEmail(email)
@@ -81,7 +86,7 @@ async function openEmail(email: Parameters<typeof selectEmail>[0]) {
         @compose="openComposeDialog"
         @toggle-dark="toggleDark"
         @reset-filters="resetAdvancedFilters"
-        @open-settings="showSettingsOverlay = true"
+        @open-settings="openSettings"
         @close-navigation="mobilePane = 'list'"
         />
       </div>
@@ -136,9 +141,6 @@ async function openEmail(email: Parameters<typeof selectEmail>[0]) {
           />
         </div>
 
-        <div v-if="showSettingsOverlay" class="absolute inset-0 z-20 overflow-hidden rounded-2xl border border-border bg-background shadow-lg">
-          <SettingsPanel embedded :initial-account-id="selectedAccountId" @close="showSettingsOverlay = false" />
-        </div>
       </div>
     </div>
   </div>

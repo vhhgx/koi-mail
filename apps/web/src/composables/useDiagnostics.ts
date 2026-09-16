@@ -5,7 +5,7 @@ import type {
   WatchersResponse,
 } from '~/types/mail'
 
-export async function useDiagnostics(selectedAccountId: Ref<string | null>) {
+export function useDiagnostics(selectedAccountId: Ref<string | null>) {
   const watchersFetch = useFetch<WatchersResponse>('/api/watchers', {
     default: () => ({ watchers: [] }),
   })
@@ -26,7 +26,7 @@ export async function useDiagnostics(selectedAccountId: Ref<string | null>) {
   const [
     { data: watchersData, refresh: refreshWatchers },
     { data: diagnosticsData, refresh: refreshDiagnostics },
-  ] = await Promise.all([watchersFetch, diagnosticsFetch])
+  ] = [watchersFetch, diagnosticsFetch]
 
   const watchers = computed(() => watchersData.value?.watchers ?? [])
   const selectedWatcher = computed(() => watchers.value.find((watcher) => watcher.accountId === selectedAccountId.value) ?? null)

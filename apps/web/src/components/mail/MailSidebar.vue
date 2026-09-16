@@ -27,7 +27,7 @@ type AdvancedFilters = {
 }
 
 const selectedAccountId = defineModel<string | null>('selectedAccountId', { required: true })
-const mailboxView = defineModel<'new' | 'all' | 'history' | 'starred'>('mailboxView', { required: true })
+const mailboxView = defineModel<'new' | 'all' | 'history' | 'starred' | 'sent'>('mailboxView', { required: true })
 const searchInput = defineModel<string>('searchInput', { required: true })
 const advancedFilters = defineModel<AdvancedFilters>('advancedFilters', { required: true })
 
@@ -54,6 +54,7 @@ const { data: authData } = useFetch<{ user: { role?: string } | null, setupRequi
   default: () => ({ user: null, setupRequired: false }),
 })
 const isAdmin = computed(() => authData.value?.user?.role === 'admin')
+const router = useRouter()
 
 function openAccountHistory(accountId: string) {
   selectedAccountId.value = accountId
@@ -102,7 +103,7 @@ async function logout() {
   await $fetch('/api/auth/logout', { method: 'POST' })
   useState('auth-me').value = { user: null, setupRequired: false }
   await refreshNuxtData('mail-sidebar-auth')
-  await navigateTo('/login')
+  await router.push({ name: 'login' })
 }
 </script>
 
@@ -220,6 +221,15 @@ async function logout() {
       >
         <Star class="size-4" />
         <span>星标邮件</span>
+      </Button>
+      <Button
+        variant="ghost"
+        class="h-9 w-full justify-start gap-3 rounded-md px-3 text-sm"
+        :class="mailboxView === 'sent' ? 'bg-indigo-50 font-medium text-indigo-600 hover:bg-indigo-50 dark:bg-indigo-500/15 dark:text-indigo-300' : 'text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-white/10'"
+        @click="mailboxView = 'sent'"
+      >
+        <Send class="size-4" />
+        <span>已发送</span>
       </Button>
     </nav>
 

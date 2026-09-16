@@ -14,7 +14,7 @@ import type {
   TicketHistoryResponse,
 } from '~/types/mail'
 
-type MailboxView = 'new' | 'all' | 'history' | 'starred'
+type MailboxView = 'new' | 'all' | 'history' | 'starred' | 'sent'
 
 const MAILBOX_STATE_KEY = 'lumina-mailbox-state'
 const MAILBOX_CACHE_KEY = 'lumina-mailbox-cache-v1'
@@ -38,7 +38,7 @@ type MailboxCacheSnapshot = {
 }
 
 function normalizeMailboxView(value: unknown): MailboxView | null {
-  return value === 'new' || value === 'all' || value === 'history' || value === 'starred'
+  return value === 'new' || value === 'all' || value === 'history' || value === 'starred' || value === 'sent'
     ? value
     : null
 }
@@ -163,7 +163,6 @@ export function useMailbox() {
   const selectedEmailId = ref<string | null>(initialEmailId)
   const selectedBatchEmailIds = ref<Set<string>>(new Set())
   const selectedFolder = ref(initialFolder)
-  const showSettingsOverlay = ref(false)
   const isSyncing = ref(false)
   const isLiveRefreshing = ref(false)
   const operationNotice = ref('')
@@ -273,7 +272,7 @@ export function useMailbox() {
         : advancedFilters.value.accountId !== 'all'
           ? advancedFilters.value.accountId
           : undefined,
-      folder: selectedFolder.value !== 'all' ? selectedFolder.value : undefined,
+      folder: mailboxView.value !== 'sent' && selectedFolder.value !== 'all' ? selectedFolder.value : undefined,
       q: searchQuery.value || undefined,
       from: advancedFilters.value.from || undefined,
       to: advancedFilters.value.to || undefined,
@@ -417,6 +416,7 @@ export function useMailbox() {
     if (mailboxView.value === 'new') return '新邮件'
     if (mailboxView.value === 'all') return '全部邮件'
     if (mailboxView.value === 'starred') return '星标邮件'
+    if (mailboxView.value === 'sent') return '已发送'
     return selectedAccount.value?.email ?? '邮箱'
   })
   const visibleEmails = computed(() => emails.value.filter((email) => !email.isDeleted))
@@ -438,7 +438,7 @@ export function useMailbox() {
         state: {
           view: mailboxView.value,
           accountId: mailboxView.value === 'history' ? selectedAccountId.value : null,
-          folder: selectedFolder.value,
+          folder: mailboxView.value === 'sent' ? 'all' : selectedFolder.value,
         },
         accounts: accountList,
         emails: emailList,
@@ -662,7 +662,7 @@ export function useMailbox() {
       const snapshot = takeMailboxSnapshot()
       patchEmailInLocalState(email.id, { isRead: true, isNew: false })
 
-      const response = await $fetch<{ email?: EmailDetail }>(`/api/emails/${email.id}`, {
+      const response = await $fetch<{ email?: EmailDetail, remoteSync?: { ok: boolean, skipped?: boolean, error?: string } }>(`/api/emails/${email.id}`, {
         method: 'PATCH',
         body: { isRead: true, isNew: false },
       }).catch((error) => {
@@ -673,6 +673,9 @@ export function useMailbox() {
 
       if (response) {
         patchEmailInLocalState(email.id, response.email ?? { isRead: true, isNew: false })
+        if (response.remoteSync?.error) {
+          operationNotice.value = `已在本地标记为已读；远端同步失败并已加入重试：${response.remoteSync.error}`
+        }
       }
     }
   }
@@ -855,7 +858,10 @@ export function useMailbox() {
 
   function openComposeDialog() {
     const accountId = selectedAccountId.value ?? accounts.value[0]?.id
-    void navigateTo(accountId ? `/compose?accountId=${encodeURIComponent(accountId)}` : '/compose')
+    void router.push({
+      name: 'compose',
+      query: accountId ? { accountId } : {},
+    })
   }
 
   function resetAdvancedFilters() {
@@ -876,7 +882,7 @@ export function useMailbox() {
       return
     }
 
-    void navigateTo(`/compose?replyTo=${encodeURIComponent(email.id)}`)
+    void router.push({ name: 'compose', query: { replyTo: email.id } })
   }
 
   async function refreshLiveMailboxState() {
@@ -915,7 +921,6 @@ export function useMailbox() {
     selectedEmailId,
     selectedBatchEmailIds,
     selectedFolder,
-    showSettingsOverlay,
     isSyncing,
     operationNotice,
     accountsPending,

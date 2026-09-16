@@ -5,7 +5,7 @@ import type { AccountSummary, EmailListItem, FolderItem } from '~/types/mail'
 
 const props = defineProps<{
   viewTitle: string
-  mailboxView: 'new' | 'all' | 'history' | 'starred'
+  mailboxView: 'new' | 'all' | 'history' | 'starred' | 'sent'
   folders: FolderItem[]
   dedicatedAgentAccounts: AccountSummary[]
   visibleEmails: EmailListItem[]
@@ -67,11 +67,17 @@ function accountDotClass(accountId: string) {
 }
 
 function avatarClass(email: EmailListItem) {
-  return avatarClasses[hashValue(email.fromAddress || email.id) % avatarClasses.length]
+  return avatarClasses[hashValue(correspondent(email) || email.id) % avatarClasses.length]
 }
 
 function avatarLabel(email: EmailListItem) {
-  return (email.fromName || email.fromAddress || '?').trim().slice(0, 1).toUpperCase()
+  return (correspondent(email) || '?').trim().slice(0, 1).toUpperCase()
+}
+
+function correspondent(email: EmailListItem) {
+  return props.mailboxView === 'sent'
+    ? email.to
+    : email.fromName || email.fromAddress
 }
 
 function folderLabel(folder: FolderItem) {
@@ -142,7 +148,7 @@ const isRefreshingWithContent = computed(() => (props.accountsPending || props.e
           <span>{{ props.isRefreshingBootCache ? '恢复后刷新' : '后台刷新' }}</span>
         </div>
       </div>
-      <div class="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
+      <div v-if="mailboxView !== 'sent'" class="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
         <button
           class="inline-flex h-8 shrink-0 items-center rounded-md px-3 text-xs font-medium transition-colors"
           :class="selectedFolder === 'all' ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300' : 'text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-white/10'"
@@ -282,7 +288,7 @@ const isRefreshingWithContent = computed(() => (props.accountsPending || props.e
             <Inbox class="mb-3 size-8 text-muted-foreground" />
             <div class="text-sm font-medium">暂无邮件</div>
             <p class="mt-1 text-pretty text-xs text-muted-foreground">
-              {{ mailboxView === 'history' ? '当前邮箱或文件夹里没有可展示的历史邮件。' : '当前视图没有可展示的邮件。' }}
+              {{ mailboxView === 'history' ? '当前邮箱或文件夹里没有可展示的历史邮件。' : mailboxView === 'sent' ? '尚未同步到已发送邮件。' : '当前视图没有可展示的邮件。' }}
             </p>
           </div>
 
@@ -311,7 +317,7 @@ const isRefreshingWithContent = computed(() => (props.accountsPending || props.e
                   {{ avatarLabel(email) }}
                 </span>
                 <span class="truncate text-[13px]" :class="email.isRead ? 'text-muted-foreground' : 'font-semibold text-foreground'">
-                  {{ email.fromName ?? email.fromAddress }}
+                  {{ mailboxView === 'sent' ? `发给 ${correspondent(email)}` : correspondent(email) }}
                 </span>
               </div>
               <div class="flex shrink-0 items-center gap-2 text-xs tabular-nums text-muted-foreground">

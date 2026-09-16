@@ -68,6 +68,8 @@ export type EmailListItem = {
   subject: string
   fromName?: string | null
   fromAddress: string
+  to: string
+  cc?: string | null
   date: string
   isRead: boolean
   isNew: boolean
