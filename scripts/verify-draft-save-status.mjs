@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 
 const compose = readFileSync('apps/web/src/composables/useCompose.ts', 'utf8')
+  + readFileSync('apps/web/src/composables/compose-utils.ts', 'utf8')
 const page = readFileSync('apps/web/src/pages/compose.vue', 'utf8')
 
 assertIncludes(compose, "const draftSaveStatus = ref<'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'blocked'>('idle')", 'draft save status state')

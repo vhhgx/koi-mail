@@ -7,6 +7,7 @@ function assertIncludes(source, expected, label) {
 }
 
 const mailDetail = readFileSync('apps/web/src/components/mail/MailDetail.vue', 'utf8')
+  + readFileSync('apps/web/src/components/mail/mail-attachment-utils.ts', 'utf8')
 
 assertIncludes(mailDetail, 'const pendingDownload = ref<{', 'pending download state')
 assertIncludes(mailDetail, 'const LARGE_ATTACHMENT_CONFIRM_BYTES = 10 * 1024 * 1024', 'large attachment threshold')

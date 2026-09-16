@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { PrismaClient } from '@prisma/client'
@@ -154,9 +154,8 @@ async function seedData(prisma) {
       contentType: 'text/plain',
       size: 17,
       content: Buffer.from('invoice duplicate'),
-      scanStatus: 'skipped',
-      scanVerdict: 'scanner_unavailable',
-      scanDetail: 'Scanner skipped during runtime verifier',
+      scanStatus: 'clean',
+      scanVerdict: 'local_policy_clean',
     },
   })
   const unavailable = await prisma.mailAttachment.create({
@@ -244,9 +243,9 @@ let prisma = null
 try {
   mkdirSync(env.WEB_DIST_DIR, { recursive: true })
   process.env.DATABASE_URL = databaseUrl
+  writeFileSync(dbPath, '', { flag: 'a' })
   execFileSync('npx', ['prisma', 'db', 'push', '--skip-generate'], {
     env,
-    stdio: 'ignore',
   })
 
   prisma = new PrismaClient()

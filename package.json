@@ -2,9 +2,6 @@
   "name": "email",
   "type": "module",
   "private": true,
-  "bin": {
-    "lumina-agent": "./scripts/lumina-agent.ts"
-  },
   "scripts": {
     "agent": "tsx scripts/lumina-agent.ts",
     "build": "npm run build:split",
@@ -18,11 +15,13 @@
     "typecheck": "npm run typecheck:web && npm run typecheck:api && npm run typecheck:agent-cli",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
+    "db:migrate:deploy": "prisma migrate deploy",
+    "db:migrate:baseline": "prisma migrate resolve --applied 20260830000000_baseline",
     "db:push": "prisma db push",
     "db:studio": "prisma studio",
     "db:seed": "tsx prisma/seed.ts",
     "dev": "concurrently -n api,web -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
-    "dev:api": "PORT=4000 tsx watch apps/api/src/index.ts",
+    "dev:api": "mkdir -p prisma && touch prisma/dev.db && npm run db:migrate:deploy && PORT=4000 tsx watch apps/api/src/index.ts",
     "dev:web": "vite --config apps/web/vite.config.ts --host 0.0.0.0",
     "forward:gateway": "tsx scripts/lumina-forward-gateway.ts",
     "inbound:smtp": "tsx scripts/lumina-inbound-smtp.ts",
@@ -36,12 +35,9 @@
     "verify:agent-cli-mcp-config": "node scripts/verify-agent-cli-mcp-config.mjs",
     "verify:agent-cli-mail-commands": "node scripts/verify-agent-cli-mail-commands.mjs",
     "verify:agent-cli-mail-runtime": "node scripts/verify-agent-cli-mail-runtime.mjs",
-    "verify:agent-mcp-mail-tools": "node scripts/verify-agent-mcp-mail-tools.mjs",
     "verify:agent-mcp-mail-runtime": "node scripts/verify-agent-mcp-mail-runtime.mjs",
     "verify:agent-mail-e2e": "node scripts/verify-agent-mcp-mail-runtime.mjs",
     "verify:lumina-mail-agent-skill": "node scripts/verify-lumina-mail-agent-skill.mjs",
-    "verify:phase5-agent-final": "node scripts/verify-phase5-agent-final.mjs",
-    "verify:phase6-attachment-admin": "node scripts/verify-phase6-attachment-admin.mjs",
     "verify:operational-readiness": "node scripts/verify-operational-readiness.mjs",
     "verify:browser-operational": "node scripts/verify-browser-operational.mjs",
     "verify:sync-policy-runtime": "node scripts/verify-sync-policy-runtime.mjs",
@@ -56,15 +52,10 @@
     "verify:attachment-send-blockers": "node scripts/verify-attachment-send-blockers.mjs",
     "verify:attachment-retry-replace": "node scripts/verify-attachment-retry-replace.mjs",
     "verify:pdf-attachment-metadata": "node scripts/verify-pdf-attachment-metadata.mjs",
-    "verify:mail-attachment-preview": "node scripts/verify-mail-attachment-preview.mjs",
-    "verify:download-all-attachments": "node scripts/verify-download-all-attachments.mjs",
     "verify:attachment-download-confirmation": "node scripts/verify-attachment-download-confirmation.mjs",
-    "verify:attachment-download-audit": "node scripts/verify-attachment-download-audit.mjs",
     "verify:attachment-download-runtime": "node scripts/verify-attachment-download-runtime.mjs",
     "verify:attachment-summary": "node scripts/verify-attachment-summary.mjs",
     "verify:failed-send-recovery": "node scripts/verify-failed-send-recovery.mjs",
-    "verify:send-retry-history": "node scripts/verify-send-retry-history.mjs",
-    "verify:sent-filter": "node scripts/verify-sent-filter.mjs",
     "verify:pdf-send-flow": "node scripts/verify-pdf-send-flow.mjs",
     "verify:rich-text-compose": "node scripts/verify-rich-text-compose.mjs",
     "verify:rich-text-toolbar": "node scripts/verify-rich-text-toolbar.mjs",
@@ -93,7 +84,6 @@
     "class-variance-authority": "^0.7.1",
     "dotenv": "^17.4.2",
     "googleapis": "^173.0.0",
-    "h3": "^2.0.1-rc.22",
     "imapflow": "^1.4.3",
     "koa": "^3.2.1",
     "koa-bodyparser": "^4.4.1",
@@ -125,7 +115,6 @@
     "lucide-vue-next": "^1.0.0",
     "postcss": "^8.5.21",
     "prisma": "^6.11.1",
-    "radix-vue": "^1.9.17",
     "tailwind-merge": "^3.5.0",
     "tailwindcss": "3.4.17",
     "tsx": "^4.16.5",
@@ -133,9 +122,13 @@
     "unplugin-auto-import": "^21.0.0",
     "unplugin-vue-components": "^32.1.0",
     "vite": "^7.3.6",
+    "vitest": "^4.1.11",
     "vue-tsc": "^3.3.7"
   },
   "overrides": {
+    "@prisma/config": {
+      "deepmerge-ts": "8.0.2"
+    },
     "brace-expansion": "^2.1.2",
     "defu": "^6.1.7"
   }

@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -421,7 +421,8 @@ let page = null
 try {
   mkdirSync(downloadDir, { recursive: true })
   mkdirSync(userDataDir, { recursive: true })
-  execFileSync('npx', ['prisma', 'db', 'push', '--skip-generate'], { env, stdio: 'ignore' })
+  writeFileSync(dbPath, '', { flag: 'a' })
+  execFileSync('npx', ['prisma', 'db', 'push', '--skip-generate'], { env })
 
   process.env.DATABASE_URL = databaseUrl
   prisma = new PrismaClient()
@@ -435,7 +436,7 @@ try {
   await requestJson(`${baseUrl}/api/setup`, {
     method: 'POST',
     body: JSON.stringify({
-      email: 'admin@example.com',
+      email: 'browseradmin',
       displayName: 'Browser Verifier Admin',
       password: 'Correct-Horse-Battery-Staple-2026!',
     }),
@@ -456,7 +457,7 @@ try {
 
   await page.navigate(`${baseUrl}/login`)
   await page.waitForText('登录 Lumina Mail')
-  await page.fillByPlaceholder('邮箱', 'admin@example.com')
+  await page.fillByPlaceholder('用户名', 'browseradmin')
   await page.fillByPlaceholder('密码', 'Correct-Horse-Battery-Staple-2026!')
   await page.submitFirstForm()
   await page.waitForExpression("location.pathname !== '/login'", 20000, 'login redirect')
@@ -483,7 +484,11 @@ try {
   await page.waitForText('所有邮箱')
   await page.evaluate(`document.querySelector('[aria-label="关闭邮箱导航"]')?.click()`)
   await page.clickText('Browser operational verifier')
-  await page.waitForText('Attachment admin browser verification')
+  await page.waitForExpression(
+    `document.querySelector('.email-body')?.shadowRoot?.textContent?.includes('Attachment admin browser verification')`,
+    20000,
+    'mail body content in shadow root',
+  )
   const mobileDetailLayout = await page.evaluate(`(() => ({
     viewportWidth: document.documentElement.clientWidth,
     pageWidth: document.documentElement.scrollWidth,
@@ -503,7 +508,10 @@ try {
     const reportResponse = await fetch('/api/admin/attachments/cleanup-report', {
       method: 'POST',
       credentials: 'include',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        'x-lumina-action': 'true',
+      },
       body: JSON.stringify({ dryRun: true }),
     })
     const reportText = await reportResponse.text()

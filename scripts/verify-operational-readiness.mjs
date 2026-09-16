@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -15,21 +15,25 @@ function read(path) {
 
 const rootPkg = JSON.parse(read('package.json'))
 const agentPkg = JSON.parse(read('packages/agent-cli/package.json'))
-const readiness = read('0707-运行态部署与AgentCLI发布收敛清单.md')
-const phase5Plan = read('0706-Phase5与Agent邮箱产品化开发计划.md')
-const progress = read('0704-邮件客户端当前进度与剩余任务.md')
+const readiness = read('docs/0707-运行态部署与AgentCLI发布收敛清单.md')
+const phase5Plan = read('docs/0706-Phase5与Agent邮箱产品化开发计划.md')
+const progress = read('docs/0704-邮件客户端当前进度与剩余任务.md')
 const readme = read('README.md')
-const deployment = read('BACKUP_AND_DEPLOYMENT.md')
+const deployment = read('docs/BACKUP_AND_DEPLOYMENT.md')
 const envExample = read('.env.example')
 const agentPackageVerifier = read('scripts/verify-agent-cli-package.mjs')
-const phase5FinalVerifier = read('scripts/verify-phase5-agent-final.mjs')
-const phase6Verifier = read('scripts/verify-phase6-attachment-admin.mjs')
+const agentMcpVerifier = read('scripts/verify-agent-mcp-mail-runtime.mjs')
+const agentCliVerifier = read('scripts/verify-agent-cli-mail-commands.mjs')
+const agentSkillVerifier = read('scripts/verify-lumina-mail-agent-skill.mjs')
+const attachmentSummaryVerifier = read('scripts/verify-attachment-summary.mjs')
+const attachmentDownloadVerifier = read('scripts/verify-attachment-download-runtime.mjs')
+const pdfSendVerifier = read('scripts/verify-pdf-send-flow.mjs')
 const browserVerifier = read('scripts/verify-browser-operational.mjs')
 const releaseVerifier = read('scripts/verify-release-readiness.mjs')
 const productionOptionalVerifier = read('scripts/verify-production-optional.mjs')
 const realMailVerifier = read('scripts/verify-real-mail.mjs')
 const completionAuditVerifier = read('scripts/verify-completion-audit.mjs')
-const completionAudit = read('0707-Phase5-Agent邮箱完成审计.md')
+const completionAudit = read('docs/0707-Phase5-Agent邮箱完成审计.md')
 
 assert(rootPkg.scripts['verify:operational-readiness'] === 'node scripts/verify-operational-readiness.mjs', 'root verify:operational-readiness script is missing')
 assert(rootPkg.scripts['verify:browser-operational'] === 'node scripts/verify-browser-operational.mjs', 'root verify:browser-operational script is missing')
@@ -72,7 +76,8 @@ for (const envName of [
 }
 
 for (const phrase of [
-  '0707-运行态部署与AgentCLI发布收敛清单.md',
+  'docs/0707-运行态部署与AgentCLI发布收敛清单.md',
+  'docs/BACKUP_AND_DEPLOYMENT.md',
   'ClamAV',
   'cleanup-report',
   'Agent CLI npm 发布前检查',
@@ -83,8 +88,10 @@ for (const phrase of [
 for (const phrase of [
   '0707-运行态部署与AgentCLI发布收敛清单.md',
   'verify:operational-readiness',
-  'verify:phase5-agent-final',
-  'verify:phase6-attachment-admin',
+  'verify:agent-mcp-mail-runtime',
+  'verify:attachment-summary',
+  'verify:attachment-download-runtime',
+  'verify:pdf-send-flow',
   'verify:release-readiness',
   'verify:browser-operational',
   'verify:production-optional',
@@ -131,22 +138,26 @@ for (const phrase of [
   'verify:agent-mcp-mail-runtime',
   'verify:lumina-mail-agent-skill',
 ]) {
-  assertIncludes(phase5FinalVerifier, phrase, `phase5 final verifier ${phrase}`)
+  assert(rootPkg.scripts[phrase], `root script is missing: ${phrase}`)
 }
 
 for (const phrase of [
-  'cleanup-report',
-  'byScanStatus',
-  'byScanVerdict',
-  'rescan',
-  'ClamAV',
+  "router.get('/api/admin/attachments/summary'",
 ]) {
-  assertIncludes(phase6Verifier, phrase, `phase6 verifier ${phrase}`)
+  assertIncludes(attachmentSummaryVerifier, phrase, `attachment summary verifier ${phrase}`)
 }
+
+assertIncludes(agentMcpVerifier, "'tools/call'", 'Agent MCP runtime tool call')
+assertIncludes(agentCliVerifier, 'lumina-agent', 'Agent CLI verifier command')
+assertIncludes(agentSkillVerifier, 'safety', 'Agent Skill safety contract')
+assertIncludes(attachmentDownloadVerifier, 'download-all partial audit', 'attachment download audit coverage')
+assertIncludes(pdfSendVerifier, "router.post('/api/send'", 'PDF send route coverage')
 
 for (const phrase of [
   '--headless=new',
   '/api/admin/attachments/summary',
+  'byScanStatus',
+  'byScanVerdict',
   'attachment-cleanup-preview-',
   'agent-auth/device/start',
   '确认授权',
@@ -158,8 +169,13 @@ for (const phrase of [
 for (const phrase of [
   'verify:production-static',
   'verify:browser-operational',
-  'verify:phase5-agent-final',
-  'verify:phase6-attachment-admin',
+  'verify:agent-mcp-mail-runtime',
+  'verify:agent-cli-login',
+  'verify:agent-cli-mail-commands',
+  'verify:lumina-mail-agent-skill',
+  'verify:attachment-summary',
+  'verify:attachment-download-runtime',
+  'verify:pdf-send-flow',
   'verify:operational-readiness',
   'verify:completion-audit',
   'verify:agent-cli-package',
@@ -194,6 +210,13 @@ for (const phrase of [
 ]) {
   assertIncludes(completionAudit, phrase, `completion audit doc ${phrase}`)
   assertIncludes(completionAuditVerifier, phrase, `completion audit verifier ${phrase}`)
+}
+
+for (const file of ['README.md', ...readdirSync('docs').filter((name) => name.endsWith('.md')).map((name) => `docs/${name}`)]) {
+  const source = read(file)
+  for (const match of source.matchAll(/npm run ([\w:-]+)/g)) {
+    assert(rootPkg.scripts[match[1]], `${file} references missing npm script: ${match[1]}`)
+  }
 }
 
 console.log('operational readiness verification ok')

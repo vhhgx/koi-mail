@@ -236,9 +236,9 @@ let prisma = null
 
 try {
   process.env.DATABASE_URL = databaseUrl
+  writeFileSync(dbPath, '', { flag: 'a' })
   execFileSync('npx', ['prisma', 'db', 'push', '--skip-generate'], {
     env,
-    stdio: 'ignore',
   })
   prisma = new PrismaClient()
   const seeded = await seedRuntimeData(prisma, token)

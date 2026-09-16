@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { PrismaClient } from '@prisma/client'
@@ -120,9 +120,9 @@ try {
   chmodSync(noKeychainPath, 0o700)
 
   process.env.DATABASE_URL = databaseUrl
+  writeFileSync(dbPath, '', { flag: 'a' })
   execFileSync('npx', ['prisma', 'db', 'push', '--skip-generate'], {
     env,
-    stdio: 'ignore',
   })
 
   prisma = new PrismaClient()
@@ -205,7 +205,7 @@ try {
 
   await requestJson(`${baseUrl}/api/agent-auth/device/confirm`, {
     method: 'POST',
-    headers: { cookie },
+    headers: { cookie, 'x-lumina-action': 'true' },
     body: JSON.stringify({
       userCode,
       agentName: 'Verifier Login Agent',

@@ -11,8 +11,8 @@ function assertIncludes(source, expected, label = expected) {
 
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
 const readme = readFileSync('README.md', 'utf8')
-const deployment = readFileSync('BACKUP_AND_DEPLOYMENT.md', 'utf8')
-const readiness = readFileSync('0707-运行态部署与AgentCLI发布收敛清单.md', 'utf8')
+const deployment = readFileSync('docs/BACKUP_AND_DEPLOYMENT.md', 'utf8')
+const readiness = readFileSync('docs/0707-运行态部署与AgentCLI发布收敛清单.md', 'utf8')
 const realMailVerifier = readFileSync('scripts/verify-real-mail.mjs', 'utf8')
 
 assert(pkg.scripts['verify:production-optional'] === 'node scripts/verify-production-optional.mjs', 'root verify:production-optional script is missing')

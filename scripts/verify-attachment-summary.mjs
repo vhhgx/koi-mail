@@ -6,7 +6,7 @@ const settings = readFileSync('apps/web/src/components/settings/SettingsPanel.vu
 assertIncludes(api, "router.get('/api/admin/attachments/summary'", 'admin attachment summary route')
 assertIncludes(api, 'await requireAdmin(ctx)', 'admin guard')
 assertIncludes(api, 'prisma.mailAttachment.count()', 'total attachment count')
-assertIncludes(api, "prisma.mailAttachment.count({ where: { content: { not: null } } })", 'stored attachment count')
+assertIncludes(api, "prisma.mailAttachment.count({ where: { OR: [{ content: { not: null } }, { contentPath: { not: null } }] } })", 'stored attachment count')
 assertIncludes(api, "prisma.mailAttachment.count({ where: { contentType: 'application/pdf' } })", 'pdf attachment count')
 assertIncludes(api, "prisma.mailAttachment.count({ where: { scanStatus: 'infected' } })", 'infected attachment count')
 assertIncludes(api, "prisma.mailAttachment.count({ where: { scanStatus: 'skipped' } })", 'skipped attachment count')

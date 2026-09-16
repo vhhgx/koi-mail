@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:net'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -63,7 +63,8 @@ async function stopProcess(child) {
 }
 
 const dir = mkdtempSync(join(tmpdir(), 'lumina-sync-policy-'))
-const databaseUrl = `file:${join(dir, 'runtime.db')}`
+const dbPath = join(dir, 'runtime.db')
+const databaseUrl = `file:${dbPath}`
 const port = await findAvailablePort()
 const baseUrl = `http://127.0.0.1:${port}`
 const env = {
@@ -85,7 +86,8 @@ let prisma = null
 const serverLogs = []
 
 try {
-  execFileSync('npx', ['prisma', 'db', 'push', '--skip-generate'], { env, stdio: 'ignore' })
+  writeFileSync(dbPath, '', { flag: 'a' })
+  execFileSync('npx', ['prisma', 'db', 'push', '--skip-generate'], { env })
   process.env.DATABASE_URL = databaseUrl
   prisma = new PrismaClient()
   const oauthAccount = await prisma.account.create({
@@ -133,7 +135,7 @@ try {
   assert(setup.response.ok, `setup failed: ${JSON.stringify(setup.body)}`)
   const cookie = (setup.response.headers.get('set-cookie') || '').split(';')[0]
   assert(cookie.includes('lumina_session='), 'setup did not create a session cookie')
-  const headers = { cookie }
+  const headers = { cookie, 'x-lumina-action': 'true' }
 
   const created = await requestJson(`${baseUrl}/api/accounts`, {
     method: 'POST',

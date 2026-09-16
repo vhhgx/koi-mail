@@ -68,8 +68,30 @@ async function main() {
       if (!detail.email.bodyHtml?.includes('very-long-token')) {
         throw new Error('Long text token is missing')
       }
-      if (detail.email.bodyHtml?.includes('style=')) {
-        throw new Error('Inline style was not removed')
+      if (!detail.email.bodyHtml?.includes('style="width: 1200px"')) {
+        throw new Error('Safe table width was not preserved')
+      }
+    })
+
+    await check('hidden preheader and alternate logos stay hidden', async () => {
+      const detail = await request(`/api/emails/${fixture.microsoftEmailId}?loadImages=true`, { cookie })
+      const html = detail.email.bodyHtml ?? ''
+      const preheaderStyle = html.match(/<td[^>]*style="([^"]*)"[^>]*>Hidden preview text<\/td>/)?.[1] ?? ''
+      const expectedPreheaderStyles = ['display: none', 'max-height: 0', 'overflow: hidden', 'opacity: 0']
+      if (!expectedPreheaderStyles.every((declaration) => preheaderStyle.includes(declaration))) {
+        throw new Error('Hidden preheader styles were not preserved')
+      }
+      if (!html.includes('style="display: block"')) {
+        throw new Error('Visible logo display style was not preserved')
+      }
+      if ((html.match(/<img[^>]+style="display: none"/g) ?? []).length !== 2) {
+        throw new Error('Alternate logos were not kept hidden')
+      }
+      if ((html.match(/\/api\/images\/proxy/g) ?? []).length !== 3) {
+        throw new Error('Microsoft-style logo URLs were not rewritten to the image proxy')
+      }
+      if (html.includes('background-image') || html.includes('position:')) {
+        throw new Error('Dangerous or layout-breaking styles survived sanitizing')
       }
     })
 
@@ -133,11 +155,13 @@ async function login() {
 }
 
 async function request(path, options = {}) {
+  const method = options.method || 'GET'
   const response = await fetch(`${baseUrl}${path}`, {
-    method: options.method || 'GET',
+    method,
     headers: {
       ...(options.cookie ? { cookie: options.cookie } : {}),
       ...(options.body ? { 'content-type': 'application/json' } : {}),
+      ...(['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase()) ? { 'x-lumina-action': 'true' } : {}),
     },
     body: options.body,
   })
@@ -217,6 +241,9 @@ async function createFixtures() {
   }
   const remoteUrl = 'https://images.example.test/banner.png'
   const localhostUrl = 'http://127.0.0.1/private.png'
+  const microsoftLogoUrl = 'https://images.example.test/microsoft-logo.png'
+  const microsoftDarkLogoUrl = 'https://images.example.test/microsoft-logo-dark.png'
+  const microsoftLightLogoUrl = 'https://images.example.test/microsoft-logo-light.png'
   const cidDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lwW1WQAAAABJRU5ErkJggg=='
 
   const plain = await prisma.email.create({
@@ -300,6 +327,29 @@ async function createFixtures() {
       remoteImagesJson: JSON.stringify([{ url: localhostUrl }]),
     },
   })
+  const microsoft = await prisma.email.create({
+    data: {
+      ...common,
+      uid: 7,
+      messageId: `<${marker}-microsoft@example.test>`,
+      subject: 'Microsoft-style rendering fixture',
+      fromName: 'Microsoft',
+      fromAddress: 'msa@communication.microsoft.com',
+      snippet: 'Hidden preview text',
+      bodyText: 'Microsoft-style rendering fixture',
+      bodyHtml: [
+        '<table><tr><td style="font-size:0;line-height:0;max-height:0;opacity:0;overflow:hidden;mso-hide:all;display:none;background-image:url(https://tracking.example.test/pixel);position:fixed">Hidden preview text</td></tr></table>',
+        `<img src="${microsoftLogoUrl}" alt="Microsoft" width="113" height="24" style="display:block;border-width:0;border:0">`,
+        `<img src="${microsoftDarkLogoUrl}" alt="Microsoft dark" width="113" height="24" style="display:none;background-image:url(https://tracking.example.test/pixel)">`,
+        `<img src="${microsoftLightLogoUrl}" alt="Microsoft light" width="113" height="24" style="display: none;position:fixed">`,
+      ].join(''),
+      remoteImagesJson: JSON.stringify([
+        { url: microsoftLogoUrl },
+        { url: microsoftDarkLogoUrl },
+        { url: microsoftLightLogoUrl },
+      ]),
+    },
+  })
 
   return {
     accountId: account.id,
@@ -309,6 +359,7 @@ async function createFixtures() {
     cidImageEmailId: cid.id,
     tableEmailId: table.id,
     localhostImageEmailId: localhost.id,
+    microsoftEmailId: microsoft.id,
   }
 }
 

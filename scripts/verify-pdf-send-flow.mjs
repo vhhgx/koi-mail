@@ -3,6 +3,7 @@ import { PrismaClient } from '@prisma/client'
 
 const api = readFileSync('apps/api/src/index.ts', 'utf8')
 const compose = readFileSync('apps/web/src/composables/useCompose.ts', 'utf8')
+  + readFileSync('apps/web/src/composables/compose-utils.ts', 'utf8')
 const form = readFileSync('apps/web/src/components/compose/ComposeForm.vue', 'utf8')
 const sentList = readFileSync('apps/web/src/components/compose/SentList.vue', 'utf8')
 const types = readFileSync('apps/web/src/types/mail.ts', 'utf8')
