@@ -7,9 +7,9 @@
           <p class="text-sm text-muted-foreground">创建 Agent 应用、分配邮箱权限，并生成 API key。</p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <Button as="a" href="/admin/audit" variant="outline" class="h-9 rounded-lg">审计日志</Button>
-          <Button as="a" href="/admin/users" variant="outline" class="h-9 rounded-lg">用户管理</Button>
-          <Button as="a" href="/" variant="outline" class="h-9 rounded-lg">返回邮件</Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'admin-audit' }">审计日志</RouterLink></Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'admin-users' }">用户管理</RouterLink></Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'mailbox' }">返回邮件</RouterLink></Button>
         </div>
       </div>
 

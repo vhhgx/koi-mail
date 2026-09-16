@@ -7,9 +7,9 @@
           <p class="text-sm text-muted-foreground">管理员创建用户，并按邮箱分配读写和发信权限。</p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <Button as="a" href="/admin/authorizations" variant="outline" class="h-9 rounded-lg">授权视图</Button>
-          <Button as="a" href="/admin/groups" variant="outline" class="h-9 rounded-lg">用户组</Button>
-          <Button as="a" href="/" variant="outline" class="h-9 rounded-lg">返回邮件</Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'admin-authorizations' }">授权视图</RouterLink></Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'admin-groups' }">用户组</RouterLink></Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'mailbox' }">返回邮件</RouterLink></Button>
         </div>
       </div>
 

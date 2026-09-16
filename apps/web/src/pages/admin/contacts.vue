@@ -13,7 +13,7 @@ const form = reactive({
   scope: 'shared' as 'personal' | 'shared',
 })
 
-const { data, pending, refresh } = await useFetch<{ contacts: ContactItem[] }>('/api/admin/contacts', {
+const { data, pending, refresh } = useFetch<{ contacts: ContactItem[] }>('/api/admin/contacts', {
   query: computed(() => ({
     scope: scopeFilter.value,
     q: search.value || undefined,
@@ -95,8 +95,8 @@ function getErrorMessage(error: unknown) {
           <p class="text-sm text-muted-foreground">维护共享联系人，查看用户从历史邮件导入的个人联系人。</p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <Button as="a" href="/admin/users" variant="outline" class="h-9 rounded-xl">用户管理</Button>
-          <Button as="a" href="/" variant="outline" class="h-9 rounded-xl">返回邮件</Button>
+          <Button as-child variant="outline" class="h-9 rounded-xl"><RouterLink :to="{ name: 'admin-users' }">用户管理</RouterLink></Button>
+          <Button as-child variant="outline" class="h-9 rounded-xl"><RouterLink :to="{ name: 'mailbox' }">返回邮件</RouterLink></Button>
         </div>
       </div>
 

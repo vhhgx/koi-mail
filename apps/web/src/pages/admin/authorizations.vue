@@ -7,9 +7,9 @@
           <p class="text-sm text-muted-foreground">按用户或邮箱查看直接授权、用户组继承和管理员默认权限。</p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <Button as="a" href="/admin/users" variant="outline" class="h-9 rounded-lg">用户管理</Button>
-          <Button as="a" href="/admin/groups" variant="outline" class="h-9 rounded-lg">用户组</Button>
-          <Button as="a" href="/" variant="outline" class="h-9 rounded-lg">返回邮件</Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'admin-users' }">用户管理</RouterLink></Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'admin-groups' }">用户组</RouterLink></Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'mailbox' }">返回邮件</RouterLink></Button>
         </div>
       </div>
 

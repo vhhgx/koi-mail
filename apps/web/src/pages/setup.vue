@@ -1,9 +1,10 @@
 <script setup lang="ts">
-const email = ref('')
+const username = ref('')
 const displayName = ref('')
 const password = ref('')
 const errorMessage = ref('')
 const isSubmitting = ref(false)
+const router = useRouter()
 
 async function setup() {
   errorMessage.value = ''
@@ -12,13 +13,13 @@ async function setup() {
     const response = await $fetch<{ user: unknown }>('/api/setup', {
       method: 'POST',
       body: {
-        email: email.value,
+        email: username.value,
         displayName: displayName.value,
         password: password.value,
       },
     })
     useState('auth-me').value = { user: response.user, setupRequired: false }
-    await navigateTo('/')
+    await router.push({ name: 'mailbox' })
   } catch (error) {
     errorMessage.value = getErrorMessage(error)
   } finally {
@@ -36,7 +37,7 @@ async function setup() {
       </div>
 
       <div class="space-y-3">
-        <Input v-model="email" type="email" autocomplete="email" class="h-11" placeholder="管理员邮箱" />
+        <Input v-model="username" type="text" autocomplete="username" class="h-11" placeholder="管理员用户名" />
         <Input v-model="displayName" class="h-11" placeholder="显示名称" />
         <Input v-model="password" type="password" autocomplete="new-password" class="h-11" placeholder="至少 12 位，包含大小写/数字/符号中的 3 类" />
       </div>

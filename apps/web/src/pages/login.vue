@@ -1,9 +1,10 @@
 <script setup lang="ts">
-const email = ref('')
+const username = ref('')
 const password = ref('')
 const errorMessage = ref('')
 const isSubmitting = ref(false)
 const route = useRoute()
+const router = useRouter()
 
 async function login() {
   errorMessage.value = ''
@@ -12,15 +13,17 @@ async function login() {
     const response = await $fetch<{ user: unknown }>('/api/auth/login', {
       method: 'POST',
       body: {
-        email: email.value,
+        email: username.value,
         password: password.value,
       },
     })
     useState('auth-me').value = { user: response.user, setupRequired: false }
-    const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
+    const redirect = typeof route.query.redirect === 'string'
+      && route.query.redirect.startsWith('/')
+      && !route.query.redirect.startsWith('//')
       ? route.query.redirect
       : '/'
-    await navigateTo(redirect)
+    await router.push(redirect)
   } catch (error) {
     errorMessage.value = getErrorMessage(error)
   } finally {
@@ -38,7 +41,7 @@ async function login() {
       </div>
 
       <div class="space-y-3">
-        <Input v-model="email" type="email" autocomplete="email" class="h-11" placeholder="邮箱" />
+        <Input v-model="username" type="text" autocomplete="username" class="h-11" placeholder="用户名" />
         <Input v-model="password" type="password" autocomplete="current-password" class="h-11" placeholder="密码" />
       </div>
 

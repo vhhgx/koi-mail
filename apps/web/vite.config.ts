@@ -4,7 +4,7 @@ import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
 import { fileURLToPath, URL } from 'node:url'
 
-const allowedHosts = (process.env.VITE_ALLOWED_HOSTS ?? 'nas.vhhg.pub')
+const allowedHosts = (process.env.VITE_ALLOWED_HOSTS ?? 'localhost,127.0.0.1')
   .split(',')
   .map((host) => host.trim())
   .filter(Boolean)
@@ -32,7 +32,6 @@ export default defineConfig({
           ],
           '#nuxt-compat': [
             '$fetch',
-            'navigateTo',
             'refreshNuxtData',
             'useAsyncData',
             'useFetch',

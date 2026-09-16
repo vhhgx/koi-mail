@@ -7,9 +7,9 @@
           <p class="text-sm text-muted-foreground">把邮箱权限分配给用户组，普通用户会继承所在组的授权。</p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <Button as="a" href="/admin/users" variant="outline" class="h-9 rounded-lg">用户管理</Button>
-          <Button as="a" href="/admin/authorizations" variant="outline" class="h-9 rounded-lg">授权视图</Button>
-          <Button as="a" href="/" variant="outline" class="h-9 rounded-lg">返回邮件</Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'admin-users' }">用户管理</RouterLink></Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'admin-authorizations' }">授权视图</RouterLink></Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'mailbox' }">返回邮件</RouterLink></Button>
         </div>
       </div>
 

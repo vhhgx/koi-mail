@@ -7,9 +7,9 @@
           <p class="text-sm text-muted-foreground">查看用户、邮箱和 Agent 的关键操作记录。</p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <Button as="a" href="/admin/agents" variant="outline" class="h-9 rounded-lg">Agent 管理</Button>
-          <Button as="a" href="/admin/users" variant="outline" class="h-9 rounded-lg">用户管理</Button>
-          <Button as="a" href="/" variant="outline" class="h-9 rounded-lg">返回邮件</Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'admin-agents' }">Agent 管理</RouterLink></Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'admin-users' }">用户管理</RouterLink></Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'mailbox' }">返回邮件</RouterLink></Button>
         </div>
       </div>
 

@@ -1,5 +1,4 @@
-import { isRef, ref, toValue, watch, type Ref } from 'vue'
-import type { Router, RouteLocationRaw } from 'vue-router'
+import { getCurrentScope, isRef, onScopeDispose, ref, toValue, watch, type Ref } from 'vue'
 
 // Temporary migration bridge for the former Nuxt SPA code.
 // Keep this file small: new Vue code should prefer explicit router/API helpers.
@@ -28,11 +27,6 @@ type AsyncDataResult<T> = {
 
 const states = new Map<string, Ref<unknown>>()
 const refreshers = new Map<string, Set<() => Promise<unknown>>>()
-let activeRouter: Router | null = null
-
-export function setCompatRouter(router: Router) {
-  activeRouter = router
-}
 
 export function useState<T>(key: string, init?: () => T): Ref<T> {
   if (!states.has(key)) {
@@ -40,19 +34,6 @@ export function useState<T>(key: string, init?: () => T): Ref<T> {
   }
 
   return states.get(key) as Ref<T>
-}
-
-export async function navigateTo(target: string | RouteLocationRaw) {
-  if (typeof target === 'string' && /^(https?:)?\/\//.test(target)) {
-    window.location.href = target
-    return
-  }
-
-  if (!activeRouter) {
-    throw new Error('Router is not initialized')
-  }
-
-  await activeRouter.push(target)
 }
 
 export async function refreshNuxtData(key?: string) {
@@ -113,9 +94,15 @@ function createAsyncData<T>(
     const keyRefreshers = refreshers.get(key) ?? new Set()
     keyRefreshers.add(refresh as () => Promise<unknown>)
     refreshers.set(key, keyRefreshers)
+    if (getCurrentScope()) {
+      onScopeDispose(() => {
+        keyRefreshers.delete(refresh as () => Promise<unknown>)
+        if (!keyRefreshers.size) refreshers.delete(key)
+      })
+    }
   }
 
-  const initial = refresh().catch(() => undefined)
+  void refresh().catch(() => undefined)
 
   if (options.watch?.length) {
     watch(options.watch as never[], () => {
@@ -129,13 +116,6 @@ function createAsyncData<T>(
     error,
     refresh,
   }
-  Object.defineProperty(result, 'then', {
-    enumerable: false,
-    value(onfulfilled?: (value: AsyncDataResult<T>) => unknown, onrejected?: (reason: unknown) => unknown) {
-      return initial.then(() => result).then(onfulfilled, onrejected)
-    },
-  })
-
   return result
 }
 

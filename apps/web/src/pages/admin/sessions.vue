@@ -7,9 +7,9 @@
           <p class="text-sm text-muted-foreground">查看用户当前登录会话，并强制下线异常或过期设备。</p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <Button as="a" href="/admin/users" variant="outline" class="h-9 rounded-lg">用户管理</Button>
-          <Button as="a" href="/admin/audit" variant="outline" class="h-9 rounded-lg">审计日志</Button>
-          <Button as="a" href="/" variant="outline" class="h-9 rounded-lg">返回邮件</Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'admin-users' }">用户管理</RouterLink></Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'admin-audit' }">审计日志</RouterLink></Button>
+          <Button as-child variant="outline" class="h-9 rounded-lg"><RouterLink :to="{ name: 'mailbox' }">返回邮件</RouterLink></Button>
         </div>
       </div>
 
