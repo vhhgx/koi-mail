@@ -333,6 +333,7 @@ model LoginAttempt {
   @@index([emailHash, createdAt(sort: Desc)])
   @@index([ipHash, createdAt(sort: Desc)])
   @@index([status, createdAt(sort: Desc)])
+  @@index([createdAt])
 }
 
 model UserMailboxPermission {
@@ -588,6 +589,7 @@ model Email {
   agentTicketNote         String?
   agentTicketClosedReason String?
   agentTicketSlaAt        DateTime?
+  assignmentSourceEmailId String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -599,12 +601,14 @@ model Email {
 
   @@unique([accountId, folder, uid])
   @@index([accountId, date(sort: Desc)])
+  @@index([accountId, folder, isDeleted, date(sort: Desc)])
   @@index([isNew, date(sort: Desc)])
   @@index([accountId, isDeleted, isRead, date(sort: Desc)])
   @@index([accountId, agentTicketStatus])
   @@index([agentTicketSlaAt])
   @@index([messageId])
   @@index([inReplyTo])
+  @@index([assignmentSourceEmailId])
 }
 
 model SyncLog {
@@ -638,6 +642,20 @@ model SyncCursor {
   @@index([accountId, updatedAt(sort: Desc)])
 }
 
+model SyncLease {
+  key       String   @id
+  ownerId   String
+  accountId String
+  folder    String
+  mode      String
+  startedAt DateTime @default(now())
+  expiresAt DateTime
+  updatedAt DateTime @updatedAt
+
+  @@index([accountId, expiresAt])
+  @@index([expiresAt])
+}
+
 model SentMessage {
   id        String   @id @default(cuid())
   accountId String
@@ -657,6 +675,7 @@ model SentMessage {
   attempts    SentMessageAttempt[]
 
   @@index([accountId, sentAt(sort: Desc)])
+  @@index([messageId])
 }
 
 model SentMessageAttempt {
@@ -709,6 +728,7 @@ model MailAttachment {
   contentType    String
   size           Int
   content        Bytes?
+  contentPath    String?
   contentHash    String?
   scanStatus     String   @default("pending") // pending, clean, infected, skipped
   scanVerdict    String?
