@@ -1,6 +1,7 @@
 import { syncAllAccounts } from './real-mail.js'
 import { getCachedSystemSettings } from './system-settings.js'
 import { prisma } from './prisma.js'
+import { emitMailEvent } from './mail-events.js'
 
 type SchedulerRunStatus = 'success' | 'error' | 'skipped'
 
@@ -88,6 +89,14 @@ export async function runScheduledSync() {
     const results = await syncAllAccounts('scheduled')
     scheduler.lastStatus = 'success'
     scheduler.lastResultCount = results.length
+    for (const item of results) {
+      if (item && typeof item === 'object' && 'accountId' in item && typeof item.accountId === 'string') {
+        const newCount = 'newCount' in item && typeof item.newCount === 'number' ? item.newCount : 0
+        if (newCount > 0) {
+          emitMailEvent({ type: 'synced', accountId: item.accountId, newCount })
+        }
+      }
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Scheduled sync failed'
     scheduler.lastStatus = 'error'
@@ -104,13 +113,15 @@ export async function runScheduledSync() {
 
 export function getMailSchedulerState() {
   scheduler.intervalMs = getConfiguredIntervalMs()
-  scheduler.enabled = process.env.DISABLE_MAIL_SCHEDULER !== 'true' && Boolean(scheduler.timer)
+  const active = process.env.DISABLE_MAIL_SCHEDULER !== 'true'
+    && scheduler.enabled
+    && (Boolean(scheduler.timer) || scheduler.running)
 
-  if (!scheduler.enabled) {
-    scheduler.nextRunAt = undefined
+  return {
+    ...serializeMailSchedulerState(),
+    enabled: active,
+    nextRunAt: active ? scheduler.nextRunAt : undefined,
   }
-
-  return serializeMailSchedulerState()
 }
 
 function serializeMailSchedulerState() {

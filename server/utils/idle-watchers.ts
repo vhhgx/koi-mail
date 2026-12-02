@@ -2,6 +2,7 @@ import type { ImapFlow } from 'imapflow'
 import { prisma } from './prisma.js'
 import { createImapClient, isDemoAccount, syncAccount } from './real-mail.js'
 import { createApiError } from './route-errors.js'
+import { emitMailEvent } from './mail-events.js'
 
 type WatcherStatus = 'starting' | 'idle' | 'reconnecting' | 'stopped' | 'error'
 
@@ -181,17 +182,55 @@ async function runWatcher(state: WatcherState) {
       state.lastError = undefined
       state.reconnectAttempts = 0
 
-      client.on('exists', async () => {
-        state.lastEventAt = new Date()
-        await syncAccount(state.accountId, 'idle')
+      let syncInFlight = false
+      let syncPending = false
+
+      const triggerIdleSync = async () => {
+        if (syncInFlight) {
+          syncPending = true
+          return
+        }
+        syncInFlight = true
+        try {
+          do {
+            syncPending = false
+            state.lastEventAt = new Date()
+            const result = await syncAccount(state.accountId, 'idle')
+            const newCount = typeof result?.newCount === 'number' ? result.newCount : 1
+            emitMailEvent({ type: 'synced', accountId: state.accountId, newCount })
+          } while (syncPending && !state.stopRequested)
+        } catch (error) {
+          state.lastError = error instanceof Error ? error.message : 'IDLE sync failed'
+        } finally {
+          syncInFlight = false
+        }
+      }
+
+      client.on('exists', () => {
+        void triggerIdleSync()
       })
 
       while (!state.stopRequested) {
+        if (!client.usable) {
+          throw new Error('IMAP IDLE connection closed')
+        }
         const idle = (client as unknown as { idle?: () => Promise<unknown> }).idle
         if (idle) {
-          await idle.call(client)
+          // Bound each IDLE cycle to 120s so NAT/Chinese IMAP servers cannot silently half-close the socket.
+          await Promise.race([
+            idle.call(client),
+            delay(120_000),
+          ])
+          if (!state.stopRequested && client.usable) {
+            await client.noop().catch(() => {
+              throw new Error('IMAP keepalive NOOP failed')
+            })
+          }
         } else {
-          await delay(60_000)
+          await delay(30_000)
+          if (!state.stopRequested) {
+            await triggerIdleSync()
+          }
         }
       }
     } catch (error) {

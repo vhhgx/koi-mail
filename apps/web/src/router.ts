@@ -44,10 +44,14 @@ router.beforeEach(async (to) => {
   let auth = authState.value
 
   if (!auth) {
-    auth = await $fetch<AuthMe>('/api/auth/me', {
-      credentials: 'include',
-    }).catch(() => ({ user: null, setupRequired: false }))
-    authState.value = auth
+    try {
+      auth = await $fetch<AuthMe>('/api/auth/me', {
+        credentials: 'include',
+      })
+      authState.value = auth
+    } catch {
+      auth = { user: null, setupRequired: false }
+    }
   }
 
   const user = auth?.user ?? null

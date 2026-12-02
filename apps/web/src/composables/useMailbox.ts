@@ -912,6 +912,21 @@ export function useMailbox() {
     immediate: false,
   })
 
+  if (import.meta.client) {
+    let eventSource: EventSource | null = null
+    onMounted(() => {
+      if (typeof EventSource === 'undefined') return
+      eventSource = new EventSource('/api/events', { withCredentials: true })
+      eventSource.addEventListener('mail', () => {
+        void refreshLiveMailboxState()
+      })
+    })
+    onBeforeUnmount(() => {
+      eventSource?.close()
+      eventSource = null
+    })
+  }
+
   return {
     searchInput,
     advancedFilters,
