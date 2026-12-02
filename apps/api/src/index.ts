@@ -29,6 +29,12 @@ import {
 } from '../../../server/utils/sent-messages.js'
 import { buildStoredZip, uniqueZipEntryName, type StoredZipEntry } from '../../../server/utils/zip.js'
 import {
+  buildEmailEml,
+  exportUserData,
+  importUserData,
+  normalizeRequestedModules,
+} from '../../../server/utils/data-transfer.js'
+import {
   listIdleWatchers,
   startAllIdleWatchers,
   startIdleWatcher,
@@ -36,6 +42,7 @@ import {
   stopIdleWatcher,
 } from '../../../server/utils/idle-watchers.js'
 import { getMailSchedulerState, startMailScheduler, stopMailScheduler } from '../../../server/utils/mail-scheduler.js'
+import { subscribeMailEvents } from '../../../server/utils/mail-events.js'
 import { refreshSystemSettingsCache } from '../../../server/utils/system-settings.js'
 import { findNewRecipientDomains } from '../../../server/utils/recipient-risk.js'
 import { getRemoteImageCacheState, recordRemoteImageFailure, storeRemoteImageSuccess } from '../../../server/utils/remote-image-cache.js'
@@ -245,6 +252,7 @@ router.post('/api/setup', async (ctx) => {
 })
 
 router.post('/api/agent-auth/device/start', async (ctx) => {
+  assertAgentDeviceStartRateLimitLocal(getRequestIp(ctx))
   const body = asOptionalRecord(ctx.request.body)
   const codes = createAgentDeviceCodesLocal()
   const expiresAt = new Date(Date.now() + AGENT_DEVICE_AUTH_TTL_MS)
@@ -339,9 +347,17 @@ router.get('/api/agent-auth/device/poll', async (ctx) => {
   }
 
   if (authorization.status === 'approved') {
+    const claimedToken = claimAgentDeviceTokenLocal(authorization.id)
+    if (!claimedToken) {
+      throw createHttpError(410, '授权凭据已被领取或已过期，请重新发起授权', 'AGENT_DEVICE_TOKEN_CONSUMED')
+    }
+    await prisma.agentDeviceAuthorization.update({
+      where: { id: authorization.id },
+      data: { status: 'claimed' },
+    }).catch(() => undefined)
     ctx.body = {
       status: 'approved',
-      token: tokenFromAgentDeviceCodeHashLocal(deviceCodeHash),
+      token: claimedToken,
       mode: authorization.requestedMode,
       previousCredentialId: authorization.previousCredentialId,
       agent: authorization.agentApp
@@ -679,10 +695,56 @@ router.get('/api/accounts', async (ctx) => {
   }
 })
 
+router.get('/api/events', async (ctx) => {
+  const user = await requireUser(ctx)
+  const authorizedIds = user.role === 'admin'
+    ? null
+    : new Set(await getAuthorizedAccountIds(user))
+
+  ctx.respond = false
+  ctx.res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache, no-transform',
+    connection: 'keep-alive',
+    'x-accel-buffering': 'no',
+  })
+  ctx.res.write(': connected\n\n')
+
+  const unsubscribe = subscribeMailEvents((event) => {
+    if (authorizedIds && !authorizedIds.has(event.accountId)) return
+    try {
+      ctx.res.write(`event: mail\ndata: ${JSON.stringify(event)}\n\n`)
+    } catch {
+      // Client disconnected.
+    }
+  })
+
+  const keepalive = setInterval(() => {
+    try {
+      ctx.res.write(': keepalive\n\n')
+    } catch {
+      // Client disconnected.
+    }
+  }, 25_000)
+  keepalive.unref?.()
+
+  const cleanup = () => {
+    clearInterval(keepalive)
+    unsubscribe()
+  }
+  ctx.req.once('close', cleanup)
+  ctx.res.once('close', cleanup)
+})
+
 router.post('/api/accounts', async (ctx) => {
   const admin = await requireAdmin(ctx)
   const payload = normalizeAccountCreatePayload(ctx.request.body)
   const account = await createPasswordAccount(payload)
+
+  if (account.syncEnabled && account.idleEnabled && process.env.DISABLE_MAIL_IDLE_WATCHERS !== 'true') {
+    void startIdleWatcher(account.id).catch(() => undefined)
+  }
+  startMailScheduler()
 
   await writeAuditLog(ctx, {
     actorType: 'user',
@@ -4062,7 +4124,10 @@ function setRemoteImageResponse(ctx: Koa.Context, contentType: string, content: 
   ctx.body = content
 }
 
-router.post('/api/attachments', upload.single('file'), async (ctx) => {
+router.post('/api/attachments', async (ctx, next) => {
+  await requireUser(ctx)
+  await next()
+}, upload.single('file'), async (ctx) => {
   const file = (ctx as Koa.Context & { file?: UploadedFile }).file
   const body = asOptionalRecord(ctx.request.body)
   const accountId = normalizeOptionalId(body.accountId, 'accountId') ?? ''
@@ -4250,7 +4315,7 @@ router.get('/api/attachments/:id', async (ctx) => {
     const contentType = attachment.contentType || 'application/octet-stream'
     const wantsPreview = ctx.query.preview === '1' || ctx.query.preview === 'true'
     ctx.set('content-type', contentType)
-    ctx.set('content-length', String(attachment.size))
+    ctx.set('content-length', String(content.length))
     ctx.set('content-disposition', wantsPreview && isPreviewSafeContentType(contentType)
       ? buildInlineContentDisposition(attachment.filename)
       : buildContentDisposition(attachment.filename))
@@ -4535,6 +4600,117 @@ async function searchEmailIdsLocal(search: string, limit: number) {
     return null
   }
 }
+
+router.post('/api/data/export', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canRead')
+  const modules = normalizeRequestedModules(body.modules, user.role === 'admin')
+  const includeCredentials = body.includeCredentials === true
+  const passphrase = typeof body.passphrase === 'string' ? body.passphrase : ''
+
+  try {
+    const backup = await exportUserData({
+      user: { id: user.id, email: user.email, role: user.role },
+      authorizedAccountIds: authorizedAccountIds ?? [],
+      modules,
+      includeCredentials,
+      passphrase,
+    })
+
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'data.export',
+      metadata: {
+        modules: backup.modules,
+        scope: backup.scope,
+        hasEncryptedCredentials: backup.hasEncryptedCredentials,
+      },
+    })
+
+    ctx.body = { backup }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'DATA_EXPORT_FAILED')
+  }
+})
+
+router.post('/api/data/import', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  const dryRun = body.dryRun !== false
+  const conflictMode = body.conflictMode === 'overwrite' ? 'overwrite' : 'skip'
+  const passphrase = typeof body.passphrase === 'string' ? body.passphrase : ''
+  const selectedModules = Array.isArray(body.modules)
+    ? normalizeRequestedModules(body.modules, user.role === 'admin')
+    : undefined
+
+  try {
+    const summary = await importUserData({
+      user: { id: user.id, email: user.email, role: user.role },
+      payload: body.backup,
+      dryRun,
+      conflictMode,
+      passphrase,
+      selectedModules,
+    })
+
+    if (!dryRun) {
+      await writeAuditLog(ctx, {
+        actorType: 'user',
+        actorId: user.id,
+        actorEmail: user.email,
+        action: 'data.import',
+        metadata: {
+          conflictMode,
+          modules: summary.modules,
+          decryptedCredentialsCount: summary.decryptedCredentialsCount,
+          warningsCount: summary.warnings.length,
+        },
+      })
+    }
+
+    ctx.body = { summary }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'DATA_IMPORT_FAILED')
+  }
+})
+
+router.get('/api/emails/:id/eml', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  if (!id) {
+    throw createHttpError(400, '邮件 ID 不能为空', 'EMAIL_ID_REQUIRED')
+  }
+
+  const { user } = await requireEmailPermission(ctx, id, 'canRead')
+  const email = await prisma.email.findUnique({
+    where: { id },
+    include: {
+      attachments: true,
+    },
+  })
+  if (!email) {
+    throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+  }
+
+  const eml = await buildEmailEml(email)
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'email.export_eml',
+    targetType: 'email',
+    targetId: email.id,
+    accountId: email.accountId,
+    metadata: { filename: eml.filename, bytes: eml.content.length },
+  })
+
+  ctx.set('content-type', 'message/rfc822; charset=utf-8')
+  ctx.set('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(eml.filename)}`)
+  ctx.set('content-length', String(eml.content.length))
+  ctx.body = eml.content
+})
 
 router.get('/api/emails/:id', async (ctx) => {
   const id = String(ctx.params.id || '')
@@ -8324,8 +8500,37 @@ function hashAgentUserCodeLocal(userCode: string) {
   return createHash('sha256').update(`user:${normalizeAgentUserCodeLocal(userCode)}`).digest('hex')
 }
 
-function tokenFromAgentDeviceCodeHashLocal(deviceCodeHash: string) {
-  return `lm_${deviceCodeHash}`
+const pendingAgentDeviceTokens = new Map<string, { token: string, expiresAt: number }>()
+const agentDeviceStartHits = new Map<string, number[]>()
+
+function assertAgentDeviceStartRateLimitLocal(ip: string | null) {
+  const key = ip || 'unknown'
+  const now = Date.now()
+  const windowMs = 10 * 60 * 1000
+  const recent = (agentDeviceStartHits.get(key) ?? []).filter((ts) => now - ts < windowMs)
+  if (recent.length >= 20) {
+    throw createHttpError(429, '设备授权请求过于频繁，请稍后再试', 'AGENT_DEVICE_START_RATE_LIMITED')
+  }
+  recent.push(now)
+  agentDeviceStartHits.set(key, recent)
+}
+
+function issueAgentDeviceTokenLocal(authorizationId: string) {
+  const token = `lm_${randomBytes(24).toString('hex')}`
+  const expiresAt = Date.now() + AGENT_DEVICE_AUTH_TTL_MS
+  pendingAgentDeviceTokens.set(authorizationId, { token, expiresAt })
+  return token
+}
+
+function claimAgentDeviceTokenLocal(authorizationId: string) {
+  const now = Date.now()
+  for (const [id, entry] of pendingAgentDeviceTokens.entries()) {
+    if (entry.expiresAt <= now) pendingAgentDeviceTokens.delete(id)
+  }
+  const entry = pendingAgentDeviceTokens.get(authorizationId)
+  if (!entry || entry.expiresAt <= now) return null
+  pendingAgentDeviceTokens.delete(authorizationId)
+  return entry.token
 }
 
 function normalizeAgentUserCodeLocal(value: string) {
@@ -8506,7 +8711,7 @@ async function approveDeviceAuthorizationLocal(ctx: Koa.Context, user: AuthUser,
     throw error
   }))
   const agentName = normalizeOptionalPlainText(input.agentName, 'Agent 名称', 120) || authorization.requestedAgentName
-  const agentToken = tokenFromAgentDeviceCodeHashLocal(authorization.deviceCodeHash)
+  const agentToken = issueAgentDeviceTokenLocal(authorization.id)
   const previousCredential = authorization.requestedMode === 'reauthorize' && authorization.previousCredentialId
     ? await prisma.agentCredential.findUnique({
         where: { id: authorization.previousCredentialId },
@@ -9658,16 +9863,16 @@ function scanAttachmentWithLocalPolicy(filename: string, contentType: string, co
 
   const extension = getAttachmentFileExtension(filename)
   const normalizedContentType = contentType.toLowerCase()
-  const dangerousExtensions = new Set(['app', 'bat', 'cmd', 'com', 'cpl', 'dll', 'dmg', 'exe', 'hta', 'jar', 'js', 'jse', 'lnk', 'msi', 'ps1', 'scr', 'sh', 'vbs', 'wsf'])
+  const blockedExecutableExtensions = new Set(['com', 'cpl', 'dll', 'exe', 'hta', 'jse', 'lnk', 'msi', 'pif', 'scr', 'vbs', 'wsf'])
   if (
-    dangerousExtensions.has(extension)
+    blockedExecutableExtensions.has(extension)
     || normalizedContentType.startsWith('application/x-msdownload')
     || normalizedContentType.startsWith('application/x-msdos-program')
   ) {
     return {
       scanStatus: 'infected',
       scanVerdict: 'blocked_file_type',
-      scanDetail: '附件类型属于可执行或脚本类高风险文件',
+      scanDetail: '附件属于高危可执行程序，已被安全策略拦截',
       scannedAt,
     }
   }
@@ -10506,10 +10711,12 @@ function isPrismaErrorCode(error: unknown, code: string) {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code
 }
 
+const TSX_CLI_PATH = 'node_modules/tsx/dist/cli.mjs'
+
 async function runSyncBridge(args: string[]) {
   const { stdout } = await execFileAsync(
     process.execPath,
-    ['node_modules/.bin/tsx', 'scripts/koa-mail-sync-bridge.ts', ...args],
+    [TSX_CLI_PATH, 'scripts/koa-mail-sync-bridge.ts', ...args],
     {
       cwd: process.cwd(),
       env: process.env,
@@ -10537,7 +10744,7 @@ async function runRetrySentBridge(id: string) {
 async function runRulesBridge(userId: string) {
   const { stdout } = await execFileAsync(
     process.execPath,
-    ['node_modules/.bin/tsx', 'scripts/koa-run-rules-bridge.ts', userId],
+    [TSX_CLI_PATH, 'scripts/koa-run-rules-bridge.ts', userId],
     {
       cwd: process.cwd(),
       env: process.env,
@@ -10557,7 +10764,7 @@ async function runRulesBridge(userId: string) {
 async function runAccountOpsBridge(operation: string, accountId: string) {
   const { stdout } = await execFileAsync(
     process.execPath,
-    ['node_modules/.bin/tsx', 'scripts/koa-account-ops-bridge.ts', operation, accountId],
+    [TSX_CLI_PATH, 'scripts/koa-account-ops-bridge.ts', operation, accountId],
     {
       cwd: process.cwd(),
       env: process.env,
@@ -10579,21 +10786,45 @@ async function runRetryBridge(operation: string, payload: unknown) {
 }
 
 async function runBridgeWithJsonInput(scriptPath: string, payload: unknown) {
-  const child = spawn(process.execPath, ['node_modules/.bin/tsx', scriptPath], {
+  const child = spawn(process.execPath, [TSX_CLI_PATH, scriptPath], {
     cwd: process.cwd(),
     env: process.env,
     stdio: ['pipe', 'pipe', 'pipe'],
   })
+  const maxBytes = 1024 * 1024 * 20
   const chunks: Buffer[] = []
   const errorChunks: Buffer[] = []
+  let stdoutBytes = 0
+  let stderrBytes = 0
 
-  child.stdout.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
-  child.stderr.on('data', (chunk) => errorChunks.push(Buffer.from(chunk)))
+  child.stdout.on('data', (chunk) => {
+    const buf = Buffer.from(chunk)
+    stdoutBytes += buf.length
+    if (stdoutBytes <= maxBytes) chunks.push(buf)
+  })
+  child.stderr.on('data', (chunk) => {
+    const buf = Buffer.from(chunk)
+    stderrBytes += buf.length
+    if (stderrBytes <= maxBytes) errorChunks.push(buf)
+  })
+  child.stdin.on('error', () => undefined)
   child.stdin.end(JSON.stringify(payload))
 
+  const timeoutMs = 1000 * 60 * 5
   const exitCode = await new Promise<number | null>((resolve, reject) => {
-    child.on('error', reject)
-    child.on('close', resolve)
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM')
+      reject(createHttpError(504, '后台任务执行超时', 'BRIDGE_TIMEOUT'))
+    }, timeoutMs)
+    timer.unref?.()
+    child.on('error', (err) => {
+      clearTimeout(timer)
+      reject(err)
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      resolve(code)
+    })
   })
 
   const stdout = Buffer.concat(chunks).toString('utf8').trim()
