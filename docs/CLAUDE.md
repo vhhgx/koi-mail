@@ -9,6 +9,6 @@
 - **色彩**：Zinc 为主色调，Indigo-500 为功能点缀色。
 
 ## 技术栈规范
-- **框架**：Nuxt 4 (Stable) + Vue 3。
-- **后端**：Nitro Server (server/ 目录)，使用 ImapFlow。
+- **前端**：Vite + Vue 3（`apps/web/`）。
+- **后端**：Koa 3 API（`apps/api/src/index.ts`），可复用业务逻辑在 `server/utils/`，使用 ImapFlow。
 - **代码风格**：使用 Composition API (<script setup>)，严格 TypeScript。
