@@ -88,7 +88,7 @@ DISABLE_MAIL_IDLE_WATCHERS="false"
 - `DISABLE_MAIL_SCHEDULER`：设为 `true` 可关闭后端定时同步。
 - `DISABLE_MAIL_IDLE_WATCHERS`：设为 `true` 可关闭 IMAP IDLE watcher。
 
-生产部署、SQLite 备份恢复、`MAIL_SECRET` 保管和 systemd/pm2 常驻运行见 [BACKUP_AND_DEPLOYMENT.md](./docs/BACKUP_AND_DEPLOYMENT.md)。Phase 5/Agent/Phase 6 之后的运行态收敛、ClamAV 接入、附件清理报告、Agent CLI npm 发布前检查和生产观测项见 [0707-运行态部署与AgentCLI发布收敛清单.md](./docs/0707-运行态部署与AgentCLI发布收敛清单.md)。
+生产部署、SQLite 备份恢复、`MAIL_SECRET` 保管、systemd/pm2 常驻运行，以及运行态收敛、ClamAV 接入、附件清理报告、Agent CLI npm 发布前检查等文档已迁移到中央文档库 `~/Sync/笔记/项目文档/email/`（项目概览见其中的 `项目说明.md`，部署与备份见 `07-运维手册/`）。
 
 ## Gmail OAuth
 
@@ -438,19 +438,18 @@ X-Lumina-Action: true
 
 ### API 错误格式
 
-部分核心错误已统一为中文文案和结构化错误码。响应体会包含：
+部分核心错误已统一为中文文案和结构化错误码。Koa 错误中间件返回的响应体格式为（HTTP 状态码即响应状态）：
 
 ```json
 {
-  "statusCode": 401,
-  "statusMessage": "请先登录",
-  "message": "请先登录",
-  "data": {
-    "code": "AUTH_REQUIRED",
-    "message": "请先登录"
+  "error": {
+    "code": "AGENT_USER_CODE_REQUIRED",
+    "message": "userCode 不能为空"
   }
 }
 ```
+
+`code`、`details` 未设置时不会出现在响应里（例如 `ctx.throw(401, '请先登录')` 只返回 `message`）；有附加信息时放在 `details`。5xx 错误的 `message` 固定为 `Internal Server Error`。
 
 当前已接入认证、管理员权限、邮箱权限、写操作 Header、通知规则校验、标签与规则、模板与签名、联系人与共享地址簿、用户管理、用户组、邮箱账号、邮件列表/详情/批量操作、草稿、发信、附件校验、附件下载、Agent API、MCP 工具、Agent 待确认操作和 Agent 管理。诊断、同步和真实邮箱连接错误仍保留原始错误摘要，便于排查。
 
