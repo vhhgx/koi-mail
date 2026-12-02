@@ -162,7 +162,6 @@ function submitBatchTicketOperation() {
 
 const hasVisibleContent = computed(() => props.visibleEmails.length > 0)
 const isLoadingWithoutContent = computed(() => (props.accountsPending || props.emailsPending) && !hasVisibleContent.value)
-const isRefreshingWithContent = computed(() => (props.accountsPending || props.emailsPending) && hasVisibleContent.value)
 </script>
 
 <template>
@@ -190,7 +189,6 @@ const isRefreshingWithContent = computed(() => (props.accountsPending || props.e
             <PanelLeftOpen class="size-4" />
           </button>
           <h2 class="truncate text-[16px] font-semibold tracking-tight text-foreground">{{ viewTitle }}</h2>
-          <Loader2 v-if="isRefreshingWithContent" class="size-3.5 shrink-0 animate-spin text-muted-foreground" />
         </div>
 
         <div class="flex shrink-0 items-center gap-0.5">

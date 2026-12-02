@@ -1,3 +1,4 @@
+import { watch } from 'vue'
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { $fetch, useState } from './nuxt-compat'
 
@@ -6,6 +7,32 @@ import IndexPage from './pages/index.vue'
 type AuthMe = {
   user?: { role?: string } | null
   setupRequired?: boolean
+}
+
+const AUTH_CACHE_KEY = 'lumina-auth-me-cache-v1'
+let authRevalidationStarted = false
+
+function readCachedAuth(): AuthMe | null {
+  try {
+    const raw = sessionStorage.getItem(AUTH_CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as AuthMe | null
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function writeCachedAuth(value: AuthMe | null) {
+  try {
+    if (value?.user) {
+      sessionStorage.setItem(AUTH_CACHE_KEY, JSON.stringify(value))
+    } else {
+      sessionStorage.removeItem(AUTH_CACHE_KEY)
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 const routes: RouteRecordRaw[] = [
@@ -37,20 +64,53 @@ export const router = createRouter({
   scrollBehavior: (_to, _from, savedPosition) => savedPosition ?? { top: 0 },
 })
 
+const sharedAuthState = useState<AuthMe | null>('auth-me', () => null)
+watch(sharedAuthState, (next) => {
+  writeCachedAuth(next)
+})
+
+function revalidateAuthInBackground() {
+  if (authRevalidationStarted) return
+  authRevalidationStarted = true
+  void $fetch<AuthMe>('/api/auth/me', { credentials: 'include' })
+    .then((fresh) => {
+      sharedAuthState.value = fresh
+      const current = router.currentRoute.value
+      const publicRoutes = new Set(['/login', '/setup'])
+      const isPublic = publicRoutes.has(current.path) || Boolean(current.meta.public)
+      if (fresh.setupRequired && current.path !== '/setup') {
+        void router.replace({ name: 'setup' })
+      } else if (!fresh.user && !isPublic) {
+        void router.replace({ name: 'login', query: { redirect: current.fullPath } })
+      } else if (current.meta.admin && fresh.user?.role !== 'admin') {
+        void router.replace({ name: 'mailbox' })
+      }
+    })
+    .catch(() => {
+      // Keep current view on transient network error
+    })
+}
+
 router.beforeEach(async (to) => {
   const publicRoutes = new Set(['/login', '/setup'])
   const isPublic = publicRoutes.has(to.path) || to.meta.public
-  const authState = useState<AuthMe | null>('auth-me', () => null)
-  let auth = authState.value
+  let auth = sharedAuthState.value
 
   if (!auth) {
-    try {
-      auth = await $fetch<AuthMe>('/api/auth/me', {
-        credentials: 'include',
-      })
-      authState.value = auth
-    } catch {
-      auth = { user: null, setupRequired: false }
+    const cached = readCachedAuth()
+    if (cached?.user) {
+      auth = cached
+      sharedAuthState.value = cached
+      revalidateAuthInBackground()
+    } else {
+      try {
+        auth = await $fetch<AuthMe>('/api/auth/me', {
+          credentials: 'include',
+        })
+        sharedAuthState.value = auth
+      } catch {
+        auth = { user: null, setupRequired: false }
+      }
     }
   }
 

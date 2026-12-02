@@ -425,7 +425,7 @@ async function downloadBlob(url: string, fallbackFilename: string) {
       </div>
 
       <div class="flex items-center gap-1">
-        <Loader2 v-if="props.detailPending && props.selectedEmail" class="mr-2 size-3.5 animate-spin text-muted-foreground" />
+        <Loader2 v-if="props.detailPending && props.selectedEmail && !props.emailBodyHtml && !('bodyText' in props.selectedEmail && props.selectedEmail.bodyText)" class="mr-2 size-3.5 animate-spin text-muted-foreground" />
         <button
           type="button"
           class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
