@@ -79,14 +79,78 @@ function toggleSidebar() {
   } catch {}
 }
 
+type HistoryOverlayLayer = 'detail' | 'settings' | 'drawer'
+
+function pushOverlayHistory(layer: HistoryOverlayLayer) {
+  if (typeof window === 'undefined') return
+  const currentState = (window.history.state && typeof window.history.state === 'object')
+    ? window.history.state as Record<string, unknown>
+    : {}
+  if (currentState.luminaLayer === layer) return
+  window.history.pushState({ ...currentState, luminaLayer: layer }, '')
+}
+
+function closeOverlayWithHistory(layer: HistoryOverlayLayer, applyClose: () => void) {
+  if (typeof window !== 'undefined' && window.history.state?.luminaLayer === layer) {
+    window.history.back()
+    return
+  }
+  applyClose()
+}
+
+function handlePopstate() {
+  if (showSettingsModal.value) {
+    showSettingsModal.value = false
+    return
+  }
+  if (mobileDrawerOpen.value) {
+    mobileDrawerOpen.value = false
+    return
+  }
+  if (mobilePane.value === 'detail') {
+    mobilePane.value = 'list'
+  }
+}
+
 function openSettings() {
   mobileDrawerOpen.value = false
-  showSettingsModal.value = true
+  if (!showSettingsModal.value) {
+    showSettingsModal.value = true
+    pushOverlayHistory('settings')
+  }
+}
+
+function closeSettings() {
+  closeOverlayWithHistory('settings', () => {
+    showSettingsModal.value = false
+  })
+}
+
+function openMobileDrawer() {
+  if (!mobileDrawerOpen.value) {
+    mobileDrawerOpen.value = true
+    pushOverlayHistory('drawer')
+  }
+}
+
+function closeMobileDrawer() {
+  closeOverlayWithHistory('drawer', () => {
+    mobileDrawerOpen.value = false
+  })
 }
 
 async function openEmail(email: Parameters<typeof selectEmail>[0]) {
-  mobilePane.value = 'detail'
+  if (mobilePane.value !== 'detail') {
+    mobilePane.value = 'detail'
+    pushOverlayHistory('detail')
+  }
   await selectEmail(email)
+}
+
+function backToList() {
+  closeOverlayWithHistory('detail', () => {
+    mobilePane.value = 'list'
+  })
 }
 
 function stepEmail(delta: number) {
@@ -131,11 +195,11 @@ async function handleQuickReply(bodyText: string): Promise<boolean> {
 function handleKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     if (showSettingsModal.value) {
-      showSettingsModal.value = false
+      closeSettings()
       return
     }
     if (mobileDrawerOpen.value) {
-      mobileDrawerOpen.value = false
+      closeMobileDrawer()
       return
     }
     return
@@ -143,7 +207,8 @@ function handleKeydown(event: KeyboardEvent) {
 
   if ((event.metaKey || event.ctrlKey) && event.key === ',') {
     event.preventDefault()
-    showSettingsModal.value = !showSettingsModal.value
+    if (showSettingsModal.value) closeSettings()
+    else openSettings()
     return
   }
 
@@ -185,10 +250,12 @@ onMounted(() => {
     sidebarCollapsed.value = localStorage.getItem('lumina:sidebar-collapsed') === '1'
   } catch {}
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('popstate', handlePopstate)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('popstate', handlePopstate)
   if (toastTimer) window.clearTimeout(toastTimer)
 })
 </script>
@@ -199,7 +266,7 @@ onBeforeUnmount(() => {
     <div
       v-if="mobileDrawerOpen"
       class="fixed inset-0 z-40 bg-black/30 backdrop-blur-[4px] transition-opacity lg:hidden"
-      @click="mobileDrawerOpen = false"
+      @click="closeMobileDrawer"
     />
 
     <!-- 1. Collapsible Desktop Sidebar / Mobile Slide-Over Drawer -->
@@ -219,8 +286,8 @@ onBeforeUnmount(() => {
       @toggle-dark="toggleDark"
       @toggle-collapse="toggleSidebar"
       @open-settings="openSettings"
-      @close-navigation="mobileDrawerOpen = false"
-      @select-view="mobilePane = 'list'"
+      @close-navigation="closeMobileDrawer"
+      @select-view="backToList"
     />
 
     <!-- 2. Middle Email Stream + 3. Editorial Reading Sheet -->
@@ -252,7 +319,7 @@ onBeforeUnmount(() => {
           @assign-to-agent-mailbox="assignSelectedToAgentMailbox"
           @email-operation="runEmailOperation"
           @reset-filters="resetAdvancedFilters"
-          @open-navigation="mobileDrawerOpen = true"
+          @open-navigation="openMobileDrawer"
           @expand-sidebar="toggleSidebar"
           @compose="openComposeDialog"
         />
@@ -278,7 +345,7 @@ onBeforeUnmount(() => {
           @always-load-remote-images="alwaysLoadRemoteImagesForSelectedEmail"
           @select-related-email="selectEmail"
           @update-ticket="updateSelectedTicket"
-          @back-to-list="mobilePane = 'list'"
+          @back-to-list="backToList"
           @step-prev="stepEmail(-1)"
           @step-next="stepEmail(1)"
         />
@@ -289,13 +356,13 @@ onBeforeUnmount(() => {
     <div
       v-if="showSettingsModal"
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-0 backdrop-blur-[8px] lg:p-6"
-      @click.self="showSettingsModal = false"
+      @click.self="closeSettings"
     >
       <div class="h-dvh w-full overflow-hidden bg-[var(--lumina-sheet)] lg:h-[660px] lg:max-h-[calc(100dvh-48px)] lg:w-[960px] lg:max-w-full lg:rounded-[18px] lg:shadow-[var(--lumina-shadow-modal)]">
         <LazySettingsPanel
           embedded
           :initial-account-id="selectedAccountId"
-          @close="showSettingsModal = false"
+          @close="closeSettings"
         />
       </div>
     </div>
