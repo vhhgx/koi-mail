@@ -1,0 +1,2107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lumina Mail — 桌面级精致版式预览 v2.2</title>
+  <style>
+    :root {
+      /* Warm Alabaster & Ink Palette (Apple Mail / Craft / Arc inspired) */
+      --canvas: #f2f1ed;
+      --canvas-elevated: #faf9f6;
+      --sheet: #ffffff;
+      --sheet-subtle: #f7f6f3;
+      --glass: rgba(255, 255, 255, 0.82);
+      --glass-border: rgba(24, 22, 18, 0.075);
+      --hairline: rgba(24, 22, 18, 0.065);
+      --hairline-strong: rgba(24, 22, 18, 0.125);
+      --hover: rgba(24, 22, 18, 0.045);
+      --active-pill: rgba(24, 22, 18, 0.075);
+      --selected-mail: #ffffff;
+
+      --ink: #18181b;
+      --ink-secondary: #52525b;
+      --ink-muted: #8c8c96;
+      --ink-faint: #b4b4bd;
+
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.09);
+      --amber: #d97706;
+      --emerald: #059669;
+      --rose: #dc2626;
+
+      --shadow-sheet: 0 1px 2px rgba(24, 22, 18, 0.04), 0 10px 30px -8px rgba(24, 22, 18, 0.07);
+      --shadow-row: 0 1px 2px rgba(24, 22, 18, 0.04), 0 4px 12px -2px rgba(24, 22, 18, 0.05);
+      --shadow-float: 0 12px 36px -6px rgba(24, 22, 18, 0.14), 0 2px 8px rgba(24, 22, 18, 0.05);
+      --shadow-modal: 0 28px 70px -14px rgba(24, 22, 18, 0.22), 0 0 0 1px rgba(24, 22, 18, 0.06);
+
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "PingFang SC", sans-serif;
+    }
+
+    .dark {
+      --canvas: #101012;
+      --canvas-elevated: #151518;
+      --sheet: #19191d;
+      --sheet-subtle: #1f1f24;
+      --glass: rgba(28, 28, 33, 0.84);
+      --glass-border: rgba(255, 255, 255, 0.075);
+      --hairline: rgba(255, 255, 255, 0.065);
+      --hairline-strong: rgba(255, 255, 255, 0.13);
+      --hover: rgba(255, 255, 255, 0.055);
+      --active-pill: rgba(255, 255, 255, 0.09);
+      --selected-mail: #232329;
+
+      --ink: #f4f4f6;
+      --ink-secondary: #a1a1aa;
+      --ink-muted: #71717a;
+      --ink-faint: #46464f;
+
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --amber: #fbbf24;
+      --emerald: #34d399;
+      --rose: #f87171;
+
+      --shadow-sheet: 0 1px 0 rgba(255,255,255,0.04) inset, 0 12px 36px -10px rgba(0, 0, 0, 0.55);
+      --shadow-row: 0 1px 0 rgba(255,255,255,0.04) inset, 0 6px 16px -4px rgba(0, 0, 0, 0.4);
+      --shadow-float: 0 16px 40px -8px rgba(0, 0, 0, 0.65);
+      --shadow-modal: 0 32px 80px -16px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; overflow: hidden; }
+    body {
+      font-family: var(--font-sans);
+      background: var(--canvas);
+      color: var(--ink);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    button, input, textarea, select { font: inherit; color: inherit; outline: none; }
+    button { cursor: pointer; background: none; border: none; }
+
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: transparent; border-radius: 99px; }
+    *:hover::-webkit-scrollbar-thumb { background: var(--hairline-strong); }
+
+    .hidden { display: none !important; }
+
+    /* ================= DESKTOP WINDOW FRAME ================= */
+    .workspace {
+      height: 100dvh;
+      display: flex;
+      padding: 10px 10px 10px 0;
+      background: var(--canvas);
+      position: relative;
+      overflow-x: auto;
+      overflow-y: hidden;
+    }
+
+    /* ================= 1. LEFT SIDEBAR (Collapsible: 214px <-> 62px) ================= */
+    .sidebar {
+      width: 214px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 8px 12px 6px 14px;
+      user-select: none;
+      transition: width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), padding 0.22s ease;
+      overflow: hidden;
+    }
+
+    .sidebar.collapsed {
+      width: 62px;
+      padding: 8px 10px 6px;
+      align-items: center;
+    }
+
+    .sidebar-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 4px 16px;
+      width: 100%;
+    }
+    .sidebar.collapsed .sidebar-top {
+      justify-content: center;
+      padding: 4px 0 14px;
+    }
+    .sidebar.collapsed .brand-name,
+    .sidebar.collapsed .sidebar-top-actions,
+    .sidebar.collapsed .compose-label,
+    .sidebar.collapsed .nav-text,
+    .sidebar.collapsed .nav-count,
+    .sidebar.collapsed .nav-heading,
+    .sidebar.collapsed .account-label,
+    .sidebar.collapsed .prefs-text,
+    .sidebar.collapsed .theme-btn-desktop {
+      display: none;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      cursor: pointer;
+    }
+    .brand-mark {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      background: var(--ink);
+      color: var(--sheet);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+      flex-shrink: 0;
+    }
+    .brand-name {
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: 14.5px;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+    }
+    .sidebar-top-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ink-secondary);
+      transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease;
+      position: relative;
+      flex-shrink: 0;
+    }
+    .icon-btn:hover { background: var(--hover); color: var(--ink); }
+    .icon-btn:active { transform: scale(0.95); }
+    .icon-btn.active { background: var(--active-pill); color: var(--ink); }
+
+    /* Tactile Primary Compose Button */
+    .compose-cta {
+      width: 100%;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--ink);
+      color: var(--sheet);
+      font-size: 13px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      margin-bottom: 18px;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.08), 0 4px 12px -2px rgba(0,0,0,0.14);
+      transition: transform 0.12s ease, opacity 0.15s ease, width 0.2s ease;
+      flex-shrink: 0;
+    }
+    .sidebar.collapsed .compose-cta {
+      width: 38px;
+      height: 38px;
+      padding: 0;
+      border-radius: 11px;
+    }
+    .compose-cta:hover { opacity: 0.9; }
+    .compose-cta:active { transform: scale(0.985); }
+
+    .nav-group {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      margin-bottom: 20px;
+      width: 100%;
+    }
+    .nav-heading {
+      font-size: 11px;
+      font-weight: 550;
+      color: var(--ink-muted);
+      padding: 0 10px 6px;
+      letter-spacing: 0.01em;
+    }
+    .nav-item {
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink-secondary);
+      font-size: 13px;
+      font-weight: 450;
+      transition: background 0.14s ease, color 0.14s ease;
+      width: 100%;
+      text-align: left;
+      white-space: nowrap;
+    }
+    .sidebar.collapsed .nav-item {
+      width: 38px;
+      height: 36px;
+      padding: 0;
+      justify-content: center;
+      margin: 0 auto;
+    }
+    .nav-item svg { opacity: 0.74; transition: opacity 0.14s; flex-shrink: 0; }
+    .nav-item:hover { background: var(--hover); color: var(--ink); }
+    .nav-item:hover svg { opacity: 1; }
+    .nav-item.active {
+      background: var(--sheet);
+      color: var(--ink);
+      font-weight: 550;
+      box-shadow: var(--shadow-row);
+    }
+    .nav-item.active svg { opacity: 1; color: var(--ink); }
+    .nav-count {
+      margin-left: auto;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink-muted);
+    }
+    .nav-item.active .nav-count { color: var(--ink); font-weight: 600; }
+
+    /* Quiet Mailboxes List */
+    .accounts-wrap {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      width: 100%;
+    }
+    .account-row {
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink-secondary);
+      transition: background 0.14s, color 0.14s;
+      width: 100%;
+      text-align: left;
+    }
+    .sidebar.collapsed .account-row {
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      justify-content: center;
+      margin: 0 auto;
+    }
+    .account-row:hover { background: var(--hover); color: var(--ink); }
+    .account-row.active { background: var(--sheet); color: var(--ink); box-shadow: var(--shadow-row); font-weight: 500; }
+    .account-dot { width: 8px; height: 8px; border-radius: 99px; flex-shrink: 0; }
+    .account-label {
+      font-size: 12.5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex: 1;
+    }
+
+    .sidebar-bottom {
+      padding-top: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      width: 100%;
+    }
+    .sidebar.collapsed .sidebar-bottom {
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
+    }
+    .prefs-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      transition: background 0.14s, color 0.14s;
+      white-space: nowrap;
+    }
+    .sidebar.collapsed .prefs-trigger {
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      justify-content: center;
+    }
+    .prefs-trigger:hover { background: var(--hover); color: var(--ink); }
+
+    /* Mobile Drawer Backdrop */
+    .drawer-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 15, 18, 0.3);
+      backdrop-filter: blur(4px);
+      z-index: 45;
+    }
+
+    /* ================= 2. MIDDLE EMAIL STREAM ================= */
+    .stream-col {
+      width: 348px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      margin-right: 10px;
+      border-radius: 16px;
+      background: var(--canvas-elevated);
+      border: 1px solid var(--hairline);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .stream-header {
+      padding: 15px 16px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .stream-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .stream-title-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .stream-title {
+      font-family: var(--font-display);
+      font-size: 16px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .stream-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+    .mobile-only { display: none; }
+
+    /* Soft Pill Search */
+    .search-shell {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .search-shell svg {
+      position: absolute;
+      left: 11px;
+      color: var(--ink-muted);
+      pointer-events: none;
+    }
+    .search-input {
+      width: 100%;
+      height: 34px;
+      padding: 0 12px 0 33px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: var(--hover);
+      font-size: 12.5px;
+      transition: all 0.16s ease;
+    }
+    .search-input::placeholder { color: var(--ink-muted); }
+    .search-input:focus {
+      background: var(--sheet);
+      border-color: var(--hairline-strong);
+      box-shadow: var(--shadow-row);
+    }
+
+    /* Subtle Underline Filter Tabs */
+    .stream-tabs {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 0 2px;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .stream-tab {
+      padding: 0 0 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-muted);
+      border-bottom: 1.5px solid transparent;
+      margin-bottom: -1px;
+      transition: color 0.14s, border-color 0.14s;
+    }
+    .stream-tab:hover { color: var(--ink-secondary); }
+    .stream-tab.active {
+      color: var(--ink);
+      border-bottom-color: var(--ink);
+      font-weight: 600;
+    }
+
+    /* Airy Email List */
+    .mail-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px 10px 72px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .mail-item {
+      position: relative;
+      padding: 12px 13px;
+      border-radius: 12px;
+      cursor: pointer;
+      transition: background 0.15s ease, box-shadow 0.15s ease;
+    }
+    .mail-item:hover { background: var(--hover); }
+    .mail-item.selected {
+      background: var(--selected-mail);
+      box-shadow: var(--shadow-row);
+    }
+
+    .mail-item-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+    .unread-indicator {
+      width: 6px;
+      height: 6px;
+      border-radius: 99px;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+    .check-slot {
+      width: 16px;
+      height: 16px;
+      border-radius: 5px;
+      border: 1.5px solid var(--hairline-strong);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      background: var(--sheet);
+      font-size: 10px;
+    }
+    .mail-item:hover .check-slot,
+    .mail-item.checked .check-slot { display: flex; }
+    .mail-item:hover .unread-indicator,
+    .mail-item.checked .unread-indicator { display: none; }
+    .mail-item.checked .check-slot {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: var(--sheet);
+    }
+
+    .mail-sender {
+      flex: 1;
+      min-width: 0;
+      font-size: 13px;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mail-item.unread .mail-sender {
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .mail-time {
+      font-size: 11px;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+    .mail-subject {
+      font-size: 13px;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 3px;
+    }
+    .mail-item.unread .mail-subject {
+      font-weight: 550;
+      color: var(--ink);
+    }
+    .mail-snippet {
+      font-size: 12px;
+      color: var(--ink-muted);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      line-height: 1.48;
+    }
+    .mail-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 8px;
+    }
+    .mail-origin {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--ink-faint);
+    }
+    .mail-icons {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--ink-muted);
+    }
+
+    /* Frosted Glass Hover Toolbar */
+    .hover-pill {
+      position: absolute;
+      right: 10px;
+      top: 9px;
+      display: none;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      border-radius: 9px;
+      background: var(--glass);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-row);
+    }
+    .mail-item:hover .hover-pill { display: flex; }
+
+    /* Floating Batch Pill */
+    .batch-bar {
+      position: absolute;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--ink);
+      color: var(--sheet);
+      border-radius: 99px;
+      padding: 5px 8px 5px 14px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      box-shadow: var(--shadow-float);
+      z-index: 20;
+      white-space: nowrap;
+    }
+    .batch-bar button {
+      padding: 4px 9px;
+      border-radius: 99px;
+      font-size: 11.5px;
+      font-weight: 500;
+      opacity: 0.88;
+      transition: background 0.12s, opacity 0.12s;
+    }
+    .batch-bar button:hover { background: rgba(255,255,255,0.14); opacity: 1; }
+    .dark .batch-bar button:hover { background: rgba(0,0,0,0.09); }
+
+    /* ================= 3. RIGHT READING SHEET (min-width: 480px on desktop) ================= */
+    .reading-sheet {
+      flex: 1;
+      min-width: 480px;
+      border-radius: 16px;
+      background: var(--sheet);
+      box-shadow: var(--shadow-sheet);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .reading-topbar {
+      height: 52px;
+      padding: 0 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .topbar-left, .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .topbar-sep {
+      width: 1px;
+      height: 15px;
+      background: var(--hairline-strong);
+      margin: 0 6px;
+    }
+
+    .reading-body-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 36px 48px 115px;
+    }
+    .reading-article {
+      max-width: 680px;
+      margin: 0 auto;
+    }
+
+    .article-subject {
+      font-family: var(--font-display);
+      font-size: 22px;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+      line-height: 1.35;
+      color: var(--ink);
+      margin-bottom: 20px;
+    }
+
+    .article-sender-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 26px;
+    }
+    .sender-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .avatar-circle {
+      width: 38px;
+      height: 38px;
+      border-radius: 99px;
+      color: #fff;
+      font-weight: 600;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .sender-title { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+    .sender-sub { font-size: 12px; color: var(--ink-muted); margin-top: 1px; word-break: break-all; }
+    .article-date {
+      font-size: 12px;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .quiet-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 13px;
+      border-radius: 10px;
+      background: var(--sheet-subtle);
+      color: var(--ink-secondary);
+      font-size: 12px;
+      margin-bottom: 24px;
+    }
+    .quiet-banner-actions { display: flex; gap: 12px; }
+    .text-link { font-size: 12px; font-weight: 550; color: var(--accent); }
+    .text-link:hover { text-decoration: underline; }
+
+    .prose {
+      font-size: 15px;
+      line-height: 1.82;
+      color: var(--ink);
+      letter-spacing: -0.005em;
+    }
+    .prose p { margin-bottom: 16px; }
+    .prose blockquote {
+      margin: 20px 0;
+      padding: 2px 0 2px 16px;
+      border-left: 2px solid var(--hairline-strong);
+      color: var(--ink-secondary);
+    }
+
+    .att-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 26px;
+      padding-top: 22px;
+      border-top: 1px solid var(--hairline);
+    }
+    .att-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 13px 8px 9px;
+      border-radius: 11px;
+      background: var(--sheet-subtle);
+      border: 1px solid var(--hairline);
+      transition: all 0.15s ease;
+    }
+    .att-pill:hover {
+      background: var(--sheet);
+      border-color: var(--hairline-strong);
+      box-shadow: var(--shadow-row);
+      transform: translateY(-1px);
+    }
+    .att-badge {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: var(--sheet);
+      border: 1px solid var(--hairline);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 9.5px;
+      font-weight: 700;
+      color: var(--ink-secondary);
+    }
+    .att-meta { text-align: left; }
+    .att-name { font-size: 12.5px; font-weight: 550; color: var(--ink); }
+    .att-size { font-size: 11px; color: var(--ink-muted); }
+
+    /* Whisper Floating Reply Dock */
+    .reply-float-wrap {
+      position: absolute;
+      bottom: 18px;
+      left: 36px;
+      right: 36px;
+      display: flex;
+      justify-content: center;
+      pointer-events: none;
+    }
+    .reply-float {
+      pointer-events: auto;
+      width: 100%;
+      max-width: 680px;
+      border-radius: 14px;
+      background: var(--glass);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--hairline-strong);
+      box-shadow: var(--shadow-float);
+      transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+      overflow: hidden;
+    }
+    .reply-collapsed {
+      height: 46px;
+      padding: 0 8px 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: text;
+    }
+    .reply-placeholder { color: var(--ink-muted); font-size: 13px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .quick-reply-pills { display: flex; align-items: center; gap: 6px; }
+    .soft-pill {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 99px;
+      background: var(--sheet);
+      border: 1px solid var(--hairline);
+      font-size: 12px;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+      transition: all 0.14s;
+    }
+    .soft-pill:hover { color: var(--ink); border-color: var(--hairline-strong); }
+
+    .reply-expanded {
+      padding: 12px 14px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .reply-textarea {
+      width: 100%;
+      min-height: 76px;
+      border: none;
+      background: transparent;
+      resize: none;
+      font-size: 13.5px;
+      line-height: 1.65;
+    }
+    .reply-footer { display: flex; align-items: center; justify-content: space-between; }
+
+    /* Buttons */
+    .btn-ink {
+      height: 32px;
+      padding: 0 14px;
+      border-radius: 9px;
+      background: var(--ink);
+      color: var(--sheet);
+      font-size: 12.5px;
+      font-weight: 550;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: opacity 0.14s;
+      white-space: nowrap;
+    }
+    .btn-ink:hover { opacity: 0.88; }
+    .btn-ghost {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      transition: background 0.14s, color 0.14s;
+      white-space: nowrap;
+    }
+    .btn-ghost:hover { background: var(--hover); color: var(--ink); }
+
+    /* ================= 4. UPGRADED PREFERENCES MODAL (v3 Topbar + Search + v2 Warmth) ================= */
+    .prefs-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 15, 18, 0.28);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      z-index: 60;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      animation: fadeIn 0.16s ease;
+    }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+    .prefs-window {
+      width: 940px;
+      max-width: 100%;
+      height: 650px;
+      max-height: calc(100dvh - 48px);
+      border-radius: 18px;
+      background: var(--sheet);
+      box-shadow: var(--shadow-modal);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      animation: popIn 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    @keyframes popIn {
+      from { opacity: 0; transform: scale(0.975) translateY(8px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+
+    /* Dedicated Full-Width Preferences Header Bar (Zero Overlap!) */
+    .prefs-header {
+      height: 54px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 0 16px 0 22px;
+      background: var(--canvas-elevated);
+      border-bottom: 1px solid var(--hairline);
+    }
+    .prefs-header-left {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      min-width: 0;
+      flex: 1;
+    }
+    .prefs-window-title {
+      font-family: var(--font-display);
+      font-size: 14.5px;
+      font-weight: 650;
+      letter-spacing: -0.015em;
+      white-space: nowrap;
+    }
+    .prefs-search-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      width: 260px;
+      max-width: 100%;
+    }
+    .prefs-search-wrap svg {
+      position: absolute;
+      left: 10px;
+      color: var(--ink-muted);
+      pointer-events: none;
+    }
+    .prefs-search {
+      width: 100%;
+      height: 32px;
+      padding: 0 12px 0 30px;
+      border-radius: 9px;
+      border: 1px solid var(--hairline);
+      background: var(--sheet);
+      font-size: 12.5px;
+      transition: border-color 0.14s, box-shadow 0.14s;
+    }
+    .prefs-search:focus { border-color: var(--hairline-strong); box-shadow: var(--shadow-row); }
+
+    .prefs-split {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      overflow: hidden;
+    }
+
+    .prefs-sidebar {
+      width: 210px;
+      flex-shrink: 0;
+      background: var(--canvas-elevated);
+      border-right: 1px solid var(--hairline);
+      padding: 16px 12px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .prefs-group-label {
+      font-size: 11px;
+      font-weight: 550;
+      color: var(--ink-muted);
+      padding: 0 10px 6px;
+    }
+    .prefs-nav-item {
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      width: 100%;
+      text-align: left;
+      white-space: nowrap;
+      transition: background 0.12s, color 0.12s;
+    }
+    .prefs-nav-item:hover { background: var(--hover); color: var(--ink); }
+    .prefs-nav-item.active {
+      background: var(--sheet);
+      color: var(--ink);
+      font-weight: 560;
+      box-shadow: var(--shadow-row);
+    }
+
+    .prefs-scroll {
+      flex: 1;
+      min-width: 0;
+      overflow-y: auto;
+      padding: 26px 34px 40px;
+    }
+    .prefs-h1 {
+      font-family: var(--font-display);
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+    .prefs-subtitle {
+      font-size: 12.5px;
+      color: var(--ink-muted);
+      margin-top: 3px;
+      margin-bottom: 22px;
+    }
+
+    /* macOS Sequoia Grouped Inset Account List (Fits v2 Warm Aesthetic) */
+    .inset-group {
+      border-radius: 13px;
+      background: var(--sheet-subtle);
+      border: 1px solid var(--hairline);
+      overflow: hidden;
+      margin-bottom: 18px;
+    }
+    .account-list-row {
+      width: 100%;
+      padding: 13px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      border-bottom: 1px solid var(--hairline);
+      text-align: left;
+      transition: background 0.14s ease;
+    }
+    .account-list-row:last-child { border-bottom: none; }
+    .account-list-row:hover { background: var(--hover); }
+    .account-row-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .account-status-text {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+    .identity-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .identity-avatar {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-weight: 600;
+      font-size: 12.5px;
+      flex-shrink: 0;
+    }
+    .identity-email { font-size: 13.5px; font-weight: 560; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .identity-meta { font-size: 12px; color: var(--ink-muted); margin-top: 1px; }
+    .live-dot { width: 6px; height: 6px; border-radius: 99px; background: var(--emerald); display: inline-block; flex-shrink: 0; }
+
+    /* Clean Borderless Preference Rows */
+    .pref-section-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      margin-bottom: 6px;
+      margin-top: 20px;
+    }
+    .pref-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      padding: 13px 0;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .pref-row:last-child { border-bottom: none; }
+    .pref-label { font-size: 13px; font-weight: 500; }
+    .pref-desc { font-size: 12px; color: var(--ink-muted); margin-top: 2px; }
+
+    .soft-input {
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--sheet-subtle);
+      font-size: 12.5px;
+      transition: all 0.14s;
+    }
+    .soft-input:focus { background: var(--sheet); border-color: var(--ink); }
+
+    .toggle {
+      width: 36px;
+      height: 21px;
+      border-radius: 99px;
+      background: var(--hairline-strong);
+      position: relative;
+      transition: background 0.18s ease;
+      flex-shrink: 0;
+    }
+    .toggle::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 17px;
+      height: 17px;
+      border-radius: 99px;
+      background: #fff;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.22);
+      transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    .toggle.on { background: var(--ink); }
+    .dark .toggle.on { background: var(--accent); }
+    .toggle.on::after { transform: translateX(15px); }
+
+    /* Floating Compose Sheet */
+    .compose-sheet {
+      position: fixed;
+      right: 24px;
+      bottom: 22px;
+      width: 520px;
+      max-width: calc(100vw - 24px);
+      border-radius: 16px;
+      background: var(--sheet);
+      box-shadow: var(--shadow-modal);
+      z-index: 70;
+      overflow: hidden;
+      animation: popIn 0.16s ease;
+    }
+    .compose-head {
+      padding: 13px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--hairline);
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .compose-line {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 16px;
+      border-bottom: 1px solid var(--hairline);
+      font-size: 12.5px;
+    }
+    .compose-line span { color: var(--ink-muted); width: 44px; flex-shrink: 0; }
+    .compose-line input { flex: 1; border: none; background: transparent; }
+    .compose-editor {
+      width: 100%;
+      min-height: 185px;
+      padding: 16px;
+      border: none;
+      background: transparent;
+      resize: none;
+      font-size: 14px;
+      line-height: 1.7;
+    }
+    .compose-foot {
+      padding: 11px 16px;
+      border-top: 1px solid var(--hairline);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Subtle Floating Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(8px);
+      background: var(--ink);
+      color: var(--sheet);
+      padding: 8px 16px;
+      border-radius: 99px;
+      font-size: 12.5px;
+      font-weight: 500;
+      box-shadow: var(--shadow-float);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s ease;
+      z-index: 120;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    /* ================= 5. MOBILE & TABLET RESPONSIVE (< 900px) ================= */
+    @media (max-width: 900px) {
+      .workspace {
+        padding: 0;
+        overflow: hidden;
+      }
+      .mobile-only { display: inline-flex; }
+      .desktop-only { display: none !important; }
+
+      /* Sidebar becomes smooth left slide-over drawer */
+      .sidebar,
+      .sidebar.collapsed {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: 264px;
+        padding: 14px 14px 18px;
+        background: var(--canvas-elevated);
+        border-right: 1px solid var(--hairline-strong);
+        box-shadow: var(--shadow-modal);
+        z-index: 50;
+        transform: translateX(-105%);
+        transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+        align-items: stretch;
+      }
+      .sidebar.mobile-open { transform: translateX(0); }
+      .drawer-backdrop.mobile-open { display: block; }
+
+      /* Restore labels inside mobile drawer even if desktop was collapsed */
+      .sidebar.collapsed .brand-name,
+      .sidebar.collapsed .sidebar-top-actions,
+      .sidebar.collapsed .compose-label,
+      .sidebar.collapsed .nav-text,
+      .sidebar.collapsed .nav-count,
+      .sidebar.collapsed .nav-heading,
+      .sidebar.collapsed .account-label,
+      .sidebar.collapsed .prefs-text { display: initial; }
+      .sidebar.collapsed .compose-cta { width: 100%; height: 38px; border-radius: 10px; }
+      .sidebar.collapsed .nav-item,
+      .sidebar.collapsed .account-row,
+      .sidebar.collapsed .prefs-trigger { width: 100%; padding: 0 10px; justify-content: flex-start; }
+      .sidebar.collapsed .sidebar-bottom { flex-direction: row; justify-content: space-between; }
+
+      /* Single-pane switching: list vs detail */
+      .stream-col {
+        width: 100%;
+        margin-right: 0;
+        border-radius: 0;
+        border: none;
+      }
+      .reading-sheet {
+        min-width: 0;
+        width: 100%;
+        border-radius: 0;
+        box-shadow: none;
+      }
+      .workspace[data-mobile-pane="list"] .reading-sheet { display: none; }
+      .workspace[data-mobile-pane="detail"] .stream-col { display: none; }
+
+      .reading-topbar { padding: 0 12px; }
+      .reading-body-scroll { padding: 20px 18px 104px; }
+      .article-subject { font-size: 19px; }
+      .reply-float-wrap { left: 12px; right: 12px; bottom: 12px; }
+      .quick-reply-pills { display: none; }
+
+      /* Mobile Preferences -> Fullscreen Sheet with Horizontal Scroll Nav */
+      .prefs-backdrop { padding: 0; }
+      .prefs-window {
+        width: 100%;
+        height: 100dvh;
+        max-height: 100dvh;
+        border-radius: 0;
+      }
+      .prefs-header { padding: 0 12px 0 16px; }
+      .prefs-search-wrap { width: 165px; }
+      .prefs-split { flex-direction: column; }
+      .prefs-sidebar {
+        width: 100%;
+        flex-direction: row;
+        gap: 6px;
+        padding: 10px 12px;
+        border-right: none;
+        border-bottom: 1px solid var(--hairline);
+        overflow-x: auto;
+        overflow-y: hidden;
+      }
+      .prefs-sidebar > div { display: flex; gap: 4px; align-items: center; }
+      .prefs-group-label { display: none; }
+      .prefs-nav-item { width: auto; height: 30px; padding: 0 11px; }
+      .prefs-scroll { padding: 20px 18px 36px; }
+      .account-status-text { display: none; }
+
+      /* Mobile Compose -> Full Bottom Sheet */
+      .compose-sheet {
+        right: 0;
+        left: 0;
+        bottom: 0;
+        width: 100%;
+        max-width: 100%;
+        border-radius: 18px 18px 0 0;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="workspace" id="workspace" data-mobile-pane="list">
+    <!-- Mobile Drawer Backdrop -->
+    <div id="drawer-backdrop" class="drawer-backdrop" onclick="closeMobileDrawer()"></div>
+
+    <!-- 1. COLLAPSIBLE LEFT SIDEBAR -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-top">
+        <div class="brand" title="展开/收起侧边栏 ([)" onclick="if(sidebarCollapsed) toggleSidebar()">
+          <div class="brand-mark">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/><rect width="20" height="16" x="2" y="4" rx="2"/></svg>
+          </div>
+          <span class="brand-name">Lumina</span>
+        </div>
+        <div class="sidebar-top-actions">
+          <button class="icon-btn" title="同步邮箱" onclick="showToast('正在静默同步邮箱...')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          </button>
+          <button class="icon-btn desktop-only" title="收起侧边栏 ([)" onclick="toggleSidebar()">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+          </button>
+          <button class="icon-btn mobile-only" title="关闭导航" onclick="closeMobileDrawer()">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <button class="compose-cta" title="写邮件 (C)" onclick="openCompose(); closeMobileDrawer();">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span class="compose-label">写邮件</span>
+      </button>
+
+      <nav class="nav-group">
+        <button class="nav-item active" title="收件箱" onclick="setView('new', this); closeMobileDrawer();">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+          <span class="nav-text">收件箱</span>
+          <span class="nav-count" id="unread-count">3</span>
+        </button>
+        <button class="nav-item" title="星标" onclick="setView('starred', this); closeMobileDrawer();">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          <span class="nav-text">星标</span>
+          <span class="nav-count" id="star-count">2</span>
+        </button>
+        <button class="nav-item" title="已发送" onclick="setView('sent', this); closeMobileDrawer();">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+          <span class="nav-text">已发送</span>
+        </button>
+        <button class="nav-item" title="全部邮件" onclick="setView('all', this); closeMobileDrawer();">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+          <span class="nav-text">全部邮件</span>
+        </button>
+      </nav>
+
+      <div class="nav-heading">邮箱</div>
+      <div class="accounts-wrap">
+        <button class="account-row" title="work@lumina.dev" onclick="filterAccount('work@lumina.dev', this); closeMobileDrawer();">
+          <span class="account-dot" style="background:#2563eb;"></span>
+          <span class="account-label">work@lumina.dev</span>
+        </button>
+        <button class="account-row" title="alex@gmail.com" onclick="filterAccount('alex@gmail.com', this); closeMobileDrawer();">
+          <span class="account-dot" style="background:#059669;"></span>
+          <span class="account-label">alex@gmail.com</span>
+        </button>
+        <button class="account-row" title="support@lumina.dev" onclick="filterAccount('support@lumina.dev', this); closeMobileDrawer();">
+          <span class="account-dot" style="background:#d97706;"></span>
+          <span class="account-label">support@lumina.dev</span>
+        </button>
+      </div>
+
+      <div class="sidebar-bottom">
+        <button class="prefs-trigger" title="偏好设置 (⌘,)" onclick="openPrefs(); closeMobileDrawer();">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span class="prefs-text">偏好设置</span>
+        </button>
+        <button class="icon-btn" title="切换深浅色" onclick="document.documentElement.classList.toggle('dark')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+      </div>
+    </aside>
+
+    <!-- 2. MIDDLE EMAIL STREAM -->
+    <section class="stream-col">
+      <div class="stream-header">
+        <div class="stream-top-row">
+          <div class="stream-title-group">
+            <button class="icon-btn mobile-only" title="打开导航" onclick="openMobileDrawer()">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
+            </button>
+            <button id="expand-sidebar-btn" class="icon-btn hidden desktop-only" title="展开侧边栏 ([)" onclick="toggleSidebar()">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+            </button>
+            <h2 class="stream-title" id="stream-title">收件箱</h2>
+          </div>
+          <div class="stream-actions">
+            <button class="icon-btn mobile-only" title="写邮件" onclick="openCompose()">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            </button>
+            <button class="icon-btn" title="偏好设置 (⌘,)" onclick="openPrefs()">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="search-shell">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="search-input" class="search-input" placeholder="搜索邮件..." oninput="renderList()" />
+        </div>
+
+        <div class="stream-tabs">
+          <button class="stream-tab active" onclick="setFilter('all', this)">全部</button>
+          <button class="stream-tab" onclick="setFilter('unread', this)">未读</button>
+          <button class="stream-tab" onclick="setFilter('attachment', this)">含附件</button>
+        </div>
+      </div>
+
+      <div class="mail-list" id="mail-list"></div>
+
+      <div id="batch-bar" class="batch-bar hidden">
+        <span id="batch-label" style="margin-right:4px;">已选 1 封</span>
+        <button onclick="batchDo('已标为已读')">已读</button>
+        <button onclick="batchDo('已归档')">归档</button>
+        <button onclick="batchDo('已移至废纸篓')">删除</button>
+        <button onclick="clearBatch()" title="取消">✕</button>
+      </div>
+    </section>
+
+    <!-- 3. RIGHT EDITORIAL READING SHEET -->
+    <main class="reading-sheet">
+      <header class="reading-topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" title="返回列表" onclick="setMobilePane('list')">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <span class="topbar-sep mobile-only"></span>
+          <button class="icon-btn" title="归档 (E)" onclick="showToast('已归档')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+          </button>
+          <button class="icon-btn" title="删除 (#)" onclick="showToast('已移至废纸篓')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+          </button>
+          <button class="icon-btn" title="标为未读 (U)" onclick="markUnread()">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+          </button>
+          <span class="topbar-sep"></span>
+          <button class="icon-btn" title="星标 (S)" onclick="toggleStarCurrent()">
+            <svg id="star-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          </button>
+          <button class="icon-btn" title="回复 (R)" onclick="expandReply()">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>
+          </button>
+        </div>
+        <div class="topbar-right">
+          <button class="icon-btn" title="上一封 (K)" onclick="stepMail(-1)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>
+          </button>
+          <button class="icon-btn" title="下一封 (J)" onclick="stepMail(1)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="reading-body-scroll" id="reading-body"></div>
+
+      <!-- Whisper Floating Reply Dock -->
+      <div class="reply-float-wrap">
+        <div class="reply-float" id="reply-float">
+          <div class="reply-collapsed" id="reply-collapsed" onclick="expandReply()">
+            <span class="reply-placeholder" id="reply-placeholder">回复 Clara Lin...</span>
+            <div class="quick-reply-pills" onclick="event.stopPropagation()">
+              <button class="soft-pill" onclick="expandReply('收到，正在处理，稍后回复你。')">收到，正在处理</button>
+              <button class="soft-pill" onclick="expandReply('好的，按这个方案推进。')">没问题</button>
+            </div>
+          </div>
+          <div class="reply-expanded hidden" id="reply-expanded">
+            <textarea id="reply-input" class="reply-textarea" placeholder="写下你的回复..."></textarea>
+            <div class="reply-footer">
+              <div style="display:flex; gap:4px;">
+                <button class="icon-btn" title="添加附件" onclick="showToast('选择附件')">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                </button>
+                <button class="btn-ghost" style="height:28px; font-size:12px;" onclick="collapseReply()">收起</button>
+              </div>
+              <div style="display:flex; gap:6px;">
+                <button class="btn-ghost desktop-only" style="height:30px; font-size:12px;" onclick="openComposeFromReply()">弹出窗口</button>
+                <button class="btn-ink" style="height:30px;" onclick="sendReply()">发送</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- 4. UPGRADED PREFERENCES WINDOW (v3 Dedicated Searchable Topbar + v2 Warm Craft) -->
+  <div id="prefs-backdrop" class="prefs-backdrop hidden" onclick="if(event.target===this) closePrefs()">
+    <div class="prefs-window">
+      <div class="prefs-header">
+        <div class="prefs-header-left">
+          <span class="prefs-window-title">偏好设置</span>
+          <div class="prefs-search-wrap">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="prefs-search" class="prefs-search" placeholder="搜索设置项（如：IMAP、隐私、Agent）..." oninput="renderPrefs()" />
+          </div>
+        </div>
+        <button class="icon-btn" title="关闭 (Esc)" onclick="closePrefs()">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="prefs-split">
+        <aside class="prefs-sidebar">
+          <div>
+            <div class="prefs-group-label">个人偏好</div>
+            <button class="prefs-nav-item active" onclick="setPrefsTab('accounts', this)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+              邮箱账号
+            </button>
+            <button class="prefs-nav-item" onclick="setPrefsTab('general', this)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41"/></svg>
+              通用与隐私
+            </button>
+            <button class="prefs-nav-item" onclick="setPrefsTab('rules', this)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+              规则与通知
+            </button>
+            <button class="prefs-nav-item" onclick="setPrefsTab('templates', this)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
+              签名与模板
+            </button>
+          </div>
+
+          <div>
+            <div class="prefs-group-label">高级与管理</div>
+            <button class="prefs-nav-item" onclick="setPrefsTab('agents', this)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg>
+              Agent 与 MCP
+            </button>
+            <button class="prefs-nav-item" onclick="setPrefsTab('team', this)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              成员与权限
+            </button>
+            <button class="prefs-nav-item" onclick="setPrefsTab('ops', this)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg>
+              安全与诊断
+            </button>
+          </div>
+        </aside>
+
+        <div class="prefs-scroll">
+          <div id="prefs-body"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FLOATING COMPOSE SHEET -->
+  <div id="compose-sheet" class="compose-sheet hidden">
+    <div class="compose-head">
+      <span>新邮件</span>
+      <button class="icon-btn" onclick="closeCompose()">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="compose-line"><span>发件人</span><input value="work@lumina.dev" readonly style="color:var(--ink-secondary);" /></div>
+    <div class="compose-line"><span>收件人</span><input id="c-to" placeholder="输入邮箱地址..." /></div>
+    <div class="compose-line"><span>主题</span><input id="c-sub" placeholder="邮件主题" /></div>
+    <textarea id="c-body" class="compose-editor" placeholder="开始书写..."></textarea>
+    <div class="compose-foot">
+      <div style="display:flex; gap:4px;">
+        <button class="icon-btn" title="附件" onclick="showToast('选择附件')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+        </button>
+      </div>
+      <div style="display:flex; align-items:center; gap:10px;">
+        <span style="font-size:11.5px; color:var(--ink-muted);">已存草稿</span>
+        <button class="btn-ink" onclick="closeCompose(); showToast('邮件已发送')">发送</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const mails = [
+      {
+        id: '1',
+        fromName: 'Clara Lin',
+        fromAddress: 'clara@studio-craft.io',
+        account: 'work@lumina.dev',
+        dot: '#2563eb',
+        avatarBg: '#18181b',
+        subject: '关于新版阅读器排版与留白比例的确认',
+        snippet: '我们把外层的卡片嵌套去掉了，正文纸张放在温润浅灰底板上，同时补齐了侧边栏收起/展开、设置弹窗搜索和移动端适配。',
+        date: '10:18',
+        isRead: false,
+        isFlagged: true,
+        hasAttachment: true,
+        hasRemoteImages: true,
+        attachments: [
+          { name: 'Editorial-Typography.pdf', size: '1.8 MB', ext: 'PDF' },
+          { name: 'Warm-Palette-Tokens.fig', size: '620 KB', ext: 'FIG' }
+        ],
+        body: `
+          <p>Hi，</p>
+          <p>已经按你的反馈在 v2 基础上完成了全面打磨：</p>
+          <blockquote>
+            1. <strong>侧边栏支持收起/展开</strong>：点左上角分栏图标或按 <code>[</code> 键，可丝滑切换为 62px 极简图标栏。<br/>
+            2. <strong>偏好设置弹窗升级</strong>：借鉴 v3 的独立顶栏 + 设置项搜索 + 卡片式账号总览，关闭按钮绝不重叠。<br/>
+            3. <strong>移动端完整适配</strong>：缩窄浏览器窗口（&lt; 900px）即可看到抽屉式侧栏、列表/详情单栏切换、以及全屏横滑偏好设置页。
+          </blockquote>
+          <p>你可以试试收起左侧栏、打开左下角「偏好设置」、或者把浏览器拉窄成手机宽度体验一下。</p>
+          <p>Clara</p>
+        `
+      },
+      {
+        id: '2',
+        fromName: 'GitHub',
+        fromAddress: 'notifications@github.com',
+        account: 'alex@gmail.com',
+        dot: '#059669',
+        avatarBg: '#27272a',
+        subject: 'Release v2.4.0 · imapflow IDLE 重连稳定性提升',
+        snippet: '修复了网络瞬断后偶发未能重新注册 IDLE 监听的问题，同时降低了后台心跳内存占用。',
+        date: '09:40',
+        isRead: false,
+        isFlagged: false,
+        hasAttachment: false,
+        hasRemoteImages: false,
+        attachments: [],
+        body: `<p><strong>imapflow v2.4.0</strong> 已发布。本次更新重点改进了弱网环境下的长连接保活机制。</p>`
+      },
+      {
+        id: '3',
+        fromName: '王明',
+        fromAddress: 'wangming@acme.cn',
+        account: 'support@lumina.dev',
+        dot: '#d97706',
+        avatarBg: '#0369a1',
+        subject: 'Outlook 企业邮箱 OAuth 回调配置确认',
+        snippet: '我们已经在反向代理上打开了 X-Forwarded-Proto，麻烦帮忙确认一下 APP_BASE_URL 的格式。',
+        date: '昨天',
+        isRead: false,
+        isFlagged: true,
+        hasAttachment: true,
+        hasRemoteImages: false,
+        attachments: [{ name: 'nginx-proxy.conf', size: '4 KB', ext: 'CONF' }],
+        body: `<p>你好，反向代理配置已经按文档调整好了，附件是我们当前的 Nginx 片段，请帮忙确认一下是否还需要额外透传 Host 头。</p>`
+      },
+      {
+        id: '4',
+        fromName: 'Stripe',
+        fromAddress: 'receipts@stripe.com',
+        account: 'work@lumina.dev',
+        dot: '#2563eb',
+        avatarBg: '#4f46e5',
+        subject: '11 月云服务账单收据已生成',
+        snippet: '您的自动扣款已成功完成，总计 $20.00 USD，PDF 收据可在附件中直接预览。',
+        date: '11月30日',
+        isRead: true,
+        isFlagged: false,
+        hasAttachment: true,
+        hasRemoteImages: false,
+        attachments: [{ name: 'Receipt-2026-11.pdf', size: '96 KB', ext: 'PDF' }],
+        body: `<p>感谢使用我们的服务，本月账单 <strong>$20.00 USD</strong> 已结清。</p>`
+      }
+    ];
+
+    let sidebarCollapsed = false;
+    let state = {
+      view: 'new',
+      account: null,
+      filter: 'all',
+      selectedId: '1',
+      checked: new Set(),
+      prefsTab: 'accounts',
+      selectedAccountDetail: null
+    };
+
+    function toggleSidebar() {
+      sidebarCollapsed = !sidebarCollapsed;
+      document.getElementById('sidebar').classList.toggle('collapsed', sidebarCollapsed);
+      document.getElementById('expand-sidebar-btn').classList.toggle('hidden', !sidebarCollapsed);
+    }
+
+    function openMobileDrawer() {
+      document.getElementById('sidebar').classList.add('mobile-open');
+      document.getElementById('drawer-backdrop').classList.add('mobile-open');
+    }
+    function closeMobileDrawer() {
+      document.getElementById('sidebar').classList.remove('mobile-open');
+      document.getElementById('drawer-backdrop').classList.remove('mobile-open');
+    }
+    function setMobilePane(pane) {
+      document.getElementById('workspace').setAttribute('data-mobile-pane', pane);
+    }
+
+    function visibleMails() {
+      const q = (document.getElementById('search-input')?.value || '').trim().toLowerCase();
+      return mails.filter(m => {
+        if (state.account && m.account !== state.account) return false;
+        if (state.view === 'starred' && !m.isFlagged) return false;
+        if (state.filter === 'unread' && m.isRead) return false;
+        if (state.filter === 'attachment' && !m.hasAttachment) return false;
+        if (q && !(m.subject + m.fromName + m.snippet).toLowerCase().includes(q)) return false;
+        return true;
+      });
+    }
+
+    function renderList() {
+      const list = visibleMails();
+      document.getElementById('unread-count').textContent = mails.filter(m => !m.isRead).length;
+      document.getElementById('star-count').textContent = mails.filter(m => m.isFlagged).length;
+
+      const el = document.getElementById('mail-list');
+      if (!list.length) {
+        el.innerHTML = `<div style="padding:56px 20px; text-align:center; color:var(--ink-muted); font-size:12.5px;">这里很安静，没有匹配的邮件</div>`;
+        return;
+      }
+
+      el.innerHTML = list.map(m => {
+        const sel = m.id === state.selectedId;
+        const chk = state.checked.has(m.id);
+        return `
+          <div class="mail-item ${!m.isRead ? 'unread' : ''} ${sel ? 'selected' : ''} ${chk ? 'checked' : ''}" onclick="selectMail('${m.id}')">
+            <div class="mail-item-head">
+              ${!m.isRead ? '<span class="unread-indicator"></span>' : ''}
+              <span class="check-slot" onclick="event.stopPropagation(); toggleCheck('${m.id}')">${chk ? '✓' : ''}</span>
+              <span class="mail-sender">${m.fromName}</span>
+              <span class="mail-time">${m.date}</span>
+            </div>
+            <div class="mail-subject">${m.subject}</div>
+            <div class="mail-snippet">${m.snippet}</div>
+            <div class="mail-foot">
+              <span class="mail-origin">
+                <span class="account-dot" style="background:${m.dot}; width:5px; height:5px;"></span>
+                ${m.account.split('@')[0]}
+              </span>
+              <span class="mail-icons">
+                ${m.hasAttachment ? `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>` : ''}
+                ${m.isFlagged ? `<svg width="12" height="12" viewBox="0 0 24 24" fill="#d97706" stroke="#d97706" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>` : ''}
+              </span>
+            </div>
+            <div class="hover-pill" onclick="event.stopPropagation()">
+              <button class="icon-btn" style="width:24px;height:24px;" title="星标" onclick="toggleStar('${m.id}')">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="${m.isFlagged ? '#d97706' : 'none'}" stroke="${m.isFlagged ? '#d97706' : 'currentColor'}" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              </button>
+              <button class="icon-btn" style="width:24px;height:24px;" title="归档" onclick="showToast('已归档')">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+              </button>
+              <button class="icon-btn" style="width:24px;height:24px;" title="删除" onclick="showToast('已移至废纸篓')">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/></svg>
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      const bar = document.getElementById('batch-bar');
+      bar.classList.toggle('hidden', state.checked.size === 0);
+      document.getElementById('batch-label').textContent = `已选 ${state.checked.size} 封`;
+    }
+
+    function renderReading() {
+      const m = mails.find(x => x.id === state.selectedId) || mails[0];
+      if (!m) return;
+      document.getElementById('reply-placeholder').textContent = `回复 ${m.fromName}...`;
+      const star = document.getElementById('star-svg');
+      star.setAttribute('fill', m.isFlagged ? '#d97706' : 'none');
+      star.setAttribute('stroke', m.isFlagged ? '#d97706' : 'currentColor');
+
+      document.getElementById('reading-body').innerHTML = `
+        <article class="reading-article">
+          <h1 class="article-subject">${m.subject}</h1>
+          <div class="article-sender-row">
+            <div class="sender-left">
+              <div class="avatar-circle" style="background:${m.avatarBg};">${m.fromName[0]}</div>
+              <div style="min-width:0;">
+                <div class="sender-title">${m.fromName}</div>
+                <div class="sender-sub">${m.fromAddress} · 发至 ${m.account}</div>
+              </div>
+            </div>
+            <div class="article-date">${m.date}</div>
+          </div>
+
+          ${m.hasRemoteImages ? `
+            <div class="quiet-banner" id="img-banner">
+              <span>已隐藏此邮件中的远程图片以保护隐私</span>
+              <div class="quiet-banner-actions">
+                <button class="text-link" onclick="document.getElementById('img-banner').remove(); showToast('已加载远程图片')">显示图片</button>
+                <button class="text-link" onclick="document.getElementById('img-banner').remove(); showToast('已始终信任此发件人')">始终信任</button>
+              </div>
+            </div>
+          ` : ''}
+
+          <div class="prose">${m.body}</div>
+
+          ${m.attachments.length ? `
+            <div class="att-list">
+              ${m.attachments.map(a => `
+                <button class="att-pill" onclick="showToast('预览 ${a.name}')">
+                  <span class="att-badge">${a.ext}</span>
+                  <span class="att-meta">
+                    <div class="att-name">${a.name}</div>
+                    <div class="att-size">${a.size}</div>
+                  </span>
+                </button>
+              `).join('')}
+            </div>
+          ` : ''}
+        </article>
+      `;
+    }
+
+    function selectMail(id) {
+      state.selectedId = id;
+      const m = mails.find(x => x.id === id);
+      if (m) m.isRead = true;
+      collapseReply();
+      renderList();
+      renderReading();
+      setMobilePane('detail');
+    }
+
+    function toggleCheck(id) {
+      if (state.checked.has(id)) state.checked.delete(id);
+      else state.checked.add(id);
+      renderList();
+    }
+    function clearBatch() { state.checked.clear(); renderList(); }
+    function batchDo(msg) { showToast(`${msg}（${state.checked.size} 封）`); clearBatch(); }
+
+    function toggleStar(id) {
+      const m = mails.find(x => x.id === id);
+      if (m) { m.isFlagged = !m.isFlagged; renderList(); renderReading(); }
+    }
+    function toggleStarCurrent() { toggleStar(state.selectedId); }
+    function markUnread() {
+      const m = mails.find(x => x.id === state.selectedId);
+      if (m) { m.isRead = false; renderList(); showToast('已标为未读'); }
+    }
+    function stepMail(d) {
+      const list = visibleMails();
+      const i = list.findIndex(x => x.id === state.selectedId);
+      const next = list[Math.max(0, Math.min(list.length - 1, i + d))];
+      if (next) selectMail(next.id);
+    }
+
+    function setView(v, btn) {
+      state.view = v; state.account = null;
+      document.querySelectorAll('.sidebar .nav-item, .sidebar .account-row').forEach(el => el.classList.remove('active'));
+      btn.classList.add('active');
+      const titles = { new: '收件箱', starred: '星标', sent: '已发送', all: '全部邮件' };
+      document.getElementById('stream-title').textContent = titles[v];
+      setMobilePane('list');
+      renderList();
+    }
+    function filterAccount(acc, btn) {
+      state.account = acc; state.view = 'all';
+      document.querySelectorAll('.sidebar .nav-item, .sidebar .account-row').forEach(el => el.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('stream-title').textContent = acc.split('@')[0];
+      setMobilePane('list');
+      renderList();
+    }
+    function setFilter(f, btn) {
+      state.filter = f;
+      document.querySelectorAll('.stream-tab').forEach(el => el.classList.remove('active'));
+      btn.classList.add('active');
+      renderList();
+    }
+
+    function expandReply(prefill = '') {
+      document.getElementById('reply-collapsed').classList.add('hidden');
+      document.getElementById('reply-expanded').classList.remove('hidden');
+      const inp = document.getElementById('reply-input');
+      if (prefill) inp.value = prefill;
+      setTimeout(() => inp.focus(), 10);
+    }
+    function collapseReply() {
+      document.getElementById('reply-expanded').classList.add('hidden');
+      document.getElementById('reply-collapsed').classList.remove('hidden');
+    }
+    function sendReply() {
+      const inp = document.getElementById('reply-input');
+      if (!inp.value.trim()) { showToast('请输入回复内容'); return; }
+      inp.value = '';
+      collapseReply();
+      showToast('回复已发送');
+    }
+
+    function openCompose(to = '', sub = '') {
+      document.getElementById('compose-sheet').classList.remove('hidden');
+      document.getElementById('c-to').value = to;
+      document.getElementById('c-sub').value = sub;
+      setTimeout(() => document.getElementById(to ? 'c-body' : 'c-to').focus(), 20);
+    }
+    function openComposeFromReply() {
+      const m = mails.find(x => x.id === state.selectedId);
+      const body = document.getElementById('reply-input').value;
+      collapseReply();
+      openCompose(m?.fromAddress || '', m ? `Re: ${m.subject}` : '');
+      document.getElementById('c-body').value = body;
+    }
+    function closeCompose() { document.getElementById('compose-sheet').classList.add('hidden'); }
+
+    /* ================= PREFERENCES WINDOW (with Search + Warm Cards) ================= */
+    function openPrefs() {
+      document.getElementById('prefs-backdrop').classList.remove('hidden');
+      renderPrefs();
+    }
+    function closePrefs() {
+      document.getElementById('prefs-backdrop').classList.add('hidden');
+      state.selectedAccountDetail = null;
+    }
+    function setPrefsTab(tab, btn) {
+      state.prefsTab = tab;
+      state.selectedAccountDetail = null;
+      document.getElementById('prefs-search').value = '';
+      document.querySelectorAll('.prefs-nav-item').forEach(el => el.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      renderPrefs();
+    }
+
+    function renderPrefs() {
+      const root = document.getElementById('prefs-body');
+      const query = (document.getElementById('prefs-search')?.value || '').trim().toLowerCase();
+
+      if (query) {
+        const allItems = [
+          { tab: 'accounts', title: '邮箱账号与 IMAP/SMTP 连接', desc: '管理 work@lumina.dev、alex@gmail.com 与实时 IDLE 监听' },
+          { tab: 'general', title: '默认隐藏远程图片', desc: '防止追踪像素泄露阅读时间与 IP' },
+          { tab: 'general', title: '兜底轮询间隔与附件扫描', desc: '调整同步周期与本地/ClamAV 安全检测' },
+          { tab: 'rules', title: '自动归档规则与 Webhook 通知', desc: '按发件人、主题关键词触发自动化动作' },
+          { tab: 'agents', title: 'Agent API Key 与 MCP 授权', desc: '管理设备授权、高风险操作确认与限流' },
+          { tab: 'team', title: '成员、用户组与共享邮箱权限', desc: '精细控制每个成员可访问的邮箱范围' },
+        ].filter(i => (i.title + i.desc).toLowerCase().includes(query));
+
+        root.innerHTML = `
+          <h1 class="prefs-h1">搜索结果</h1>
+          <p class="prefs-subtitle">匹配 “${query}” 的设置项（${allItems.length}）</p>
+          ${allItems.length ? allItems.map(i => `
+            <div class="pref-row" style="cursor:pointer;" onclick="state.prefsTab='${i.tab}'; document.getElementById('prefs-search').value=''; renderPrefs();">
+              <div><div class="pref-label">${i.title}</div><div class="pref-desc">${i.desc}</div></div>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--ink-muted)" stroke-width="1.8"><path d="m9 18 6-6-6-6"/></svg>
+            </div>
+          `).join('') : `<div style="padding:36px 0; color:var(--ink-muted);">没有找到相关设置项</div>`}
+        `;
+        return;
+      }
+
+      if (state.prefsTab === 'accounts') {
+        if (state.selectedAccountDetail) {
+          root.innerHTML = `
+            <button class="btn-ghost" style="padding-left:0; margin-bottom:10px;" onclick="state.selectedAccountDetail=null; renderPrefs();">← 返回账号列表</button>
+            <h1 class="prefs-h1">${state.selectedAccountDetail}</h1>
+            <p class="prefs-subtitle">实时同步正常 · 上次检查于 2 分钟前</p>
+
+            <div class="pref-section-title">身份与服务器</div>
+            <div class="pref-row">
+              <div><div class="pref-label">显示名称</div><div class="pref-desc">发件时展示给收件人的名字</div></div>
+              <input class="soft-input" style="width:190px;" value="Lumina Studio" />
+            </div>
+            <div class="pref-row">
+              <div><div class="pref-label">IMAP / SMTP 服务器</div><div class="pref-desc">imap.lumina.dev:993 · smtp.lumina.dev:465</div></div>
+              <button class="btn-ghost" onclick="showToast('IMAP 与 SMTP 连接均正常')">测试连接</button>
+            </div>
+
+            <div class="pref-section-title">同步</div>
+            <div class="pref-row">
+              <div><div class="pref-label">实时推送（IMAP IDLE）</div><div class="pref-desc">保持轻量化长连接，新邮件秒级送达</div></div>
+              <button class="toggle on" onclick="this.classList.toggle('on')"></button>
+            </div>
+            <div class="pref-row">
+              <div><div class="pref-label">设为 Agent 专属邮箱</div><div class="pref-desc">开启工单流转与自动分派能力</div></div>
+              <button class="toggle" onclick="this.classList.toggle('on')"></button>
+            </div>
+
+            <div style="margin-top:26px; display:flex; justify-content:space-between; align-items:center;">
+              <button class="btn-ghost" style="color:var(--rose);" onclick="showToast('已弹出移除确认')">移除此邮箱</button>
+              <button class="btn-ink" onclick="showToast('更改已保存')">保存</button>
+            </div>
+          `;
+          return;
+        }
+
+        root.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:20px;">
+            <div>
+              <h1 class="prefs-h1">邮箱账号</h1>
+              <p class="prefs-subtitle" style="margin-bottom:0;">点击任意邮箱查看连接参数、同步状态与诊断信息</p>
+            </div>
+            <button class="btn-ink" onclick="showToast('打开添加邮箱：Gmail / Outlook / 自定义 IMAP')">添加邮箱</button>
+          </div>
+
+          <div class="inset-group">
+            ${[
+              { email: 'work@lumina.dev', provider: 'Custom IMAP / SMTP', status: 'IDLE 实时监听中', bg: '#2563eb', ch: 'W' },
+              { email: 'alex@gmail.com', provider: 'Gmail OAuth 2.0', status: '已授权 · 2分钟前', bg: '#059669', ch: 'A' },
+              { email: 'support@lumina.dev', provider: 'Agent 专属邮箱', status: '定时同步', bg: '#d97706', ch: 'S' },
+            ].map(a => `
+              <button class="account-list-row" onclick="state.selectedAccountDetail='${a.email}'; renderPrefs();">
+                <div class="identity-left">
+                  <div class="identity-avatar" style="background:${a.bg};">${a.ch}</div>
+                  <div style="min-width:0;">
+                    <div class="identity-email">${a.email}</div>
+                    <div class="identity-meta">${a.provider}</div>
+                  </div>
+                </div>
+                <div class="account-row-right">
+                  <span class="account-status-text">
+                    <span class="live-dot"></span>
+                    ${a.status}
+                  </span>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--ink-faint)" stroke-width="1.9"><path d="m9 18 6-6-6-6"/></svg>
+                </div>
+              </button>
+            `).join('')}
+          </div>
+
+          <div style="font-size:12px; color:var(--ink-muted); padding:0 4px;">
+            支持 Gmail / Outlook OAuth 一键授权，以及任意自定义 IMAP / SMTP 邮箱服务。
+          </div>
+        `;
+        return;
+      }
+
+      if (state.prefsTab === 'general') {
+        root.innerHTML = `
+          <h1 class="prefs-h1">通用与隐私</h1>
+          <p class="prefs-subtitle">自定义阅读体验、远程图片拦截与后台同步节奏</p>
+
+          <div class="pref-section-title">阅读与隐私</div>
+          <div class="pref-row">
+            <div><div class="pref-label">默认隐藏远程图片</div><div class="pref-desc">防止追踪像素泄露阅读时间与 IP</div></div>
+            <button class="toggle on" onclick="this.classList.toggle('on')"></button>
+          </div>
+          <div class="pref-row">
+            <div><div class="pref-label">深色外观</div><div class="pref-desc">切换柔和深炭夜间模式</div></div>
+            <button class="toggle ${document.documentElement.classList.contains('dark') ? 'on' : ''}" onclick="document.documentElement.classList.toggle('dark'); this.classList.toggle('on');"></button>
+          </div>
+
+          <div class="pref-section-title">同步与安全</div>
+          <div class="pref-row">
+            <div><div class="pref-label">兜底轮询间隔（分钟）</div><div class="pref-desc">IMAP IDLE 之外的后台定时校对频率</div></div>
+            <input class="soft-input" style="width:76px; text-align:right;" type="number" value="5" />
+          </div>
+          <div class="pref-row">
+            <div><div class="pref-label">附件安全扫描</div><div class="pref-desc">下载与发送前自动检测高风险文件类型</div></div>
+            <button class="toggle on" onclick="this.classList.toggle('on')"></button>
+          </div>
+        `;
+        return;
+      }
+
+      const map = {
+        rules: ['规则与通知', '自动归档、标星、桌面提醒与 Webhook 规则'],
+        templates: ['签名与模板', '为不同邮箱配置默认落款与常用回复片段'],
+        agents: ['Agent 与 MCP', '管理已授权的 AI Agent、API Key 与高风险操作确认'],
+        team: ['成员与权限', '管理团队成员、用户组与共享邮箱访问范围'],
+        ops: ['安全与诊断', '查看活跃登录会话、重试队列与审计记录']
+      };
+      const [h, s] = map[state.prefsTab] || ['偏好设置', ''];
+      root.innerHTML = `
+        <h1 class="prefs-h1">${h}</h1>
+        <p class="prefs-subtitle">${s}</p>
+        <div class="pref-row">
+          <div><div class="pref-label">轻量化无边框排版</div><div class="pref-desc">统一采用无压迫感的偏好设置行，移动端自动转为全屏横滑标签页。</div></div>
+          <button class="toggle on" onclick="this.classList.toggle('on')"></button>
+        </div>
+      `;
+    }
+
+    let timer;
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      clearTimeout(timer);
+      timer = setTimeout(() => t.classList.remove('show'), 1800);
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { closePrefs(); closeCompose(); collapseReply(); closeMobileDrawer(); return; }
+      if ((e.metaKey || e.ctrlKey) && e.key === ',') { e.preventDefault(); openPrefs(); return; }
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === '[') { e.preventDefault(); toggleSidebar(); }
+      else if (e.key === 'j') stepMail(1);
+      else if (e.key === 'k') stepMail(-1);
+      else if (e.key === 'c') { e.preventDefault(); openCompose(); }
+      else if (e.key === 'r') { e.preventDefault(); expandReply(); }
+      else if (e.key === 's') toggleStarCurrent();
+      else if (e.key === 'u') markUnread();
+      else if (e.key === 'e') showToast('已归档');
+      else if (e.key === '/') { e.preventDefault(); document.getElementById('search-input').focus(); }
+    });
+
+    renderList();
+    renderReading();
+  </script>
+</body>
+</html>

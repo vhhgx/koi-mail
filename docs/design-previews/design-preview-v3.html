@@ -1,0 +1,1205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lumina Mail — 极简轨道版预览 v3</title>
+  <style>
+    :root {
+      /* Swiss Porcelain & Graphite Palette (Superhuman / Amie / Raycast inspired) */
+      --rail-bg: #f6f6f7;
+      --list-bg: #fbfbfc;
+      --canvas-bg: #ffffff;
+      --subtle-bg: #f4f4f6;
+      --hover: rgba(15, 17, 21, 0.045);
+      --selected: #f1f3f9;
+      --line: rgba(15, 17, 21, 0.075);
+      --line-strong: rgba(15, 17, 21, 0.14);
+
+      --ink: #111216;
+      --ink-2: #4c515c;
+      --ink-3: #8a909e;
+      --ink-4: #b5bac6;
+
+      --brand: #111216;
+      --brand-fg: #ffffff;
+      --blue: #2563eb;
+      --blue-soft: rgba(37, 99, 235, 0.1);
+      --amber: #d97706;
+      --green: #059669;
+      --red: #dc2626;
+
+      --glass: rgba(255, 255, 255, 0.84);
+      --shadow-sm: 0 1px 2px rgba(15, 17, 21, 0.05);
+      --shadow-float: 0 14px 36px -8px rgba(15, 17, 21, 0.14), 0 0 0 1px rgba(15, 17, 21, 0.06);
+      --shadow-modal: 0 30px 80px -16px rgba(15, 17, 21, 0.24), 0 0 0 1px rgba(15, 17, 21, 0.08);
+
+      --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", sans-serif;
+      --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "PingFang SC", sans-serif;
+    }
+
+    .dark {
+      --rail-bg: #0d0e11;
+      --list-bg: #121318;
+      --canvas-bg: #16171d;
+      --subtle-bg: #1d1f27;
+      --hover: rgba(255, 255, 255, 0.055);
+      --selected: rgba(96, 165, 250, 0.11);
+      --line: rgba(255, 255, 255, 0.07);
+      --line-strong: rgba(255, 255, 255, 0.14);
+
+      --ink: #f3f4f6;
+      --ink-2: #a0a6b4;
+      --ink-3: #6c7280;
+      --ink-4: #464b57;
+
+      --brand: #f3f4f6;
+      --brand-fg: #111216;
+      --blue: #60a5fa;
+      --blue-soft: rgba(96, 165, 250, 0.15);
+      --amber: #fbbf24;
+      --green: #34d399;
+      --red: #f87171;
+
+      --glass: rgba(22, 23, 29, 0.85);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+      --shadow-float: 0 18px 44px -8px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      --shadow-modal: 0 36px 90px -16px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.09);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; overflow: hidden; }
+    body {
+      font-family: var(--font);
+      background: var(--canvas-bg);
+      color: var(--ink);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, textarea, select { font: inherit; color: inherit; outline: none; }
+    button { cursor: pointer; background: none; border: none; }
+    .hidden { display: none !important; }
+
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: transparent; border-radius: 99px; }
+    *:hover::-webkit-scrollbar-thumb { background: var(--line-strong); }
+
+    /* ================= SHELL ================= */
+    .shell {
+      height: 100vh;
+      display: flex;
+      overflow-x: auto;
+      overflow-y: hidden;
+    }
+
+    /* ================= 1. SLIM ICON & ACCOUNT RAIL (60px) ================= */
+    .rail {
+      width: 60px;
+      flex-shrink: 0;
+      background: var(--rail-bg);
+      border-right: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 14px 0 12px;
+      gap: 10px;
+      user-select: none;
+    }
+
+    .rail-brand {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--brand);
+      color: var(--brand-fg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 6px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .rail-sep {
+      width: 24px;
+      height: 1px;
+      background: var(--line-strong);
+      margin: 2px 0;
+    }
+
+    .rail-account {
+      width: 36px;
+      height: 36px;
+      border-radius: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12.5px;
+      font-weight: 650;
+      color: var(--ink-2);
+      background: transparent;
+      position: relative;
+      transition: all 0.15s ease;
+    }
+    .rail-account:hover { background: var(--hover); color: var(--ink); }
+    .rail-account.active {
+      background: var(--canvas-bg);
+      color: var(--ink);
+      box-shadow: 0 2px 8px rgba(0,0,0,0.08), 0 0 0 1.5px var(--ink);
+    }
+    .rail-dot {
+      position: absolute;
+      top: 3px;
+      right: 3px;
+      width: 7px;
+      height: 7px;
+      border-radius: 99px;
+      border: 1.5px solid var(--rail-bg);
+    }
+    .rail-account-colored {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 650;
+    }
+
+    .rail-spacer { flex: 1; }
+
+    .rail-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ink-2);
+      transition: background 0.14s, color 0.14s;
+    }
+    .rail-btn:hover { background: var(--hover); color: var(--ink); }
+    .rail-compose {
+      background: var(--brand);
+      color: var(--brand-fg);
+      margin-bottom: 4px;
+    }
+    .rail-compose:hover { opacity: 0.88; background: var(--brand); color: var(--brand-fg); }
+
+    /* ================= 2. MASTER STREAM COLUMN (368px) ================= */
+    .stream {
+      width: 368px;
+      flex-shrink: 0;
+      background: var(--list-bg);
+      border-right: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    .stream-head {
+      padding: 14px 16px 12px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    .view-switcher {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .view-pills {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      background: var(--subtle-bg);
+      padding: 3px;
+      border-radius: 9px;
+    }
+    .view-pill {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-2);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.14s;
+    }
+    .view-pill:hover { color: var(--ink); }
+    .view-pill.active {
+      background: var(--canvas-bg);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+    }
+    .pill-num {
+      font-size: 10.5px;
+      color: var(--ink-3);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ink-2);
+      transition: background 0.14s, color 0.14s;
+    }
+    .icon-btn:hover { background: var(--hover); color: var(--ink); }
+
+    /* Command Search Input */
+    .cmd-search {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .cmd-search svg {
+      position: absolute;
+      left: 10px;
+      color: var(--ink-3);
+      pointer-events: none;
+    }
+    .cmd-search input {
+      width: 100%;
+      height: 33px;
+      padding: 0 42px 0 32px;
+      border-radius: 9px;
+      border: 1px solid var(--line);
+      background: var(--canvas-bg);
+      font-size: 12.5px;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .cmd-search input:focus {
+      border-color: var(--ink-3);
+      box-shadow: 0 0 0 3px var(--hover);
+    }
+    .cmd-kbd {
+      position: absolute;
+      right: 8px;
+      font-size: 10px;
+      color: var(--ink-3);
+      border: 1px solid var(--line-strong);
+      border-radius: 4px;
+      padding: 0 4px;
+      line-height: 16px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    /* Date-Grouped Stream */
+    .stream-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 4px 0 68px;
+    }
+    .date-divider {
+      position: sticky;
+      top: 0;
+      z-index: 5;
+      padding: 10px 18px 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-3);
+      letter-spacing: 0.02em;
+      background: var(--list-bg);
+    }
+
+    .row {
+      position: relative;
+      padding: 11px 18px;
+      cursor: pointer;
+      border-bottom: 1px solid var(--line);
+      transition: background 0.12s;
+    }
+    .row:hover { background: var(--hover); }
+    .row.selected { background: var(--selected); }
+    .row.selected::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 6px;
+      bottom: 6px;
+      width: 2.5px;
+      border-radius: 0 4px 4px 0;
+      background: var(--ink);
+    }
+
+    .row-line1 {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 3px;
+    }
+    .unread-pip {
+      width: 6px;
+      height: 6px;
+      border-radius: 99px;
+      background: var(--blue);
+      flex-shrink: 0;
+    }
+    .row-from {
+      flex: 1;
+      min-width: 0;
+      font-size: 13px;
+      color: var(--ink-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .row.unread .row-from { font-weight: 620; color: var(--ink); }
+    .row-time {
+      font-size: 11px;
+      color: var(--ink-3);
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+    .row-subj {
+      font-size: 13px;
+      color: var(--ink-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 2px;
+    }
+    .row.unread .row-subj { font-weight: 560; color: var(--ink); }
+    .row-snip {
+      font-size: 12px;
+      color: var(--ink-3);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .row-quick {
+      position: absolute;
+      right: 12px;
+      top: 9px;
+      display: none;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 8px;
+      background: var(--glass);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--line-strong);
+      box-shadow: var(--shadow-sm);
+    }
+    .row:hover .row-quick { display: flex; }
+
+    /* ================= 3. PORCELAIN READING CANVAS (min-width: 520px) ================= */
+    .reader {
+      flex: 1;
+      min-width: 520px;
+      background: var(--canvas-bg);
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    .reader-bar {
+      height: 52px;
+      flex-shrink: 0;
+      border-bottom: 1px solid var(--line);
+      padding: 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .bar-group { display: flex; align-items: center; gap: 4px; }
+    .bar-action {
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-2);
+      transition: background 0.12s, color 0.12s;
+    }
+    .bar-action:hover { background: var(--hover); color: var(--ink); }
+    .bar-action .mini-k {
+      font-size: 10px;
+      color: var(--ink-4);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .bar-div { width: 1px; height: 15px; background: var(--line-strong); margin: 0 4px; }
+
+    .reader-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 36px 48px 110px;
+    }
+    .reader-inner {
+      max-width: 700px;
+      margin: 0 auto;
+    }
+
+    .mail-h1 {
+      font-family: var(--font-display);
+      font-size: 23px;
+      font-weight: 660;
+      letter-spacing: -0.025em;
+      line-height: 1.32;
+      margin-bottom: 22px;
+    }
+
+    .sender-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--subtle-bg);
+      margin-bottom: 26px;
+    }
+    .sender-left { display: flex; align-items: center; gap: 12px; }
+    .sender-av {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      color: #fff;
+      font-weight: 650;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .sender-n { font-size: 13.5px; font-weight: 600; }
+    .sender-e { font-size: 12px; color: var(--ink-3); }
+
+    .prose {
+      font-size: 15px;
+      line-height: 1.82;
+      color: var(--ink);
+    }
+    .prose p { margin-bottom: 16px; }
+    .prose blockquote {
+      margin: 18px 0;
+      padding-left: 15px;
+      border-left: 2px solid var(--line-strong);
+      color: var(--ink-2);
+    }
+
+    .att-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 24px;
+      padding-top: 20px;
+      border-top: 1px solid var(--line);
+    }
+    .att-card {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--list-bg);
+      transition: all 0.14s;
+    }
+    .att-card:hover { border-color: var(--line-strong); transform: translateY(-1px); }
+    .att-ext {
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 4px 6px;
+      border-radius: 6px;
+      background: var(--subtle-bg);
+      color: var(--ink-2);
+    }
+
+    /* Bottom Docked Quick Reply */
+    .reply-dock-wrap {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      padding: 14px 36px 18px;
+      background: linear-gradient(to top, var(--canvas-bg) 72%, transparent);
+      display: flex;
+      justify-content: center;
+    }
+    .reply-dock {
+      width: 100%;
+      max-width: 700px;
+      border-radius: 12px;
+      border: 1px solid var(--line-strong);
+      background: var(--canvas-bg);
+      box-shadow: var(--shadow-float);
+      overflow: hidden;
+    }
+    .reply-bar-mini {
+      height: 44px;
+      padding: 0 8px 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: text;
+    }
+    .reply-area {
+      padding: 12px 14px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .reply-area textarea {
+      width: 100%;
+      min-height: 76px;
+      border: none;
+      background: transparent;
+      resize: none;
+      font-size: 13.5px;
+      line-height: 1.65;
+    }
+
+    .btn-primary {
+      height: 30px;
+      padding: 0 13px;
+      border-radius: 8px;
+      background: var(--brand);
+      color: var(--brand-fg);
+      font-size: 12.5px;
+      font-weight: 550;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn-primary:hover { opacity: 0.88; }
+    .btn-subtle {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 7px;
+      background: var(--subtle-bg);
+      color: var(--ink-2);
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .btn-subtle:hover { color: var(--ink); background: var(--hover); }
+
+    /* ================= 4. RAYCAST-STYLE SEARCHABLE PREFERENCES MODAL ================= */
+    .modal-mask {
+      position: fixed;
+      inset: 0;
+      background: rgba(10, 12, 16, 0.34);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      z-index: 80;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .prefs-modal {
+      width: 940px;
+      max-width: 100%;
+      height: 640px;
+      max-height: calc(100vh - 48px);
+      border-radius: 16px;
+      background: var(--canvas-bg);
+      box-shadow: var(--shadow-modal);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    /* Dedicated Top Bar -> ZERO overlap with content buttons! */
+    .prefs-header {
+      height: 52px;
+      flex-shrink: 0;
+      border-bottom: 1px solid var(--line);
+      padding: 0 16px 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      background: var(--list-bg);
+    }
+    .prefs-header-title {
+      font-family: var(--font-display);
+      font-size: 14px;
+      font-weight: 620;
+    }
+    .prefs-search {
+      width: 260px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--canvas-bg);
+      padding: 0 10px;
+      font-size: 12px;
+    }
+    .prefs-body-split {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+    }
+    .prefs-side {
+      width: 204px;
+      flex-shrink: 0;
+      border-right: 1px solid var(--line);
+      background: var(--list-bg);
+      padding: 14px 10px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .prefs-cat {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-3);
+      padding: 0 10px 4px;
+    }
+    .prefs-link {
+      height: 31px;
+      padding: 0 10px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 12.5px;
+      color: var(--ink-2);
+      width: 100%;
+      text-align: left;
+    }
+    .prefs-link:hover { background: var(--hover); color: var(--ink); }
+    .prefs-link.active { background: var(--canvas-bg); color: var(--ink); font-weight: 560; box-shadow: var(--shadow-sm); }
+
+    .prefs-pane {
+      flex: 1;
+      overflow-y: auto;
+      padding: 26px 32px 40px;
+    }
+
+    /* Visual 2-Col Account Cards */
+    .acc-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 18px;
+    }
+    .acc-tile {
+      padding: 16px;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: var(--list-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition: border-color 0.14s, transform 0.14s;
+    }
+    .acc-tile:hover { border-color: var(--line-strong); transform: translateY(-1px); }
+    .acc-tile-top { display: flex; align-items: center; justify-content: space-between; }
+    .acc-tile-id { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .acc-tile-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 10px;
+      border-top: 1px solid var(--line);
+      font-size: 11.5px;
+      color: var(--ink-3);
+    }
+
+    .pref-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .pref-row:last-child { border-bottom: none; }
+
+    .toggle {
+      width: 34px;
+      height: 20px;
+      border-radius: 99px;
+      background: var(--line-strong);
+      position: relative;
+      transition: background 0.15s;
+      flex-shrink: 0;
+    }
+    .toggle::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 99px;
+      background: #fff;
+      transition: transform 0.15s;
+    }
+    .toggle.on { background: var(--brand); }
+    .toggle.on::after { transform: translateX(14px); }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(8px);
+      background: var(--brand);
+      color: var(--brand-fg);
+      padding: 7px 15px;
+      border-radius: 99px;
+      font-size: 12px;
+      font-weight: 500;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.18s;
+      z-index: 120;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <!-- 1. SLIM ACCOUNT RAIL -->
+    <aside class="rail">
+      <div class="rail-brand" title="Lumina Mail">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+      </div>
+
+      <button class="rail-account active" title="全部邮箱" onclick="selectRailAccount(null, this)">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
+      </button>
+
+      <div class="rail-sep"></div>
+
+      <button class="rail-account" title="work@lumina.dev (2 封未读)" onclick="selectRailAccount('work@lumina.dev', this)">
+        <span class="rail-account-colored" style="background:#2563eb;">W</span>
+        <span class="rail-dot" style="background:#2563eb;"></span>
+      </button>
+      <button class="rail-account" title="alex@gmail.com (1 封未读)" onclick="selectRailAccount('alex@gmail.com', this)">
+        <span class="rail-account-colored" style="background:#059669;">A</span>
+        <span class="rail-dot" style="background:#059669;"></span>
+      </button>
+      <button class="rail-account" title="support@lumina.dev" onclick="selectRailAccount('support@lumina.dev', this)">
+        <span class="rail-account-colored" style="background:#d97706;">S</span>
+      </button>
+
+      <div class="rail-spacer"></div>
+
+      <button class="rail-btn rail-compose" title="写邮件 (C)" onclick="showToast('打开写信浮窗')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <button class="rail-btn" title="切换深浅色" onclick="document.documentElement.classList.toggle('dark')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg>
+      </button>
+      <button class="rail-btn" title="偏好设置 (⌘,)" onclick="openPrefs()">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+    </aside>
+
+    <!-- 2. DATE-GROUPED STREAM -->
+    <section class="stream">
+      <div class="stream-head">
+        <div class="view-switcher">
+          <div class="view-pills">
+            <button class="view-pill active" onclick="setView('inbox', this)">收件箱 <span class="pill-num" id="cnt-inbox">3</span></button>
+            <button class="view-pill" onclick="setView('starred', this)">星标 <span class="pill-num" id="cnt-star">2</span></button>
+            <button class="view-pill" onclick="setView('sent', this)">已发送</button>
+          </div>
+          <button class="icon-btn" title="同步全部" onclick="showToast('已同步全部邮箱')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          </button>
+        </div>
+
+        <div class="cmd-search">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="q" placeholder="搜索邮件、发件人或附件..." oninput="renderStream()" />
+          <span class="cmd-kbd">/</span>
+        </div>
+      </div>
+
+      <div class="stream-body" id="stream-body"></div>
+    </section>
+
+    <!-- 3. PORCELAIN READING CANVAS (min-width: 520px) -->
+    <main class="reader">
+      <header class="reader-bar">
+        <div class="bar-group">
+          <button class="bar-action" onclick="showToast('已归档')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+            归档 <span class="mini-k">E</span>
+          </button>
+          <button class="bar-action" onclick="toggleStarCurrent()">
+            <svg id="r-star" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+            星标 <span class="mini-k">S</span>
+          </button>
+          <button class="bar-action" onclick="openReply()">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>
+            回复 <span class="mini-k">R</span>
+          </button>
+          <span class="bar-div"></span>
+          <button class="icon-btn" title="删除 (#)" onclick="showToast('已移至废纸篓')">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/></svg>
+          </button>
+        </div>
+        <div class="bar-group">
+          <button class="icon-btn" title="上一封 (K)" onclick="step(-1)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="m18 15-6-6-6 6"/></svg>
+          </button>
+          <button class="icon-btn" title="下一封 (J)" onclick="step(1)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="reader-scroll" id="reader-scroll"></div>
+
+      <div class="reply-dock-wrap">
+        <div class="reply-dock">
+          <div class="reply-bar-mini" id="reply-mini" onclick="openReply()">
+            <span id="reply-hint" style="color:var(--ink-3); font-size:13px;">回复 Clara Lin...</span>
+            <div style="display:flex; gap:6px;" onclick="event.stopPropagation()">
+              <button class="btn-subtle" onclick="openReply('收到，正在跟进处理。')">收到，正在跟进</button>
+              <button class="btn-subtle" onclick="openReply('好的，没问题。')">没问题</button>
+            </div>
+          </div>
+          <div class="reply-area hidden" id="reply-full">
+            <textarea id="reply-txt" placeholder="输入回复内容..."></textarea>
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <button class="btn-subtle" onclick="closeReply()">收起</button>
+              <button class="btn-primary" onclick="sendReply()">发送回复</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- 4. RAYCAST-STYLE SEARCHABLE PREFERENCES MODAL (Dedicated Topbar, Zero Overlap) -->
+  <div id="prefs-mask" class="modal-mask hidden" onclick="if(event.target===this) closePrefs()">
+    <div class="prefs-modal">
+      <div class="prefs-header">
+        <div style="display:flex; align-items:center; gap:14px;">
+          <span class="prefs-header-title">偏好设置</span>
+          <input id="prefs-filter" class="prefs-search" placeholder="搜索设置项（如：IMAP、隐私、Agent）..." oninput="renderPrefs()" />
+        </div>
+        <button class="icon-btn" title="关闭 (Esc)" onclick="closePrefs()">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="prefs-body-split">
+        <nav class="prefs-side">
+          <div>
+            <div class="prefs-cat">邮箱</div>
+            <button class="prefs-link active" onclick="setPrefsTab('accounts', this)">邮箱账号</button>
+            <button class="prefs-link" onclick="setPrefsTab('general', this)">阅读与隐私</button>
+            <button class="prefs-link" onclick="setPrefsTab('rules', this)">规则与通知</button>
+            <button class="prefs-link" onclick="setPrefsTab('templates', this)">签名与模板</button>
+          </div>
+          <div>
+            <div class="prefs-cat">平台与团队</div>
+            <button class="prefs-link" onclick="setPrefsTab('agents', this)">Agent 与 MCP</button>
+            <button class="prefs-link" onclick="setPrefsTab('team', this)">成员与权限</button>
+            <button class="prefs-link" onclick="setPrefsTab('ops', this)">健康与审计</button>
+          </div>
+        </nav>
+
+        <div class="prefs-pane" id="prefs-pane"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const mails = [
+      {
+        id: '1', group: '今天', fromName: 'Clara Lin', fromAddress: 'clara@studio-craft.io',
+        account: 'work@lumina.dev', color: '#2563eb', time: '10:18', isRead: false, isFlagged: true,
+        subject: 'v3 极简轨道版：把更多横向空间留给正文阅读',
+        snippet: '左侧收窄为 60px 账号切换轨，邮件列表按日期分组，阅读区保底 520px 最小宽度，视觉更利落。',
+        attachments: [{ name: 'Rail-Layout-Grid.pdf', size: '1.4 MB', ext: 'PDF' }],
+        body: `
+          <p>Hi，</p>
+          <p>这是与 v2 风格不同的 <strong>v3 极简轨道版</strong>（偏 Superhuman / Amie / Raycast 质感），方便你直接对比挑选：</p>
+          <blockquote>
+            1. 左侧改为 60px 极简账号轨道，一键切邮箱，把 150px+ 宽度让给阅读区。<br/>
+            2. 列表按「今天 / 昨天」分组，扫读节奏更清晰。<br/>
+            3. 偏好设置弹窗加上了独立顶栏 + 设置搜索框，关闭按钮与操作按钮彻底分离，不再重叠。
+          </blockquote>
+          <p>你可以同时打开 <code>design-preview.html</code>（v2 暖白纸张版）和这一页（v3 极简轨道版）对比一下手感。</p>
+        `
+      },
+      {
+        id: '2', group: '今天', fromName: 'GitHub', fromAddress: 'notifications@github.com',
+        account: 'alex@gmail.com', color: '#059669', time: '09:40', isRead: false, isFlagged: false,
+        subject: 'Release v2.4.0 · imapflow IDLE 重连稳定性提升',
+        snippet: '修复了网络瞬断后偶发未能重新注册 IDLE 监听的问题，降低多账号心跳占用。',
+        attachments: [],
+        body: `<p><strong>imapflow v2.4.0</strong> 已发布，重点优化了弱网下的长连接保活机制。</p>`
+      },
+      {
+        id: '3', group: '昨天', fromName: '王明', fromAddress: 'wangming@acme.cn',
+        account: 'support@lumina.dev', color: '#d97706', time: '昨天 18:22', isRead: false, isFlagged: true,
+        subject: 'Outlook 企业邮箱 OAuth 回调配置确认',
+        snippet: '反向代理上已开启 X-Forwarded-Proto，附上当前 nginx 片段请帮忙看一眼。',
+        attachments: [{ name: 'nginx-proxy.conf', size: '4 KB', ext: 'CONF' }],
+        body: `<p>你好，附件是我们当前的 Nginx 反向代理片段，麻烦确认 <code>APP_BASE_URL</code> 的配置方式。</p>`
+      },
+      {
+        id: '4', group: '更早', fromName: 'Stripe', fromAddress: 'receipts@stripe.com',
+        account: 'work@lumina.dev', color: '#2563eb', time: '11月30日', isRead: true, isFlagged: false,
+        subject: '11 月云服务账单收据已生成',
+        snippet: '自动扣款已完成，总计 $20.00 USD，PDF 收据已随信附上。',
+        attachments: [{ name: 'Receipt-2026-11.pdf', size: '96 KB', ext: 'PDF' }],
+        body: `<p>本月账单 <strong>$20.00 USD</strong> 已自动结清。</p>`
+      }
+    ];
+
+    let state = { account: null, view: 'inbox', selectedId: '1', prefsTab: 'accounts' };
+
+    function filtered() {
+      const q = (document.getElementById('q')?.value || '').trim().toLowerCase();
+      return mails.filter(m => {
+        if (state.account && m.account !== state.account) return false;
+        if (state.view === 'starred' && !m.isFlagged) return false;
+        if (q && !(m.subject + m.fromName + m.snippet).toLowerCase().includes(q)) return false;
+        return true;
+      });
+    }
+
+    function renderStream() {
+      const list = filtered();
+      document.getElementById('cnt-inbox').textContent = mails.filter(m => !m.isRead).length;
+      document.getElementById('cnt-star').textContent = mails.filter(m => m.isFlagged).length;
+
+      const root = document.getElementById('stream-body');
+      if (!list.length) {
+        root.innerHTML = `<div style="padding:52px 20px; text-align:center; color:var(--ink-3);">暂无匹配邮件</div>`;
+        return;
+      }
+
+      const groups = ['今天', '昨天', '更早'];
+      root.innerHTML = groups.map(g => {
+        const items = list.filter(m => m.group === g);
+        if (!items.length) return '';
+        return `
+          <div class="date-divider">${g}</div>
+          ${items.map(m => `
+            <div class="row ${!m.isRead ? 'unread' : ''} ${m.id === state.selectedId ? 'selected' : ''}" onclick="selectMail('${m.id}')">
+              <div class="row-line1">
+                ${!m.isRead ? '<span class="unread-pip"></span>' : ''}
+                <span class="row-from">${m.fromName}</span>
+                <span class="row-time">${m.time}</span>
+              </div>
+              <div class="row-subj">${m.subject}</div>
+              <div class="row-snip">${m.snippet}</div>
+              <div class="row-quick" onclick="event.stopPropagation()">
+                <button class="icon-btn" style="width:24px;height:24px;" title="星标" onclick="toggleStar('${m.id}')">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="${m.isFlagged ? '#d97706' : 'none'}" stroke="${m.isFlagged ? '#d97706' : 'currentColor'}" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                </button>
+                <button class="icon-btn" style="width:24px;height:24px;" title="归档" onclick="showToast('已归档')">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/></svg>
+                </button>
+              </div>
+            </div>
+          `).join('')}
+        `;
+      }).join('');
+    }
+
+    function renderReader() {
+      const m = mails.find(x => x.id === state.selectedId) || mails[0];
+      if (!m) return;
+      document.getElementById('reply-hint').textContent = `回复 ${m.fromName}...`;
+      const s = document.getElementById('r-star');
+      s.setAttribute('fill', m.isFlagged ? '#d97706' : 'none');
+      s.setAttribute('stroke', m.isFlagged ? '#d97706' : 'currentColor');
+
+      document.getElementById('reader-scroll').innerHTML = `
+        <div class="reader-inner">
+          <h1 class="mail-h1">${m.subject}</h1>
+          <div class="sender-card">
+            <div class="sender-left">
+              <div class="sender-av" style="background:${m.color};">${m.fromName[0]}</div>
+              <div>
+                <div class="sender-n">${m.fromName}</div>
+                <div class="sender-e">${m.fromAddress} → ${m.account}</div>
+              </div>
+            </div>
+            <div style="font-size:12px; color:var(--ink-3); font-variant-numeric:tabular-nums;">${m.time}</div>
+          </div>
+          <div class="prose">${m.body}</div>
+          ${m.attachments.length ? `
+            <div class="att-grid">
+              ${m.attachments.map(a => `
+                <button class="att-card" onclick="showToast('预览 ${a.name}')">
+                  <span class="att-ext">${a.ext}</span>
+                  <div style="text-align:left;">
+                    <div style="font-size:12.5px; font-weight:550;">${a.name}</div>
+                    <div style="font-size:11px; color:var(--ink-3);">${a.size}</div>
+                  </div>
+                </button>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    function selectMail(id) {
+      state.selectedId = id;
+      const m = mails.find(x => x.id === id);
+      if (m) m.isRead = true;
+      closeReply();
+      renderStream();
+      renderReader();
+    }
+    function selectRailAccount(acc, btn) {
+      state.account = acc;
+      document.querySelectorAll('.rail-account').forEach(el => el.classList.remove('active'));
+      btn.classList.add('active');
+      renderStream();
+    }
+    function setView(v, btn) {
+      state.view = v;
+      document.querySelectorAll('.view-pill').forEach(el => el.classList.remove('active'));
+      btn.classList.add('active');
+      renderStream();
+    }
+    function toggleStar(id) {
+      const m = mails.find(x => x.id === id);
+      if (m) { m.isFlagged = !m.isFlagged; renderStream(); renderReader(); }
+    }
+    function toggleStarCurrent() { toggleStar(state.selectedId); }
+    function step(d) {
+      const list = filtered();
+      const i = list.findIndex(x => x.id === state.selectedId);
+      const next = list[Math.max(0, Math.min(list.length - 1, i + d))];
+      if (next) selectMail(next.id);
+    }
+
+    function openReply(text = '') {
+      document.getElementById('reply-mini').classList.add('hidden');
+      document.getElementById('reply-full').classList.remove('hidden');
+      const t = document.getElementById('reply-txt');
+      if (text) t.value = text;
+      setTimeout(() => t.focus(), 10);
+    }
+    function closeReply() {
+      document.getElementById('reply-full').classList.add('hidden');
+      document.getElementById('reply-mini').classList.remove('hidden');
+    }
+    function sendReply() {
+      const t = document.getElementById('reply-txt');
+      if (!t.value.trim()) { showToast('请先输入内容'); return; }
+      t.value = ''; closeReply(); showToast('回复已发送');
+    }
+
+    function openPrefs() {
+      document.getElementById('prefs-mask').classList.remove('hidden');
+      renderPrefs();
+    }
+    function closePrefs() { document.getElementById('prefs-mask').classList.add('hidden'); }
+    function setPrefsTab(t, btn) {
+      state.prefsTab = t;
+      document.querySelectorAll('.prefs-link').forEach(el => el.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      renderPrefs();
+    }
+
+    function renderPrefs() {
+      const pane = document.getElementById('prefs-pane');
+      if (state.prefsTab === 'accounts') {
+        pane.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+              <h2 style="font-size:17px; font-weight:650; letter-spacing:-0.02em;">邮箱账号</h2>
+              <p style="font-size:12px; color:var(--ink-3); margin-top:2px;">卡片式账号总览，一键查看连接参数与实时同步状态</p>
+            </div>
+            <button class="btn-primary" onclick="showToast('打开添加邮箱向导')">+ 添加邮箱</button>
+          </div>
+
+          <div class="acc-grid">
+            ${[
+              { email: 'work@lumina.dev', type: 'Custom IMAP / SMTP', status: 'IDLE 实时监听中', color: '#2563eb', ch: 'W' },
+              { email: 'alex@gmail.com', type: 'Gmail OAuth 2.0', status: '已授权 · 2分钟前同步', color: '#059669', ch: 'A' },
+              { email: 'support@lumina.dev', type: 'Agent 专属邮箱', status: '定时同步 · 工单队列已开', color: '#d97706', ch: 'S' },
+            ].map(a => `
+              <div class="acc-tile">
+                <div class="acc-tile-top">
+                  <div class="acc-tile-id">
+                    <div class="sender-av" style="background:${a.color}; width:32px; height:32px;">${a.ch}</div>
+                    <div style="min-width:0;">
+                      <div style="font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${a.email}</div>
+                      <div style="font-size:11.5px; color:var(--ink-3);">${a.type}</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="acc-tile-foot">
+                  <span style="display:inline-flex; align-items:center; gap:6px;">
+                    <span style="width:6px; height:6px; border-radius:99px; background:var(--green);"></span>
+                    ${a.status}
+                  </span>
+                  <button class="btn-subtle" style="height:24px; font-size:11.5px;" onclick="showToast('打开 ${a.email} 详细配置')">配置</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+        return;
+      }
+
+      pane.innerHTML = `
+        <h2 style="font-size:17px; font-weight:650; margin-bottom:4px;">阅读与隐私</h2>
+        <p style="font-size:12px; color:var(--ink-3); margin-bottom:20px;">独立顶栏与搜索框让设置弹窗呼吸感更强，不再与右上角按钮冲突</p>
+        <div class="pref-row">
+          <div><div style="font-weight:550;">默认拦截远程图片</div><div style="font-size:12px; color:var(--ink-3);">防止邮件内嵌像素追踪打开行为</div></div>
+          <button class="toggle on" onclick="this.classList.toggle('on')"></button>
+        </div>
+        <div class="pref-row">
+          <div><div style="font-weight:550;">启用 IMAP IDLE 实时推送</div><div style="font-size:12px; color:var(--ink-3);">新邮件到达时毫秒级同步至桌面</div></div>
+          <button class="toggle on" onclick="this.classList.toggle('on')"></button>
+        </div>
+        <div class="pref-row">
+          <div><div style="font-weight:550;">Agent 高风险操作二次确认</div><div style="font-size:12px; color:var(--ink-3);">发信与批量删除前需经人工审批</div></div>
+          <button class="toggle on" onclick="this.classList.toggle('on')"></button>
+        </div>
+      `;
+    }
+
+    let tt;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(tt);
+      tt = setTimeout(() => el.classList.remove('show'), 1800);
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { closePrefs(); closeReply(); return; }
+      if ((e.metaKey || e.ctrlKey) && e.key === ',') { e.preventDefault(); openPrefs(); return; }
+      if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+      if (e.key === 'j') step(1);
+      else if (e.key === 'k') step(-1);
+      else if (e.key === 'r') { e.preventDefault(); openReply(); }
+      else if (e.key === 's') toggleStarCurrent();
+      else if (e.key === 'e') showToast('已归档');
+      else if (e.key === '/') { e.preventDefault(); document.getElementById('q').focus(); }
+    });
+
+    renderStream();
+    renderReader();
+  </script>
+</body>
+</html>
