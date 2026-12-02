@@ -1,3 +1,7 @@
+import { lookup } from 'node:dns/promises'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
+import { isIP, type LookupFunction } from 'node:net'
 import type { Email, NotificationRule } from '@prisma/client'
 import { prisma } from './prisma.js'
 
@@ -145,30 +149,96 @@ async function getVisibleUserIds(accountId: string) {
   ])]
 }
 
+function isPrivateOrReservedIp(address: string) {
+  const ip = address.toLowerCase().trim()
+  if (ip === '::1' || ip === '::' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) {
+    return true
+  }
+  const v4 = ip.startsWith('::ffff:') ? ip.slice(7) : ip
+  const parts = v4.split('.').map((part) => Number(part))
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return isIP(ip) !== 6
+  }
+  const [a, b] = parts
+  if (a === 0 || a === 10 || a === 127) return true
+  if (a === 169 && b === 254) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  if (a >= 224) return true
+  return false
+}
+
+async function postPinnedWebhook(rawUrl: string, payload: string) {
+  const url = new URL(rawUrl)
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('Webhook 仅支持 HTTP/HTTPS 协议')
+  }
+  const resolved = await lookup(url.hostname, { all: true })
+  if (!resolved.length || resolved.some((entry) => isPrivateOrReservedIp(entry.address))) {
+    throw new Error('已阻止指向内网或保留地址的 Webhook 请求')
+  }
+  const pinned = resolved[0]!
+  const family = isIP(pinned.address) as 4 | 6
+  const pinnedLookup: LookupFunction = (_hostname, options, callback) => {
+    if (typeof options === 'object' && options.all) {
+      ;(callback as (error: NodeJS.ErrnoException | null, addresses: Array<{ address: string, family: number }>) => void)(null, [{ address: pinned.address, family }])
+      return
+    }
+    ;(callback as (error: NodeJS.ErrnoException | null, addr: string, fam: number) => void)(null, pinned.address, family)
+  }
+
+  return await new Promise<number>((resolve, reject) => {
+    const req = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
+      method: 'POST',
+      lookup: pinnedLookup,
+      headers: {
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(payload),
+        host: url.host,
+        'user-agent': 'LuminaMailWebhook/1.0',
+      },
+    }, (res) => {
+      res.resume()
+      resolve(res.statusCode ?? 0)
+    })
+    const timer = setTimeout(() => {
+      req.destroy(new Error('Webhook 请求超时'))
+    }, 8000)
+    timer.unref?.()
+    req.once('response', () => clearTimeout(timer))
+    req.once('error', (err) => {
+      clearTimeout(timer)
+      reject(err)
+    })
+    req.end(payload)
+  })
+}
+
 async function sendWebhook(rule: NotificationRule, email: NotificationEmail) {
   if (!rule.webhookUrl) return false
   try {
-    const response = await fetch(rule.webhookUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        event: 'mail.new',
-        rule: { id: rule.id, name: rule.name },
-        email: {
-          id: email.id,
-          accountId: email.accountId,
-          accountEmail: email.account?.email,
-          subject: email.subject,
-          fromName: email.fromName,
-          fromAddress: email.fromAddress,
-          snippet: email.snippet,
-          date: email.date,
-        },
-      }),
-      signal: AbortSignal.timeout(8000),
+    const body = JSON.stringify({
+      event: 'mail.new',
+      rule: { id: rule.id, name: rule.name },
+      email: {
+        id: email.id,
+        accountId: email.accountId,
+        accountEmail: email.account?.email,
+        subject: email.subject,
+        fromName: email.fromName,
+        fromAddress: email.fromAddress,
+        snippet: email.snippet,
+        date: email.date,
+      },
     })
-    if (!response.ok) {
-      await writeNotificationLog(rule, email, 'webhook', 'failed', `HTTP ${response.status}`)
+    const status = await postPinnedWebhook(rule.webhookUrl, body)
+    if (status >= 300 && status < 400) {
+      await writeNotificationLog(rule, email, 'webhook', 'failed', '已拒绝 Webhook 重定向')
+      return false
+    }
+    if (status < 200 || status >= 300) {
+      await writeNotificationLog(rule, email, 'webhook', 'failed', `HTTP ${status}`)
       return false
     }
     await writeNotificationLog(rule, email, 'webhook', 'sent')

@@ -25,27 +25,22 @@ const MAX_ATTACHMENT_FILENAME_LENGTH = 255
 const MAX_CONCURRENT_ATTACHMENT_UPLOADS = 2
 let attachmentClientIdSequence = 0
 const HIGH_RISK_ATTACHMENT_EXTENSIONS = new Set([
-  'app',
-  'bat',
-  'cmd',
   'com',
   'cpl',
   'dll',
-  'dmg',
   'exe',
   'hta',
-  'jar',
-  'js',
   'jse',
   'lnk',
   'msi',
-  'ps1',
+  'pif',
   'scr',
-  'sh',
   'vbs',
   'wsf',
 ])
-const HIGH_RISK_ATTACHMENT_MIME_PREFIXES = ['application/x-msdownload', 'application/x-msdos-program', 'application/x-sh', 'application/x-bat']
+const HIGH_RISK_ATTACHMENT_MIME_PREFIXES = ['application/x-msdownload', 'application/x-msdos-program']
+const SCRIPT_ATTACHMENT_EXTENSIONS = new Set(['app', 'bat', 'cmd', 'dmg', 'jar', 'js', 'ps1', 'py', 'sh'])
+const SCRIPT_ATTACHMENT_MIME_PREFIXES = ['application/x-sh', 'application/x-bat', 'text/x-shellscript']
 const WATCH_ATTACHMENT_EXTENSIONS = new Set(['7z', 'docm', 'gz', 'iso', 'rar', 'tar', 'xlsm', 'zip'])
 const WATCH_ATTACHMENT_CONTENT_TYPES = new Set([
   'application/gzip',
@@ -294,7 +289,17 @@ export function classifyAttachmentRisk(filename: string, contentType: string) {
   ) {
     return {
       riskLevel: 'danger' as const,
-      riskReason: '高风险附件类型，发送前请确认来源和收件人',
+      riskReason: '高危可执行程序，将被安全策略拦截',
+    }
+  }
+
+  if (
+    SCRIPT_ATTACHMENT_EXTENSIONS.has(extension)
+    || SCRIPT_ATTACHMENT_MIME_PREFIXES.some((prefix) => normalizedContentType.startsWith(prefix))
+  ) {
+    return {
+      riskLevel: 'warning' as const,
+      riskReason: '脚本类附件：发送前请确认来源和收件人，部分邮箱可能拒收，建议按需打包压缩',
     }
   }
 

@@ -578,7 +578,7 @@ async function removeStoredAttachmentContent(contentPath: string | null | undefi
 function resolveAttachmentStoragePath(relativePath: string) {
   const root = getAttachmentStorageRoot()
   const path = resolve(root, relativePath)
-  if (path !== root && !path.startsWith(`${root}${sep}`)) {
+  if (!path.startsWith(`${root}${sep}`)) {
     throw new Error('Attachment storage path escapes configured root')
   }
   return path
@@ -625,16 +625,16 @@ function scanAttachmentWithLocalPolicy(filename: string, contentType: string, co
 
   const extension = getFileExtension(filename)
   const normalizedContentType = contentType.toLowerCase()
-  const dangerousExtensions = new Set(['app', 'bat', 'cmd', 'com', 'cpl', 'dll', 'dmg', 'exe', 'hta', 'jar', 'js', 'jse', 'lnk', 'msi', 'ps1', 'scr', 'sh', 'vbs', 'wsf'])
+  const blockedExecutableExtensions = new Set(['com', 'cpl', 'dll', 'exe', 'hta', 'jse', 'lnk', 'msi', 'pif', 'scr', 'vbs', 'wsf'])
   if (
-    dangerousExtensions.has(extension)
+    blockedExecutableExtensions.has(extension)
     || normalizedContentType.startsWith('application/x-msdownload')
     || normalizedContentType.startsWith('application/x-msdos-program')
   ) {
     return {
       scanStatus: 'infected',
       scanVerdict: 'blocked_file_type',
-      scanDetail: '附件类型属于可执行或脚本类高风险文件',
+      scanDetail: '附件属于高危可执行程序，已被安全策略拦截',
       scannedAt,
     }
   }

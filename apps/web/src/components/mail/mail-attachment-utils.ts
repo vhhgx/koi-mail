@@ -5,9 +5,9 @@ export type MailAttachmentItem = NonNullable<EmailDetail['attachments']>[number]
 
 const LARGE_ATTACHMENT_CONFIRM_BYTES = 10 * 1024 * 1024
 const highRiskAttachmentExtensions = new Set([
-  'app', 'bat', 'cmd', 'com', 'cpl', 'dll', 'dmg', 'exe', 'hta', 'jar', 'js', 'jse',
-  'lnk', 'msi', 'ps1', 'scr', 'sh', 'vbs', 'wsf',
+  'com', 'cpl', 'dll', 'exe', 'hta', 'jse', 'lnk', 'msi', 'pif', 'scr', 'vbs', 'wsf',
 ])
+const scriptAttachmentExtensions = new Set(['app', 'bat', 'cmd', 'dmg', 'jar', 'js', 'ps1', 'py', 'sh'])
 const watchedAttachmentExtensions = new Set(['7z', 'docm', 'gz', 'iso', 'rar', 'tar', 'xlsm', 'zip'])
 const safePreviewContentTypes = new Set([
   'application/pdf',
@@ -26,10 +26,16 @@ export function attachmentRisk(filename: string, contentType: string) {
     highRiskAttachmentExtensions.has(extension)
     || normalizedContentType.startsWith('application/x-msdownload')
     || normalizedContentType.startsWith('application/x-msdos-program')
-    || normalizedContentType.startsWith('application/x-sh')
-    || normalizedContentType.startsWith('application/x-bat')
   ) {
     return { level: 'danger' as const, label: '高风险类型', message: '请确认来源可信后再打开' }
+  }
+  if (
+    scriptAttachmentExtensions.has(extension)
+    || normalizedContentType.startsWith('application/x-sh')
+    || normalizedContentType.startsWith('application/x-bat')
+    || normalizedContentType.startsWith('text/x-shellscript')
+  ) {
+    return { level: 'warning' as const, label: '脚本文件', message: '运行前请先检查脚本内容与发件人来源' }
   }
   if (
     watchedAttachmentExtensions.has(extension)

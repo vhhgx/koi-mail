@@ -40,7 +40,12 @@ if (process.env.NODE_ENV !== 'production') {
 }
 
 export function initializeDatabase() {
-  globalForPrisma.prismaInitialization ??= configureSqlite()
+  if (!globalForPrisma.prismaInitialization) {
+    globalForPrisma.prismaInitialization = configureSqlite().catch((error) => {
+      globalForPrisma.prismaInitialization = undefined
+      throw error
+    })
+  }
   return globalForPrisma.prismaInitialization
 }
 
