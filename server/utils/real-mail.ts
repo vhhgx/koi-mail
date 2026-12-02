@@ -307,6 +307,23 @@ function formatOAuthRefreshError(provider: string, token: { error?: string, erro
   return message
 }
 
+async function safeCloseImapClient(client: ImapFlow | null | undefined) {
+  if (!client) return
+  try {
+    if (client.usable) {
+      await client.logout()
+    }
+  } catch {
+    // Connection may already be closed or timed out.
+  } finally {
+    try {
+      client.close()
+    } catch {
+      // Ignore socket close errors.
+    }
+  }
+}
+
 async function createImapClient(accountInput: Account) {
   const account = await getUsableAccount(accountInput)
   const password = decryptSecret(account.password)
@@ -316,10 +333,13 @@ async function createImapClient(accountInput: Account) {
     throw new Error('IMAP settings are incomplete')
   }
 
-  return new ImapFlow({
+  const client = new ImapFlow({
     host: normalizeMailHost(account.host),
     port: account.port,
     secure: account.tls,
+    connectionTimeout: 30_000,
+    greetingTimeout: 16_000,
+    socketTimeout: 120_000,
     auth: accessToken
       ? {
           user: account.username,
@@ -331,6 +351,15 @@ async function createImapClient(accountInput: Account) {
         },
     logger: false,
   })
+
+  // Always attach a default error handler so socket idle timeouts / resets
+  // never become unhandled EventEmitter errors that crash the Node process.
+  client.on('error', (error) => {
+    const message = error instanceof Error ? error.message : String(error)
+    console.warn(`[imap-client] ${account.email} error: ${message}`)
+  })
+
+  return client
 }
 
 async function createSmtpTransporter(accountInput: Account) {
@@ -376,11 +405,13 @@ export async function testAccountConnection(accountId: string) {
     return skipped
   }
 
+  let client: ImapFlow | null = null
   try {
-    const client = await createImapClient(account)
+    client = await createImapClient(account)
     await client.connect()
     await client.mailboxOpen('INBOX')
-    await client.logout()
+    await safeCloseImapClient(client)
+    client = null
 
     await prisma.account.update({
       where: { id: accountId },
@@ -400,6 +431,7 @@ export async function testAccountConnection(accountId: string) {
 
     return { ok: true }
   } catch (error) {
+    await safeCloseImapClient(client)
     const message = error instanceof Error ? error.message : 'Connection test failed'
     await prisma.account.update({
       where: { id: accountId },
@@ -607,8 +639,9 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
     return { ok: true, skipped: true, reason: 'demo-account', folder: folderPath, newCount }
   }
 
+  let client: ImapFlow | null = null
   try {
-    const client = await createImapClient(account)
+    client = await createImapClient(account)
     await client.connect()
     const lock = await client.getMailboxLock(folderPath)
 
@@ -736,7 +769,8 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
       }
     } finally {
       lock.release()
-      await client.logout()
+      await safeCloseImapClient(client)
+      client = null
     }
 
     const finalLastUid = Math.max(highestSeenUid, cursorLastUid)
@@ -787,6 +821,8 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
       lastUid: finalLastUid,
     }
   } catch (error) {
+    await safeCloseImapClient(client)
+    client = null
     const message = error instanceof Error ? error.message : 'Sync failed'
     await prisma.account.update({
       where: { id: accountId },
@@ -1263,14 +1299,12 @@ export async function syncRemoteEmailState(emailId: string, updates: {
       await imapClient.messageMove(uidRange, movedTo, { uid: true })
     }
 
-    await client.logout()
+    await safeCloseImapClient(client)
+    client = null
     return { ok: true, ...(movedTo ? { folder: movedTo } : {}) }
   } catch (error) {
-    try {
-      await client?.logout()
-    } catch {
-      // Connection may already be closed.
-    }
+    await safeCloseImapClient(client)
+    client = null
 
     const message = error instanceof Error ? error.message : 'Remote state sync failed'
     await prisma.syncLog.create({
@@ -1400,15 +1434,9 @@ async function appendSentMessage(account: Account, input: {
     }
 
     await imapClient.append(sentFolder, raw, ['\\Seen'], new Date())
-    await client.logout()
     return { ok: true, folder: sentFolder }
-  } catch (error) {
-    try {
-      await client.logout()
-    } catch {
-      // Connection may already be closed.
-    }
-    throw error
+  } finally {
+    await safeCloseImapClient(client)
   }
 }
 
@@ -1644,7 +1672,6 @@ export async function listFolders(accountId: string) {
   try {
     await client.connect()
     const folders = await client.list()
-    await client.logout()
 
     return folders.map((folder) => ({
       path: folder.path,
@@ -1656,16 +1683,13 @@ export async function listFolders(accountId: string) {
       source: 'remote',
     }))
   } catch (error) {
-    try {
-      await client.logout()
-    } catch {
-      // Connection may already be closed.
-    }
     const local = await localFolders()
     if (local.length) {
       return local
     }
     throw error
+  } finally {
+    await safeCloseImapClient(client)
   }
 }
 

@@ -5175,6 +5175,10 @@ if (process.env.DISABLE_MAIL_IDLE_WATCHERS !== 'true') {
   })
 }
 
+process.on('unhandledRejection', (reason) => {
+  console.error('[lumina-mail-api] Unhandled promise rejection:', reason)
+})
+
 const httpServer = app.listen(port, host, () => {
   console.log(`Lumina Mail Koa API listening on http://${host}:${port}`)
 })
