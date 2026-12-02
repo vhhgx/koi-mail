@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { Mail } from 'lucide-vue-next'
+
 const username = ref('')
 const password = ref('')
 const errorMessage = ref('')
@@ -33,25 +35,40 @@ async function login() {
 </script>
 
 <template>
-  <div class="flex h-dvh items-center justify-center bg-slate-50 p-4 text-foreground dark:bg-[#080808]">
-    <form class="w-full max-w-sm rounded-xl border border-border/60 bg-white p-6 shadow-sm dark:bg-zinc-950" @submit.prevent="login">
-      <div class="mb-6">
-        <h1 class="text-xl font-semibold">登录 Lumina Mail</h1>
-        <p class="mt-1 text-sm text-muted-foreground">请输入管理员或已授权用户账号。</p>
+  <div class="lumina-canvas flex h-dvh items-center justify-center p-4 text-foreground">
+    <form class="lumina-sheet w-full max-w-[380px] rounded-[18px] p-7" @submit.prevent="login">
+      <div class="mb-6 flex flex-col items-start gap-3">
+        <div class="flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
+          <Mail class="size-5" />
+        </div>
+        <div>
+          <h1 class="text-[20px] font-semibold tracking-tight text-foreground">登录 Lumina Mail</h1>
+          <p class="mt-1 text-xs text-muted-foreground">输入管理员或已授权成员账号继续</p>
+        </div>
       </div>
 
-      <div class="space-y-3">
-        <Input v-model="username" type="text" autocomplete="username" class="h-11" placeholder="用户名" />
-        <Input v-model="password" type="password" autocomplete="current-password" class="h-11" placeholder="密码" />
+      <div class="grid gap-3.5">
+        <label class="grid gap-1.5">
+          <span class="text-xs font-medium text-foreground/85">用户名</span>
+          <Input v-model="username" type="text" autocomplete="username" class="h-10 rounded-[10px] bg-[var(--lumina-sheet-subtle)] text-[13px]" placeholder="输入用户名或邮箱" required />
+        </label>
+        <label class="grid gap-1.5">
+          <span class="text-xs font-medium text-foreground/85">密码</span>
+          <Input v-model="password" type="password" autocomplete="current-password" class="h-10 rounded-[10px] bg-[var(--lumina-sheet-subtle)] text-[13px]" placeholder="输入登录密码" required />
+        </label>
       </div>
 
-      <div v-if="errorMessage" class="mt-4 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">
+      <div v-if="errorMessage" class="mt-4 rounded-xl border border-red-500/20 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-600 dark:text-red-400">
         {{ errorMessage }}
       </div>
 
-      <Button class="mt-5 h-11 w-full" :disabled="isSubmitting">
-        {{ isSubmitting ? '登录中' : '登录' }}
-      </Button>
+      <button
+        type="submit"
+        class="mt-6 flex h-10 w-full items-center justify-center rounded-[10px] bg-primary text-[13px] font-medium text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
+        :disabled="isSubmitting"
+      >
+        {{ isSubmitting ? '登录中...' : '登录' }}
+      </button>
     </form>
   </div>
 </template>

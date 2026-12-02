@@ -69,68 +69,47 @@ function formatSize(value: number) {
 </script>
 
 <template>
-  <div class="space-y-4">
-    <section class="grid gap-3 rounded-lg border border-border bg-background p-4 md:grid-cols-[180px_1fr_150px_1fr_1fr_auto]">
-      <select v-model="filters.category" class="h-10 rounded-md border border-input bg-background px-3 text-sm">
-        <option value="">全部类别</option>
-        <option value="attachment_downloads">附件下载</option>
-        <option value="agent_actions">Agent 调用</option>
-        <option value="failures">失败日志</option>
-      </select>
-      <Input v-model="filters.action" class="h-10" placeholder="按 action 过滤，例如 mail.send" />
-      <select v-model="filters.status" class="h-10 rounded-md border border-input bg-background px-3 text-sm">
-        <option value="">全部状态</option>
-        <option value="success">成功</option>
-        <option value="failure">失败</option>
-      </select>
-      <Input v-model="filters.accountId" class="h-10" placeholder="邮箱账号 ID" />
-      <Input v-model="filters.targetType" class="h-10" placeholder="目标类型" />
-      <Button class="h-10 rounded-lg" @click="refresh()">刷新</Button>
-    </section>
-
-    <section class="overflow-hidden rounded-lg border border-border bg-background">
-      <div v-if="pending" class="p-6 text-sm text-muted-foreground">加载中...</div>
-      <div v-else-if="!logs.length" class="p-6 text-sm text-muted-foreground">暂无审计日志。</div>
-      <div v-else class="overflow-x-auto">
-        <table class="w-full min-w-[1040px] text-left text-sm">
-          <thead class="border-b border-border/60 bg-slate-100/80 text-xs text-muted-foreground dark:bg-zinc-900">
-            <tr>
-              <th class="px-3 py-2 font-medium">时间</th>
-              <th class="px-3 py-2 font-medium">状态</th>
-              <th class="px-3 py-2 font-medium">操作</th>
-              <th class="px-3 py-2 font-medium">操作者</th>
-              <th class="px-3 py-2 font-medium">目标</th>
-              <th class="px-3 py-2 font-medium">邮箱</th>
-              <th class="px-3 py-2 font-medium">详情</th>
-              <th class="px-3 py-2 font-medium">IP</th>
-              <th class="px-3 py-2 font-medium">错误</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/60">
-            <tr v-for="log in logs" :key="log.id" class="align-top">
-              <td class="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">{{ formatDate(log.createdAt) }}</td>
-              <td class="px-3 py-3">
-                <span class="rounded-full px-2 py-1 text-xs" :class="log.status === 'success' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-red-500/10 text-red-700 dark:text-red-300'">
-                  {{ log.status === 'success' ? '成功' : '失败' }}
-                </span>
-              </td>
-              <td class="px-3 py-3 font-mono text-xs">{{ log.action }}</td>
-              <td class="px-3 py-3">
-                <div>{{ log.actorEmail || log.actorId || '-' }}</div>
-                <div class="text-xs text-muted-foreground">{{ log.actorType }}</div>
-              </td>
-              <td class="px-3 py-3">
-                <div>{{ log.targetType || '-' }}</div>
-                <div class="max-w-[220px] truncate font-mono text-xs text-muted-foreground">{{ log.targetId || '-' }}</div>
-              </td>
-              <td class="max-w-[180px] truncate px-3 py-3 font-mono text-xs">{{ log.accountId || '-' }}</td>
-              <td class="max-w-[260px] truncate px-3 py-3 text-xs text-muted-foreground">{{ metadataText(log) }}</td>
-              <td class="px-3 py-3 text-xs">{{ log.ip || '-' }}</td>
-              <td class="max-w-[240px] truncate px-3 py-3 text-xs text-red-700 dark:text-red-300">{{ log.errorSummary || '-' }}</td>
-            </tr>
-          </tbody>
-        </table>
+  <div class="flex flex-col gap-5">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <select v-model="filters.category" class="h-8 rounded-[9px] border border-input bg-[var(--lumina-sheet-subtle)] px-2.5 text-xs text-foreground">
+          <option value="">全部类别</option>
+          <option value="attachment_downloads">附件下载</option>
+          <option value="agent_actions">Agent 调用</option>
+          <option value="failures">失败日志</option>
+        </select>
+        <select v-model="filters.status" class="h-8 rounded-[9px] border border-input bg-[var(--lumina-sheet-subtle)] px-2.5 text-xs text-foreground">
+          <option value="">全部状态</option>
+          <option value="success">成功</option>
+          <option value="failure">失败</option>
+        </select>
+        <Input v-model="filters.action" class="h-8 w-44 rounded-[9px] bg-[var(--lumina-sheet-subtle)] text-xs" placeholder="按 action 过滤..." />
       </div>
-    </section>
+      <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium hover:bg-black/[0.035]" @click="refresh()">
+        刷新
+      </button>
+    </div>
+
+    <div v-if="pending" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
+    <div v-else-if="!logs.length" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">暂无审计日志</div>
+    <div v-else class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+      <div v-for="log in logs" :key="log.id" class="px-4 py-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-mono text-xs font-medium text-foreground">{{ log.action }}</span>
+            <span class="rounded-full px-2 py-0.5 text-[10.5px]" :class="log.status === 'success' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-red-500/10 text-red-700 dark:text-red-300'">
+              {{ log.status === 'success' ? '成功' : '失败' }}
+            </span>
+          </div>
+          <span class="text-[11px] tabular-nums text-muted-foreground">{{ formatDate(log.createdAt) }}</span>
+        </div>
+        <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+          <span>{{ log.actorEmail || log.actorId || '-' }} ({{ log.actorType }})</span>
+          <span v-if="log.ip">· IP {{ log.ip }}</span>
+          <span v-if="metadataText(log) && metadataText(log) !== '-'" class="truncate">· {{ metadataText(log) }}</span>
+        </div>
+        <div v-if="log.errorSummary" class="mt-1 text-xs text-red-600 dark:text-red-400">{{ log.errorSummary }}</div>
+      </div>
+    </div>
   </div>
 </template>

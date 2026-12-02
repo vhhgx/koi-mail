@@ -85,39 +85,26 @@ function attemptLabel(attempt: NonNullable<SentMessageItem['attempts']>[number])
 </script>
 
 <template>
-  <section class="glass bento-card min-w-0 p-4">
-    <div class="mb-3 flex items-center justify-between gap-3">
-      <div class="text-sm font-semibold">已发送邮件</div>
-      <Badge variant="secondary">{{ props.sentMessages.length }}</Badge>
-    </div>
-    <div class="mb-3 grid gap-2 rounded-xl border border-border/60 bg-background/60 p-2">
-      <div class="grid grid-cols-3 gap-2">
-        <label class="grid gap-1 text-[11px] text-muted-foreground">
-          状态
-          <select v-model="filters.status" class="h-8 rounded-lg border border-border bg-background px-2 text-xs text-foreground">
-            <option v-for="option in statusOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-        </label>
-        <label class="grid gap-1 text-[11px] text-muted-foreground">
-          附件
-          <select v-model="filters.hasAttachment" class="h-8 rounded-lg border border-border bg-background px-2 text-xs text-foreground">
-            <option v-for="option in booleanFilterOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-        </label>
-        <label class="grid gap-1 text-[11px] text-muted-foreground">
-          PDF
-          <select v-model="filters.hasPdf" class="h-8 rounded-lg border border-border bg-background px-2 text-xs text-foreground">
-            <option v-for="option in booleanFilterOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-        </label>
+  <section class="min-w-0">
+    <div class="mb-3 grid gap-2">
+      <Input v-model="filters.q" class="h-8 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="搜索收件人、主题或错误" />
+      <div class="grid grid-cols-3 gap-1.5">
+        <select v-model="filters.status" class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-[11px] text-foreground">
+          <option v-for="option in statusOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+        </select>
+        <select v-model="filters.hasAttachment" class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-[11px] text-foreground">
+          <option v-for="option in booleanFilterOptions" :key="option.value" :value="option.value">附件:{{ option.label }}</option>
+        </select>
+        <select v-model="filters.hasPdf" class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-[11px] text-foreground">
+          <option v-for="option in booleanFilterOptions" :key="option.value" :value="option.value">PDF:{{ option.label }}</option>
+        </select>
       </div>
-      <Input v-model="filters.q" class="h-8 rounded-lg bg-background text-xs" placeholder="搜索收件人、主题或错误" />
-      <div v-if="copiedNotice" class="rounded-lg bg-indigo-500/10 px-2 py-1 text-[11px] text-indigo-700 dark:text-indigo-300">
+      <div v-if="copiedNotice" class="rounded-lg bg-blue-500/10 px-2.5 py-1 text-[11px] text-blue-700 dark:text-blue-300">
         {{ copiedNotice }}
       </div>
     </div>
-    <div v-if="props.sentMessages.length" class="space-y-3">
-      <div v-for="message in props.sentMessages" :key="message.id" class="rounded-xl border border-border/50 bg-background/60 p-3">
+    <div v-if="props.sentMessages.length" class="space-y-2.5">
+      <div v-for="message in props.sentMessages" :key="message.id" class="rounded-xl bg-[var(--lumina-sheet)] p-3">
         <div class="mb-1 flex items-start justify-between gap-3">
           <div class="min-w-0">
             <div class="truncate text-sm font-medium">{{ message.subject }}</div>

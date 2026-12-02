@@ -358,253 +358,229 @@ function getErrorMessage(error: unknown) {
   if (error instanceof Error) return error.message
   return '操作失败'
 }
+const agentSubTab = ref<'agents' | 'operations'>('agents')
+const showCreateAgent = ref(false)
+const expandedAgentId = ref<string | null>(null)
 </script>
 
 <template>
-  <div class="space-y-4">
-    <div v-if="notice" class="rounded-lg border border-indigo-500/20 bg-indigo-500/10 px-3 py-2 text-sm text-indigo-700 dark:text-indigo-300">
+  <div class="flex flex-col gap-5">
+    <div v-if="notice" class="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-700 dark:text-blue-300">
       {{ notice }}
     </div>
 
-    <section v-if="generatedKey" class="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4">
-      <div class="text-sm font-medium text-amber-800 dark:text-amber-200">请立即保存 API key，刷新后无法再次查看。</div>
-      <code class="mt-2 block overflow-x-auto rounded-lg bg-white p-3 text-xs dark:bg-zinc-950">{{ generatedKey }}</code>
+    <section v-if="generatedKey" class="rounded-xl border border-amber-500/25 bg-amber-500/10 p-4">
+      <div class="text-xs font-medium text-amber-800 dark:text-amber-200">请立即保存 API Key，关闭或刷新后无法再次查看：</div>
+      <code class="mt-2 block overflow-x-auto rounded-lg bg-[var(--lumina-sheet)] p-3 font-mono text-xs text-foreground">{{ generatedKey }}</code>
     </section>
 
-    <section class="rounded-lg border border-border bg-background p-4">
-      <div class="mb-3 flex items-center justify-between gap-3">
-        <h3 class="text-sm font-semibold">待确认操作</h3>
-        <Button variant="outline" class="h-8 rounded-lg" @click="refreshOperations()">刷新</Button>
+    <!-- Flush Underline Sub-Tabs -->
+    <div class="flex flex-wrap items-end justify-between gap-3 border-b border-border/70">
+      <div class="flex items-center gap-5">
+        <button
+          type="button"
+          class="-mb-px border-b-2 pb-2.5 text-xs font-medium transition-colors"
+          :class="agentSubTab === 'agents' ? 'border-foreground text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'"
+          @click="agentSubTab = 'agents'"
+        >
+          已接入 Agent
+          <span class="ml-1 tabular-nums text-muted-foreground">{{ agents.length }}</span>
+        </button>
+        <button
+          type="button"
+          class="-mb-px border-b-2 pb-2.5 text-xs font-medium transition-colors"
+          :class="agentSubTab === 'operations' ? 'border-foreground text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'"
+          @click="agentSubTab = 'operations'"
+        >
+          待确认操作
+          <span class="ml-1 tabular-nums" :class="operations.length ? 'font-semibold text-amber-600 dark:text-amber-400' : 'text-muted-foreground'">{{ operations.length }}</span>
+        </button>
       </div>
-      <div v-if="!operations.length" class="text-sm text-muted-foreground">暂无待确认操作。</div>
+
+      <div class="mb-2 flex items-center gap-2">
+        <button v-if="agentSubTab === 'operations'" type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs hover:bg-black/[0.035]" @click="refreshOperations()">
+          刷新队列
+        </button>
+        <button
+          v-else
+          type="button"
+          class="inline-flex h-8 items-center rounded-[9px] bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+          @click="showCreateAgent = !showCreateAgent"
+        >
+          {{ showCreateAgent ? '收起表单' : '+ 创建 Agent' }}
+        </button>
+      </div>
+    </div>
+
+    <!-- Tab 1: Pending Confirmations -->
+    <template v-if="agentSubTab === 'operations'">
+      <div v-if="!operations.length" class="lumina-inset-group rounded-[13px] py-12 text-center text-xs text-muted-foreground">
+        暂无待确认的高风险 Agent 操作
+      </div>
       <div v-else class="grid gap-3">
-        <div v-for="operation in operations" :key="operation.id" class="grid gap-3 rounded-lg border border-border/60 p-3 lg:grid-cols-[1fr_auto] lg:items-start">
-          <div class="min-w-0">
-            <div class="flex flex-wrap items-center gap-2 text-sm">
-              <span class="font-medium">{{ operation.agentApp.name }}</span>
-              <span class="rounded-full px-2 py-1 text-xs" :class="operationRiskClass(operation)">{{ operationTypeLabel(operation.type) }}</span>
-              <span class="text-xs text-muted-foreground">{{ formatDate(operation.requestedAt) }}</span>
+        <div v-for="operation in operations" :key="operation.id" class="lumina-inset-group grid gap-3 rounded-[13px] p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-[13.5px] font-medium text-foreground">{{ operation.agentApp.name }}</span>
+              <span class="rounded-full px-2 py-0.5 text-[10.5px]" :class="operationRiskClass(operation)">{{ operationTypeLabel(operation.type) }}</span>
+              <span class="text-xs tabular-nums text-muted-foreground">{{ formatDate(operation.requestedAt) }}</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs hover:bg-black/[0.035]" @click="cancelOperation(operation)">取消</button>
+              <button type="button" class="h-8 rounded-[9px] bg-primary px-3.5 text-xs font-medium text-primary-foreground" @click="confirmOperation(operation)">确认执行</button>
+            </div>
+          </div>
+
+          <div class="grid gap-2 rounded-[10px] bg-[var(--lumina-sheet)] p-3 text-xs sm:grid-cols-2">
+            <div class="truncate"><span class="text-muted-foreground">邮箱：</span>{{ accountLabel(operation.accountId) }}</div>
+            <div class="truncate"><span class="text-muted-foreground">收件人：</span>{{ summaryString(operation, 'to') || '-' }}</div>
+            <div class="truncate"><span class="text-muted-foreground">主题：</span>{{ summaryString(operation, 'subject') || summaryString(operation, 'sourceSubject') || '-' }}</div>
+            <div><span class="text-muted-foreground">附件/数量：</span>{{ summaryNumber(operation, 'attachmentCount') || summaryNumber(operation, 'count') || summaryNumber(operation, 'requestedCount') || 0 }}</div>
+          </div>
+
+          <div v-if="summaryString(operation, 'bodyPreview')" class="line-clamp-3 whitespace-pre-wrap rounded-[10px] bg-[var(--lumina-sheet)] px-3 py-2 text-xs text-muted-foreground">
+            {{ summaryString(operation, 'bodyPreview') }}
+          </div>
+
+          <div v-if="summaryStringList(operation, 'risks').length" class="rounded-[10px] border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+            <div v-for="risk in summaryStringList(operation, 'risks')" :key="risk">· {{ risk }}</div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- Tab 2: Agents List & Collapsible Create -->
+    <template v-else>
+      <section v-if="showCreateAgent" class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+        <div class="text-xs font-semibold text-foreground">创建新 Agent 并生成 API Key</div>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <Input v-model="newAgent.name" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="Agent 名称" />
+          <Input v-model="newAgent.credentialName" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="密钥名称" />
+          <Input v-model="newAgent.description" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs sm:col-span-2" placeholder="用途描述（可选）" />
+        </div>
+
+        <div class="flex flex-wrap gap-4 text-xs text-muted-foreground">
+          <label class="flex cursor-pointer items-center gap-1.5"><input v-model="newAgent.requireWriteConfirmation" type="checkbox"> 写操作需要人工确认</label>
+          <label class="flex cursor-pointer items-center gap-1.5"><input v-model="newAgent.allowWriteWithoutConfirmation" type="checkbox"> 允许免确认写操作</label>
+        </div>
+
+        <div v-if="accounts.length" class="divide-y divide-border/50 rounded-[10px] bg-[var(--lumina-sheet)]">
+          <div v-for="account in accounts" :key="account.id" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
+            <span class="truncate font-medium text-foreground">{{ account.email }}</span>
+            <div class="flex flex-wrap items-center gap-3 text-muted-foreground">
+              <label class="flex cursor-pointer items-center gap-1"><input v-model="permissionFor(newAgent, account.id).canRead" type="checkbox"> 读</label>
+              <label class="flex cursor-pointer items-center gap-1"><input v-model="permissionFor(newAgent, account.id).canWrite" type="checkbox"> 改状态</label>
+              <label class="flex cursor-pointer items-center gap-1"><input v-model="permissionFor(newAgent, account.id).canSend" type="checkbox"> 发信</label>
+              <label class="flex cursor-pointer items-center gap-1" :class="!permissionFor(newAgent, account.id).canSend ? 'opacity-40' : ''">
+                <input type="radio" name="newAgentDefaultSender" :checked="permissionFor(newAgent, account.id).canSend && permissionFor(newAgent, account.id).isDefaultSender === true" :disabled="!permissionFor(newAgent, account.id).canSend" @change="setDefaultSender(newAgent, account.id)">
+                默认发件
+              </label>
+              <label class="flex cursor-pointer items-center gap-1"><input v-model="permissionFor(newAgent, account.id).canDelete" type="checkbox"> 删除</label>
+              <label class="flex cursor-pointer items-center gap-1"><input v-model="permissionFor(newAgent, account.id).canDownloadAttachments" type="checkbox"> 附件</label>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2">
+          <button type="button" class="h-8 rounded-[9px] px-3 text-xs text-muted-foreground hover:bg-black/[0.045]" @click="showCreateAgent = false">取消</button>
+          <button type="button" class="h-8 rounded-[9px] bg-primary px-4 text-xs font-medium text-primary-foreground" @click="createAgent().then(() => { showCreateAgent = false })">创建并生成 Key</button>
+        </div>
+      </section>
+
+      <div v-if="pending" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
+      <div v-else-if="!agents.length" class="lumina-inset-group rounded-[13px] px-6 py-12 text-center">
+        <div class="text-sm font-medium text-foreground">还没有接入任何 Agent</div>
+        <p class="mt-1 text-xs text-muted-foreground">创建 Agent 并生成 API Key，通过 CLI 或 MCP 安全读写邮箱</p>
+      </div>
+      <div v-else class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+        <div v-for="agent in agents" :key="agent.id">
+          <div class="flex items-center justify-between gap-3 px-4 py-3.5">
+            <button type="button" class="min-w-0 flex-1 text-left" @click="expandedAgentId = expandedAgentId === agent.id ? null : agent.id">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-[13.5px] font-medium text-foreground">{{ agent.name }}</span>
+                <span class="rounded-full px-2 py-0.5 text-[10.5px]" :class="agent.status === 'active' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'">
+                  {{ agent.status === 'active' ? '已启用' : '已禁用' }}
+                </span>
+                <span class="text-xs text-muted-foreground">{{ agent.credentials.filter(c => c.status === 'active').length }} 个有效密钥</span>
+              </div>
+              <div class="mt-0.5 truncate text-xs text-muted-foreground">{{ agent.description || '无描述' }}</div>
+            </button>
+            <button type="button" class="h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]" @click="expandedAgentId = expandedAgentId === agent.id ? null : agent.id">
+              {{ expandedAgentId === agent.id ? '收起' : '管理' }}
+            </button>
+          </div>
+
+          <div v-if="expandedAgentId === agent.id" class="grid gap-4 border-t border-border/60 bg-[var(--lumina-sheet)] p-4">
+            <div class="grid gap-3 sm:grid-cols-2">
+              <Input v-model="agent.name" class="h-8 rounded-[9px] text-xs" />
+              <Input v-model="agent.description" class="h-8 rounded-[9px] text-xs" placeholder="描述" />
             </div>
 
-            <div class="mt-3 grid gap-2 text-xs text-muted-foreground md:grid-cols-2">
-              <div class="rounded-md bg-slate-100/70 px-3 py-2 dark:bg-white/5">
-                <span class="text-muted-foreground/80">邮箱</span>
-                <div class="mt-1 truncate text-sm text-foreground">{{ accountLabel(operation.accountId) }}</div>
-              </div>
-              <div class="rounded-md bg-slate-100/70 px-3 py-2 dark:bg-white/5">
-                <span class="text-muted-foreground/80">收件人</span>
-                <div class="mt-1 truncate text-sm text-foreground">{{ summaryString(operation, 'to') || '-' }}</div>
-              </div>
-              <div class="rounded-md bg-slate-100/70 px-3 py-2 dark:bg-white/5">
-                <span class="text-muted-foreground/80">主题</span>
-                <div class="mt-1 truncate text-sm text-foreground">{{ summaryString(operation, 'subject') || summaryString(operation, 'sourceSubject') || '-' }}</div>
-              </div>
-              <div class="rounded-md bg-slate-100/70 px-3 py-2 dark:bg-white/5">
-                <span class="text-muted-foreground/80">附件 / 数量</span>
-                <div class="mt-1 text-sm text-foreground">
-                  {{ summaryNumber(operation, 'attachmentCount') || summaryNumber(operation, 'count') || summaryNumber(operation, 'requestedCount') || 0 }}
+            <div class="flex flex-wrap gap-4 text-xs text-muted-foreground">
+              <label class="flex cursor-pointer items-center gap-1.5"><input v-model="agent.requireWriteConfirmation" type="checkbox"> 写操作需要确认</label>
+              <label class="flex cursor-pointer items-center gap-1.5"><input v-model="agent.allowWriteWithoutConfirmation" type="checkbox"> 允许免确认写操作</label>
+            </div>
+
+            <div class="divide-y divide-border/50 rounded-[10px] border border-border/60">
+              <div v-for="account in accounts" :key="account.id" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                <span class="truncate font-medium text-foreground">{{ account.email }}</span>
+                <div class="flex flex-wrap items-center gap-2.5 text-muted-foreground">
+                  <label class="flex cursor-pointer items-center gap-1"><input v-model="permissionFor(agent, account.id).canRead" type="checkbox"> 读</label>
+                  <label class="flex cursor-pointer items-center gap-1"><input v-model="permissionFor(agent, account.id).canWrite" type="checkbox"> 改状态</label>
+                  <label class="flex cursor-pointer items-center gap-1"><input v-model="permissionFor(agent, account.id).canSend" type="checkbox"> 发信</label>
+                  <label class="flex cursor-pointer items-center gap-1" :class="!permissionFor(agent, account.id).canSend ? 'opacity-40' : ''">
+                    <input type="radio" :name="`agentDefaultSender-${agent.id}`" :checked="permissionFor(agent, account.id).canSend && permissionFor(agent, account.id).isDefaultSender === true" :disabled="!permissionFor(agent, account.id).canSend" @change="setDefaultSender(agent, account.id)">
+                    默认发件
+                  </label>
+                  <label class="flex cursor-pointer items-center gap-1"><input v-model="permissionFor(agent, account.id).canDelete" type="checkbox"> 删除</label>
+                  <label class="flex cursor-pointer items-center gap-1"><input v-model="permissionFor(agent, account.id).canDownloadAttachments" type="checkbox"> 附件</label>
                 </div>
               </div>
             </div>
 
-            <div v-if="summaryString(operation, 'bodyPreview')" class="mt-2 rounded-md border border-border/60 px-3 py-2">
-              <div class="text-xs text-muted-foreground">正文摘要</div>
-              <div class="mt-1 line-clamp-3 whitespace-pre-wrap text-sm">{{ summaryString(operation, 'bodyPreview') }}</div>
-            </div>
-
-            <div v-if="summaryAttachments(operation).length" class="mt-2 rounded-md border border-border/60 px-3 py-2">
-              <div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                <span>附件明细</span>
-                <span>{{ formatBytes(summaryNumber(operation, 'attachmentTotalBytes')) }}</span>
+            <!-- Credentials List -->
+            <div class="grid gap-1.5">
+              <div class="flex items-center justify-between text-xs font-medium text-muted-foreground">
+                <span>API 密钥与设备凭证</span>
+                <button type="button" class="text-blue-600 hover:underline dark:text-blue-400" @click="rotateKey(agent)">+ 生成新 Key</button>
               </div>
-              <div class="mt-2 grid gap-2">
-                <div
-                  v-for="attachment in summaryAttachments(operation)"
-                  :key="`${attachment.filename}-${attachment.size}`"
-                  class="grid gap-1 rounded-md bg-slate-100/70 px-2.5 py-2 text-xs dark:bg-white/5 sm:grid-cols-[1fr_auto]"
-                >
+              <div class="divide-y divide-border/50 rounded-[10px] border border-border/60">
+                <div v-for="credential in agent.credentials" :key="credential.id" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
                   <div class="min-w-0">
-                    <div class="truncate text-sm text-foreground">{{ attachment.filename }}</div>
-                    <div class="truncate text-muted-foreground">{{ attachment.contentType }}</div>
+                    <span class="font-medium text-foreground">{{ credential.name || credential.id }}</span>
+                    <span class="ml-2 text-muted-foreground">{{ credentialTypeLabel(credential.type) }} · {{ credential.status === 'active' ? '有效' : '已撤销' }}</span>
+                    <div class="text-[11px] text-muted-foreground">最近使用 {{ formatDate(credential.lastUsedAt) }} · IP {{ credential.lastUsedIp || '-' }}</div>
                   </div>
-                  <div class="text-muted-foreground sm:text-right">{{ formatBytes(attachment.size) }}</div>
+                  <button v-if="credential.status === 'active'" type="button" class="h-7 rounded-lg px-2 text-xs text-red-600 hover:bg-red-500/10" @click="revokeKey(agent, credential.id)">撤销</button>
                 </div>
               </div>
             </div>
 
-            <div v-if="summaryString(operation, 'filename') || summaryString(operation, 'action')" class="mt-2 grid gap-2 text-xs text-muted-foreground md:grid-cols-2">
-              <div v-if="summaryString(operation, 'filename')" class="rounded-md border border-border/60 px-3 py-2">
-                <span class="text-muted-foreground/80">附件</span>
-                <div class="mt-1 truncate text-sm text-foreground">{{ summaryString(operation, 'filename') }}</div>
+            <!-- Agent Audit -->
+            <div class="grid gap-2">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-medium text-muted-foreground">近期审计日志</span>
+                <button type="button" class="text-muted-foreground hover:text-foreground" @click="loadAgentAudit(agent)">
+                  {{ auditAgentId === agent.id && isLoadingAudit ? '加载中...' : '查看 / 刷新' }}
+                </button>
               </div>
-              <div v-if="summaryString(operation, 'action')" class="rounded-md border border-border/60 px-3 py-2">
-                <span class="text-muted-foreground/80">批量动作</span>
-                <div class="mt-1 text-sm text-foreground">{{ summaryString(operation, 'action') }}</div>
+              <div v-if="auditAgentId === agent.id && auditLogs.length" class="divide-y divide-border/50 rounded-[10px] border border-border/60">
+                <div v-for="log in auditLogs.slice(0, 6)" :key="log.id" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                  <span class="truncate"><strong class="font-mono text-foreground">{{ log.action }}</strong> · {{ log.status === 'success' ? '成功' : '失败' }}</span>
+                  <span class="tabular-nums text-muted-foreground">{{ formatDate(log.createdAt) }}</span>
+                </div>
               </div>
             </div>
 
-            <div v-if="summaryStringList(operation, 'risks').length" class="mt-2 rounded-md border border-amber-500/20 bg-amber-500/5 px-3 py-2">
-              <div class="text-xs font-medium text-amber-800 dark:text-amber-200">风险提示</div>
-              <ul class="mt-1 grid gap-1 text-xs text-amber-800/90 dark:text-amber-100/90">
-                <li v-for="risk in summaryStringList(operation, 'risks')" :key="risk">{{ risk }}</li>
-              </ul>
+            <div class="flex items-center justify-between border-t border-border/60 pt-3">
+              <button type="button" class="h-8 rounded-[9px] border border-border/80 px-2.5 text-xs hover:bg-black/[0.035]" @click="agent.status = agent.status === 'active' ? 'disabled' : 'active'">
+                {{ agent.status === 'active' ? '禁用 Agent' : '启用 Agent' }}
+              </button>
+              <button type="button" class="h-8 rounded-[9px] bg-primary px-4 text-xs font-medium text-primary-foreground" @click="saveAgent(agent)">保存更改</button>
             </div>
           </div>
-          <div class="flex gap-2 lg:justify-end">
-            <Button class="h-9 rounded-lg" @click="confirmOperation(operation)">确认执行</Button>
-            <Button variant="outline" class="h-9 rounded-lg" @click="cancelOperation(operation)">取消</Button>
-          </div>
         </div>
       </div>
-    </section>
-
-    <section class="rounded-lg border border-border bg-background p-4">
-      <h3 class="mb-3 text-sm font-semibold">创建 Agent</h3>
-      <div class="grid gap-3 md:grid-cols-2">
-        <Input v-model="newAgent.name" class="h-10" placeholder="Agent 名称" />
-        <Input v-model="newAgent.credentialName" class="h-10" placeholder="密钥名称" />
-        <Input v-model="newAgent.description" class="h-10 md:col-span-2" placeholder="描述" />
-        <label class="flex items-center gap-2 text-sm"><input v-model="newAgent.requireWriteConfirmation" type="checkbox"> 写操作需要确认</label>
-        <label class="flex items-center gap-2 text-sm"><input v-model="newAgent.allowWriteWithoutConfirmation" type="checkbox"> 允许免确认写操作</label>
-      </div>
-
-      <div class="mt-4 grid gap-2">
-        <div v-for="account in accounts" :key="account.id" class="grid gap-2 rounded-lg border border-border/60 p-3 lg:grid-cols-[1fr_repeat(6,auto)] lg:items-center">
-          <div class="min-w-0">
-            <div class="truncate text-sm font-medium">{{ account.email }}</div>
-            <div class="text-xs text-muted-foreground">{{ account.provider }}</div>
-          </div>
-          <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(newAgent, account.id).canRead" type="checkbox"> 读</label>
-          <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(newAgent, account.id).canWrite" type="checkbox"> 改状态</label>
-          <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(newAgent, account.id).canSend" type="checkbox"> 发信</label>
-          <label class="flex items-center gap-2 text-sm" :class="!permissionFor(newAgent, account.id).canSend ? 'opacity-50' : ''">
-            <input
-              type="radio"
-              name="newAgentDefaultSender"
-              :checked="permissionFor(newAgent, account.id).canSend && permissionFor(newAgent, account.id).isDefaultSender === true"
-              :disabled="!permissionFor(newAgent, account.id).canSend"
-              @change="setDefaultSender(newAgent, account.id)"
-            >
-            默认发件
-          </label>
-          <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(newAgent, account.id).canDelete" type="checkbox"> 删除</label>
-          <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(newAgent, account.id).canDownloadAttachments" type="checkbox"> 附件</label>
-        </div>
-      </div>
-
-      <Button class="mt-4 h-10 rounded-lg" @click="createAgent">创建并生成 API key</Button>
-    </section>
-
-    <section class="space-y-3">
-      <div v-if="pending" class="rounded-lg border border-border bg-background p-6 text-sm text-muted-foreground">加载中...</div>
-      <div v-for="agent in agents" :key="agent.id" class="rounded-lg border border-border bg-background p-4">
-        <div class="grid gap-3 lg:grid-cols-[1fr_1fr_auto_auto_auto] lg:items-center">
-          <Input v-model="agent.name" class="h-10" />
-          <Input v-model="agent.description" class="h-10" placeholder="描述" />
-          <Button type="button" variant="outline" class="h-10 rounded-lg" @click="agent.status = agent.status === 'active' ? 'disabled' : 'active'">{{ agent.status === 'active' ? '启用' : '禁用' }}</Button>
-          <Button class="h-10 rounded-lg" @click="saveAgent(agent)">保存</Button>
-          <Button variant="outline" class="h-10 rounded-lg" @click="rotateKey(agent)">生成新 key</Button>
-        </div>
-
-        <div class="mt-3 flex flex-wrap gap-4 text-sm">
-          <label class="flex items-center gap-2"><input v-model="agent.requireWriteConfirmation" type="checkbox"> 写操作需要确认</label>
-          <label class="flex items-center gap-2"><input v-model="agent.allowWriteWithoutConfirmation" type="checkbox"> 允许免确认写操作</label>
-        </div>
-
-        <div class="mt-4 grid gap-2">
-          <div v-for="account in accounts" :key="account.id" class="grid gap-2 rounded-lg border border-border/60 p-3 lg:grid-cols-[1fr_repeat(6,auto)] lg:items-center">
-            <div class="min-w-0">
-              <div class="truncate text-sm font-medium">{{ account.email }}</div>
-              <div class="text-xs text-muted-foreground">{{ account.provider }}</div>
-            </div>
-            <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(agent, account.id).canRead" type="checkbox"> 读</label>
-            <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(agent, account.id).canWrite" type="checkbox"> 改状态</label>
-            <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(agent, account.id).canSend" type="checkbox"> 发信</label>
-            <label class="flex items-center gap-2 text-sm" :class="!permissionFor(agent, account.id).canSend ? 'opacity-50' : ''">
-              <input
-                type="radio"
-                :name="`agentDefaultSender-${agent.id}`"
-                :checked="permissionFor(agent, account.id).canSend && permissionFor(agent, account.id).isDefaultSender === true"
-                :disabled="!permissionFor(agent, account.id).canSend"
-                @change="setDefaultSender(agent, account.id)"
-              >
-              默认发件
-            </label>
-            <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(agent, account.id).canDelete" type="checkbox"> 删除</label>
-            <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(agent, account.id).canDownloadAttachments" type="checkbox"> 附件</label>
-          </div>
-        </div>
-
-        <div class="mt-4 overflow-x-auto rounded-lg border border-border/60">
-          <table class="w-full min-w-[920px] text-left text-sm">
-            <thead class="bg-slate-100/80 text-xs text-muted-foreground dark:bg-zinc-900">
-              <tr>
-                <th class="px-3 py-2 font-medium">密钥</th>
-                <th class="px-3 py-2 font-medium">类型</th>
-                <th class="px-3 py-2 font-medium">设备</th>
-                <th class="px-3 py-2 font-medium">状态</th>
-                <th class="px-3 py-2 font-medium">创建</th>
-                <th class="px-3 py-2 font-medium">最近使用</th>
-                <th class="px-3 py-2 font-medium">来源 IP</th>
-                <th class="px-3 py-2 font-medium">撤销时间</th>
-                <th class="px-3 py-2 font-medium"></th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-border/60">
-              <tr v-for="credential in agent.credentials" :key="credential.id">
-                <td class="px-3 py-2">{{ credential.name || credential.id }}</td>
-                <td class="px-3 py-2">{{ credentialTypeLabel(credential.type) }}</td>
-                <td class="px-3 py-2 text-xs text-muted-foreground">{{ credential.deviceName || '-' }}</td>
-                <td class="px-3 py-2">{{ credential.status === 'active' ? '有效' : '已撤销' }}</td>
-                <td class="px-3 py-2 text-xs text-muted-foreground">{{ formatDate(credential.createdAt) }}</td>
-                <td class="px-3 py-2 text-xs text-muted-foreground">{{ formatDate(credential.lastUsedAt) }}</td>
-                <td class="px-3 py-2 text-xs text-muted-foreground">{{ credential.lastUsedIp || '-' }}</td>
-                <td class="px-3 py-2 text-xs text-muted-foreground">{{ formatDate(credential.revokedAt) }}</td>
-                <td class="px-3 py-2 text-right">
-                  <Button v-if="credential.status === 'active'" variant="outline" class="h-8 rounded-lg" @click="revokeKey(agent, credential.id)">撤销</Button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div class="mt-4 rounded-lg border border-border/60 p-3">
-          <div class="mb-3 flex items-center justify-between gap-3">
-            <h4 class="text-sm font-semibold">Agent 审计日志</h4>
-            <Button variant="outline" class="h-8 rounded-lg text-xs" @click="loadAgentAudit(agent)">
-              {{ auditAgentId === agent.id && isLoadingAudit ? '加载中' : '查看审计' }}
-            </Button>
-          </div>
-          <div v-if="auditAgentId !== agent.id" class="text-sm text-muted-foreground">点击查看该 Agent 的近期调用、授权和管理日志。</div>
-          <div v-else-if="!auditLogs.length" class="text-sm text-muted-foreground">暂无审计日志。</div>
-          <div v-else class="overflow-x-auto">
-            <table class="w-full min-w-[720px] text-left text-xs">
-              <thead class="text-muted-foreground">
-                <tr>
-                  <th class="py-2 pr-3 font-medium">时间</th>
-                  <th class="py-2 pr-3 font-medium">状态</th>
-                  <th class="py-2 pr-3 font-medium">操作</th>
-                  <th class="py-2 pr-3 font-medium">操作者</th>
-                  <th class="py-2 pr-3 font-medium">目标</th>
-                  <th class="py-2 pr-3 font-medium">详情</th>
-                  <th class="py-2 pr-3 font-medium">错误</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-border/60">
-                <tr v-for="log in auditLogs" :key="log.id">
-                  <td class="py-2 pr-3 text-muted-foreground">{{ formatDate(log.createdAt) }}</td>
-                  <td class="py-2 pr-3">{{ log.status === 'success' ? '成功' : '失败' }}</td>
-                  <td class="py-2 pr-3">{{ log.action }}</td>
-                  <td class="py-2 pr-3">{{ log.actorEmail || log.actorType }}</td>
-                  <td class="py-2 pr-3">{{ log.targetType || '-' }}</td>
-                  <td class="max-w-[280px] truncate py-2 pr-3 text-muted-foreground">{{ metadataPreview(log.metadata) }}</td>
-                  <td class="py-2 pr-3 text-muted-foreground">{{ log.errorSummary || '-' }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </section>
+    </template>
   </div>
 </template>

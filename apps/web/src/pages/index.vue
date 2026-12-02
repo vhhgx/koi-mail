@@ -1,8 +1,18 @@
 <script setup lang="ts">
 import { useDark, useToggle } from '@vueuse/core'
+import { defineAsyncComponent } from 'vue'
 
-const mobilePane = ref<'navigation' | 'list' | 'detail'>('list')
-const router = useRouter()
+const LazySettingsPanel = defineAsyncComponent(() => import('~/components/settings/SettingsPanel.vue'))
+
+const mobilePane = ref<'list' | 'detail'>('list')
+const mobileDrawerOpen = ref(false)
+const sidebarCollapsed = ref(false)
+const showSettingsModal = ref(false)
+const toastMessage = ref('')
+let toastTimer: number | null = null
+
+const mailListRef = ref<{ focusSearch?: () => void } | null>(null)
+const mailDetailRef = ref<{ focusReply?: () => void } | null>(null)
 
 const isDark = useDark()
 const toggleDark = useToggle(isDark)
@@ -54,48 +64,175 @@ const {
   resetAdvancedFilters,
 } = useMailbox()
 
+function showToast(message: string) {
+  toastMessage.value = message
+  if (toastTimer) window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => {
+    toastMessage.value = ''
+  }, 2200)
+}
+
+function toggleSidebar() {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+  try {
+    localStorage.setItem('lumina:sidebar-collapsed', sidebarCollapsed.value ? '1' : '0')
+  } catch {}
+}
+
 function openSettings() {
-  void router.push({
-    name: 'settings',
-    query: selectedAccountId.value ? { accountId: selectedAccountId.value } : {},
-  })
+  mobileDrawerOpen.value = false
+  showSettingsModal.value = true
 }
 
 async function openEmail(email: Parameters<typeof selectEmail>[0]) {
   mobilePane.value = 'detail'
   await selectEmail(email)
 }
+
+function stepEmail(delta: number) {
+  const list = visibleEmails.value
+  if (!list.length) return
+  const index = list.findIndex((item) => item.id === selectedEmailId.value)
+  const nextIndex = index === -1 ? 0 : Math.max(0, Math.min(list.length - 1, index + delta))
+  const target = list[nextIndex]
+  if (target) {
+    void openEmail(target)
+  }
+}
+
+async function handleQuickReply(bodyText: string): Promise<boolean> {
+  const email = selectedEmail.value
+  if (!email || !bodyText.trim()) return false
+  const accountId = email.accountId || selectedAccount.value?.id
+  if (!accountId) {
+    showToast('未找到可用的发件邮箱')
+    return false
+  }
+  const subject = /^re:/i.test(email.subject || '') ? email.subject : `Re: ${email.subject || '(无主题)'}`
+  try {
+    await $fetch('/api/send', {
+      method: 'POST',
+      body: {
+        accountId,
+        to: email.fromAddress,
+        subject,
+        bodyText: bodyText.trim(),
+        inReplyTo: email.messageId || undefined,
+      },
+    })
+    showToast('回复已发送')
+    return true
+  } catch (error) {
+    showToast(getErrorMessage(error) || '回复发送失败')
+    return false
+  }
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    if (showSettingsModal.value) {
+      showSettingsModal.value = false
+      return
+    }
+    if (mobileDrawerOpen.value) {
+      mobileDrawerOpen.value = false
+      return
+    }
+    return
+  }
+
+  if ((event.metaKey || event.ctrlKey) && event.key === ',') {
+    event.preventDefault()
+    showSettingsModal.value = !showSettingsModal.value
+    return
+  }
+
+  if (showSettingsModal.value) return
+
+  const target = event.target as HTMLElement | null
+  const tag = target?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+    return
+  }
+
+  if (event.key === '[') {
+    event.preventDefault()
+    toggleSidebar()
+  } else if (event.key === 'j' || event.key === 'J') {
+    stepEmail(1)
+  } else if (event.key === 'k' || event.key === 'K') {
+    stepEmail(-1)
+  } else if (event.key === 'c' || event.key === 'C') {
+    event.preventDefault()
+    openComposeDialog()
+  } else if (event.key === 'r' || event.key === 'R') {
+    event.preventDefault()
+    mailDetailRef.value?.focusReply?.()
+  } else if (event.key === 's' || event.key === 'S') {
+    void toggleFlag()
+  } else if (event.key === 'u' || event.key === 'U') {
+    void markUnread()
+  } else if (event.key === 'e' || event.key === 'E') {
+    void archiveEmail()
+  } else if (event.key === '/') {
+    event.preventDefault()
+    mailListRef.value?.focusSearch?.()
+  }
+}
+
+onMounted(() => {
+  try {
+    sidebarCollapsed.value = localStorage.getItem('lumina:sidebar-collapsed') === '1'
+  } catch {}
+  window.addEventListener('keydown', handleKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown)
+  if (toastTimer) window.clearTimeout(toastTimer)
+})
 </script>
 
 <template>
-  <div class="h-dvh w-full overflow-hidden bg-[#f4f5f8] text-foreground dark:bg-[#080808]">
-    <div class="flex h-full min-h-0 w-full gap-2 overflow-hidden p-2 sm:gap-4 sm:p-4">
-      <div :class="mobilePane === 'navigation' ? 'contents' : 'hidden lg:contents'">
-        <MailSidebar
-        v-model:selected-account-id="selectedAccountId"
-        v-model:mailbox-view="mailboxView"
-        v-model:search-input="searchInput"
-        v-model:advanced-filters="advancedFilters"
-        :accounts="accounts"
-        :selected-account="selectedAccount"
-        :total-unread="totalUnread"
-        :starred-count="starredCount"
-        :is-syncing="isSyncing"
-        :is-dark="isDark"
-        @sync-all="syncAllMailboxes"
-        @compose="openComposeDialog"
-        @toggle-dark="toggleDark"
-        @reset-filters="resetAdvancedFilters"
-        @open-settings="openSettings"
-        @close-navigation="mobilePane = 'list'"
-        />
-      </div>
+  <div class="lumina-canvas relative flex h-dvh w-full overflow-x-auto overflow-y-hidden text-foreground lg:py-2.5 lg:pr-2.5">
+    <!-- Mobile Drawer Backdrop -->
+    <div
+      v-if="mobileDrawerOpen"
+      class="fixed inset-0 z-40 bg-black/30 backdrop-blur-[4px] transition-opacity lg:hidden"
+      @click="mobileDrawerOpen = false"
+    />
 
-      <div class="relative flex min-w-0 flex-1 gap-4 overflow-hidden">
-        <div :class="mobilePane === 'list' ? 'contents' : 'hidden lg:contents'">
-          <MailList
+    <!-- 1. Collapsible Desktop Sidebar / Mobile Slide-Over Drawer -->
+    <MailSidebar
+      v-model:selected-account-id="selectedAccountId"
+      v-model:mailbox-view="mailboxView"
+      :accounts="accounts"
+      :selected-account="selectedAccount"
+      :total-unread="totalUnread"
+      :starred-count="starredCount"
+      :is-syncing="isSyncing"
+      :is-dark="isDark"
+      :collapsed="sidebarCollapsed"
+      :mobile-open="mobileDrawerOpen"
+      @sync-all="syncAllMailboxes"
+      @compose="openComposeDialog"
+      @toggle-dark="toggleDark"
+      @toggle-collapse="toggleSidebar"
+      @open-settings="openSettings"
+      @close-navigation="mobileDrawerOpen = false"
+      @select-view="mobilePane = 'list'"
+    />
+
+    <!-- 2. Middle Email Stream + 3. Editorial Reading Sheet -->
+    <div class="relative flex min-w-0 flex-1 overflow-hidden lg:gap-2.5">
+      <div :class="mobilePane === 'list' ? 'flex min-w-0 flex-1 lg:flex-none' : 'hidden lg:flex'">
+        <MailList
+          ref="mailListRef"
           v-model:selected-folder="selectedFolder"
+          v-model:search-input="searchInput"
+          v-model:advanced-filters="advancedFilters"
           v-model:agent-queue-filters="agentQueueFilters"
+          :accounts="accounts"
           :view-title="viewTitle"
           :mailbox-view="mailboxView"
           :folders="folders"
@@ -106,6 +243,7 @@ async function openEmail(email: Parameters<typeof selectEmail>[0]) {
           :accounts-pending="accountsPending"
           :emails-pending="emailsPending"
           :is-refreshing-boot-cache="isRefreshingBootCache"
+          :sidebar-collapsed="sidebarCollapsed"
           @select-email="openEmail"
           @toggle-batch-email="toggleBatchEmail"
           @clear-batch-selection="clearBatchSelection"
@@ -113,12 +251,16 @@ async function openEmail(email: Parameters<typeof selectEmail>[0]) {
           @batch-ticket-operation="runBatchTicketOperation"
           @assign-to-agent-mailbox="assignSelectedToAgentMailbox"
           @email-operation="runEmailOperation"
-          @open-navigation="mobilePane = 'navigation'"
-          />
-        </div>
+          @reset-filters="resetAdvancedFilters"
+          @open-navigation="mobileDrawerOpen = true"
+          @expand-sidebar="toggleSidebar"
+          @compose="openComposeDialog"
+        />
+      </div>
 
-        <div :class="mobilePane === 'detail' ? 'contents' : 'hidden lg:contents'">
-          <MailDetail
+      <div :class="mobilePane === 'detail' ? 'flex min-w-0 flex-1' : 'hidden lg:flex lg:min-w-[480px] lg:flex-1'">
+        <MailDetail
+          ref="mailDetailRef"
           :selected-email="selectedEmail"
           :ticket-history="selectedTicketHistory"
           :selected-account="selectedAccount"
@@ -126,6 +268,7 @@ async function openEmail(email: Parameters<typeof selectEmail>[0]) {
           :email-body-html="emailBodyHtml"
           :has-remote-images="selectedEmailHasRemoteImages"
           :loads-remote-images="selectedEmailLoadsRemoteImages"
+          :on-quick-reply="handleQuickReply"
           @toggle-flag="toggleFlag"
           @mark-unread="markUnread"
           @reply="replyToSelectedEmail"
@@ -134,14 +277,44 @@ async function openEmail(email: Parameters<typeof selectEmail>[0]) {
           @load-remote-images="loadRemoteImagesForSelectedEmail"
           @always-load-remote-images="alwaysLoadRemoteImagesForSelectedEmail"
           @select-related-email="selectEmail"
-          @add-label="label => updateSelectedEmail({ labels: [...new Set([...(selectedEmail?.labels ?? []), label])] })"
-          @remove-label="label => updateSelectedEmail({ labels: (selectedEmail?.labels ?? []).filter(item => item !== label) })"
           @update-ticket="updateSelectedTicket"
           @back-to-list="mobilePane = 'list'"
-          />
-        </div>
-
+          @step-prev="stepEmail(-1)"
+          @step-next="stepEmail(1)"
+        />
       </div>
     </div>
+
+    <!-- 4. Floating Crafted Preferences Modal -->
+    <div
+      v-if="showSettingsModal"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-0 backdrop-blur-[8px] lg:p-6"
+      @click.self="showSettingsModal = false"
+    >
+      <div class="h-dvh w-full overflow-hidden bg-[var(--lumina-sheet)] lg:h-[660px] lg:max-h-[calc(100dvh-48px)] lg:w-[960px] lg:max-w-full lg:rounded-[18px] lg:shadow-[var(--lumina-shadow-modal)]">
+        <LazySettingsPanel
+          embedded
+          :initial-account-id="selectedAccountId"
+          @close="showSettingsModal = false"
+        />
+      </div>
+    </div>
+
+    <!-- Subtle Floating Toast -->
+    <Transition
+      enter-active-class="transition duration-200 ease-out"
+      enter-from-class="translate-y-2 opacity-0"
+      enter-to-class="translate-y-0 opacity-100"
+      leave-active-class="transition duration-150 ease-in"
+      leave-from-class="translate-y-0 opacity-100"
+      leave-to-class="translate-y-2 opacity-0"
+    >
+      <div
+        v-if="toastMessage"
+        class="fixed bottom-6 left-1/2 z-[120] -translate-x-1/2 rounded-full bg-primary px-4 py-2 text-xs font-medium text-primary-foreground shadow-lg"
+      >
+        {{ toastMessage }}
+      </div>
+    </Transition>
   </div>
 </template>

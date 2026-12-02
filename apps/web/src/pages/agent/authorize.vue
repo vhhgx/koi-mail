@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { AlertCircle, ArrowLeft, Bot, Check, CheckCircle2, Mail, ShieldAlert, ShieldCheck, XCircle } from 'lucide-vue-next'
+
 type AgentAuthAccount = {
   id: string
   email: string
@@ -219,211 +221,293 @@ function formatDate(value?: string) {
 </script>
 
 <template>
-  <div class="min-h-dvh bg-slate-50 p-4 text-foreground dark:bg-[#080808] sm:p-6">
-    <main class="mx-auto flex w-full max-w-4xl flex-col gap-4">
-      <section class="rounded-xl border border-border/70 bg-white p-5 shadow-sm dark:bg-zinc-950">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div class="min-w-0">
-            <p class="text-sm text-muted-foreground">Lumina Mail Agent 授权</p>
-            <h1 class="mt-1 text-2xl font-semibold text-balance">允许通用 Agent 使用已添加邮箱</h1>
-            <p class="mt-2 max-w-2xl text-sm text-muted-foreground text-pretty">
-              Agent 将使用你选择的邮箱收发和整理邮件，但不会获得邮箱密码、应用专用密码或 OAuth 凭据。所有操作都会经过 Lumina Mail 的权限检查和审计。
-            </p>
+  <div class="lumina-canvas flex min-h-dvh flex-col text-foreground">
+    <!-- Minimalist Top Bar -->
+    <header class="sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-[var(--lumina-canvas-elevated)]/90 px-4 backdrop-blur-md lg:px-6">
+      <div class="flex min-w-0 items-center gap-3">
+        <RouterLink
+          :to="{ name: 'mailbox' }"
+          class="inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+        >
+          <ArrowLeft class="size-4" />
+          <span class="hidden sm:inline">返回收件箱</span>
+        </RouterLink>
+        <span class="h-4 w-px bg-border" />
+        <div class="flex items-center gap-2">
+          <div class="flex size-6 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+            <Bot class="size-3.5" />
           </div>
-          <Badge class="shrink-0 rounded-md bg-slate-100 text-slate-700 dark:bg-white/10 dark:text-zinc-200">
-            {{ userCode || '无短码' }}
-          </Badge>
+          <span class="truncate text-[14px] font-semibold tracking-tight">Lumina Mail · Agent 授权</span>
         </div>
-      </section>
+      </div>
 
-      <section class="rounded-xl border border-border/70 bg-white p-5 shadow-sm dark:bg-zinc-950">
-        <div v-if="isLoading" class="space-y-3">
-          <div class="h-4 w-40 rounded bg-slate-100 dark:bg-white/10" />
-          <div class="h-20 rounded bg-slate-100 dark:bg-white/10" />
+      <span class="inline-flex h-7 shrink-0 items-center rounded-full border border-border/80 bg-[var(--lumina-sheet)] px-3 font-mono text-xs font-medium tracking-wider text-foreground">
+        {{ userCode || '无短码' }}
+      </span>
+    </header>
+
+    <!-- Centered Editorial Sheet -->
+    <main class="mx-auto flex w-full max-w-[780px] flex-1 flex-col gap-5 px-4 py-6 sm:px-6 sm:py-8">
+      <div class="lumina-sheet overflow-hidden rounded-2xl">
+        <!-- Sheet Header -->
+        <div class="border-b border-border/60 px-6 py-5">
+          <h1 class="text-[19px] font-semibold tracking-tight text-foreground">允许 Agent 访问选定邮箱</h1>
+          <p class="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+            Agent 仅获得受控 Token，无法接触邮箱密码或 OAuth 凭据；所有调用均受权限检查与审计记录约束。
+          </p>
         </div>
 
-        <div v-else-if="errorMessage" class="rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">
-          {{ errorMessage }}
-        </div>
-
-        <div v-else-if="status !== 'pending'" class="space-y-3">
-          <h2 class="text-lg font-semibold">{{ status === 'approved' ? '授权已完成' : status === 'denied' ? '授权已拒绝' : '授权已过期' }}</h2>
-          <p class="text-sm text-muted-foreground">{{ successMessage || '本次授权请求已经结束。' }}</p>
-        </div>
-
-        <div v-else class="space-y-5">
-          <div class="grid gap-3 text-sm sm:grid-cols-2">
-            <div>
-              <div class="text-muted-foreground">Agent 名称</div>
-              <Input v-model="agentName" class="mt-1 h-10" placeholder="Agent 名称" />
-            </div>
-            <div>
-              <div class="text-muted-foreground">过期时间</div>
-              <div class="mt-1 flex h-10 items-center rounded-lg border border-border px-3 tabular-nums">
-                {{ formatDate(request?.expiresAt) }}
-              </div>
-            </div>
-            <div>
-              <div class="text-muted-foreground">设备</div>
-              <div class="mt-1 truncate rounded-lg border border-border px-3 py-2">
-                {{ request?.requestedDeviceName || '未命名 CLI 设备' }}
-              </div>
-            </div>
-            <div>
-              <div class="text-muted-foreground">来源</div>
-              <div class="mt-1 truncate rounded-lg border border-border px-3 py-2">
-                {{ request?.requestedByIp || '未知 IP' }}
-              </div>
-            </div>
-            <div class="sm:col-span-2">
-              <div class="text-muted-foreground">User-Agent</div>
-              <div class="mt-1 truncate rounded-lg border border-border px-3 py-2">
-                {{ request?.requestedUserAgent || '未知客户端' }}
-              </div>
-            </div>
+        <div class="p-6">
+          <div v-if="isLoading" class="space-y-3 py-4">
+            <div class="h-4 w-44 animate-pulse rounded bg-black/[0.06] dark:bg-white/[0.08]" />
+            <div class="h-24 animate-pulse rounded-xl bg-black/[0.04] dark:bg-white/[0.05]" />
           </div>
 
-          <div class="space-y-3">
-            <div>
-              <h2 class="text-lg font-semibold">选择授权邮箱</h2>
-              <p class="mt-1 text-sm text-muted-foreground text-pretty">
-                默认只授予读取能力；发信、删除、批量修改和附件下载需要在高风险区域单独勾选。
-              </p>
+          <div v-else-if="errorMessage && !request" class="flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+            <AlertCircle class="size-4 shrink-0" />
+            <span>{{ errorMessage }}</span>
+          </div>
+
+          <div v-else-if="status !== 'pending'" class="flex flex-col items-center py-8 text-center">
+            <div
+              class="flex size-12 items-center justify-center rounded-2xl"
+              :class="status === 'approved' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-black/[0.05] text-muted-foreground dark:bg-white/[0.08]'"
+            >
+              <CheckCircle2 v-if="status === 'approved'" class="size-6" />
+              <XCircle v-else class="size-6" />
             </div>
+            <h2 class="mt-3 text-[16px] font-semibold text-foreground">
+              {{ status === 'approved' ? '授权已完成' : status === 'denied' ? '已拒绝本次授权' : '授权请求已过期' }}
+            </h2>
+            <p class="mt-1 text-xs text-muted-foreground">{{ successMessage || '本次授权请求已经结束，你可以关闭此页面或返回终端。' }}</p>
+            <RouterLink
+              :to="{ name: 'mailbox' }"
+              class="mt-5 inline-flex h-9 items-center rounded-[9px] bg-primary px-4 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+            >
+              返回收件箱
+            </RouterLink>
+          </div>
 
-            <div class="grid gap-2 text-sm md:grid-cols-3">
-              <div class="rounded-lg border border-border/70 bg-slate-50 px-3 py-2 dark:bg-white/5">
-                <div class="font-medium">受控 token</div>
-                <div class="mt-1 text-xs text-muted-foreground">Agent 只拿到 Lumina Mail 颁发的 token。</div>
-              </div>
-              <div class="rounded-lg border border-border/70 bg-slate-50 px-3 py-2 dark:bg-white/5">
-                <div class="font-medium">后端代执行</div>
-                <div class="mt-1 text-xs text-muted-foreground">真实 IMAP、SMTP、OAuth 操作仍由 Lumina Mail 完成。</div>
-              </div>
-              <div class="rounded-lg border border-border/70 bg-slate-50 px-3 py-2 dark:bg-white/5">
-                <div class="font-medium">高风险确认</div>
-                <div class="mt-1 text-xs text-muted-foreground">发信、删除、批量修改和大附件下载会受确认策略约束。</div>
-              </div>
-            </div>
-
-            <div v-if="!accounts.length" class="rounded-lg border border-dashed border-border p-5 text-sm text-muted-foreground">
-              当前账号没有可授权邮箱。
-            </div>
-
-            <div v-for="account in accounts" :key="account.id" class="rounded-lg border border-border p-4">
-              <label class="flex items-start gap-3">
-                <input
-                  class="mt-1 size-4 rounded border-border"
-                  type="checkbox"
-                  :checked="selectedByAccountId[account.id]"
-                  @change="toggleAccount(account.id, ($event.target as HTMLInputElement).checked)"
-                >
-                <span class="min-w-0 flex-1">
-                  <span class="block truncate font-medium">{{ account.displayName || account.email }}</span>
-                  <span class="block truncate text-sm text-muted-foreground">{{ account.email }} · {{ account.provider }}</span>
-                </span>
-              </label>
-
-              <div class="mt-4">
-                <div class="text-xs font-medium text-muted-foreground">基础能力</div>
-                <div class="mt-2 grid gap-2 sm:grid-cols-2">
-                  <label
-                    v-for="option in lowRiskPermissionOptions"
-                    :key="option.key"
-                    class="rounded-md border border-border px-3 py-2 text-sm"
-                    :class="permissionDisabled(account, option.key) ? 'opacity-50' : ''"
-                  >
-                    <span class="flex items-center gap-2">
-                      <input
-                        class="size-4 rounded border-border"
-                        type="checkbox"
-                        :disabled="permissionDisabled(account, option.key)"
-                        :checked="permissionsByAccountId[account.id]?.[option.key]"
-                        @change="togglePermission(account.id, option.key, ($event.target as HTMLInputElement).checked)"
-                      >
-                      <span class="truncate font-medium">{{ option.label }}</span>
-                    </span>
-                    <span class="mt-1 block text-xs text-muted-foreground">{{ option.description }}</span>
-                  </label>
+          <div v-else class="flex flex-col gap-6">
+            <!-- Request Metadata Group -->
+            <div class="grid gap-2">
+              <div class="px-1 text-xs font-medium text-muted-foreground">请求详情</div>
+              <div class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+                <div class="flex flex-col gap-1.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                  <span class="text-xs font-medium text-foreground/85">Agent 名称</span>
+                  <Input
+                    v-model="agentName"
+                    class="h-8 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px] sm:w-72"
+                    placeholder="为该 Agent 命名"
+                  />
+                </div>
+                <div class="flex items-center justify-between gap-4 px-4 py-2.5 text-xs">
+                  <span class="text-muted-foreground">设备与来源</span>
+                  <span class="truncate font-medium text-foreground">
+                    {{ request?.requestedDeviceName || '未命名 CLI 设备' }} · {{ request?.requestedByIp || '未知 IP' }}
+                  </span>
+                </div>
+                <div class="flex items-center justify-between gap-4 px-4 py-2.5 text-xs">
+                  <span class="text-muted-foreground">授权码有效期至</span>
+                  <span class="tabular-nums text-foreground">{{ formatDate(request?.expiresAt) }}</span>
                 </div>
               </div>
+            </div>
 
-              <div class="mt-4 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3">
-                <div class="flex items-center justify-between gap-3">
-                  <div>
-                    <div class="text-xs font-semibold text-amber-800 dark:text-amber-200">需要明确确认的能力</div>
-                    <div class="mt-1 text-xs text-muted-foreground">勾选后，Agent 才能请求执行这些更敏感的邮件操作。</div>
+            <!-- Security Guarantees Strip -->
+            <div class="grid gap-2.5 sm:grid-cols-3">
+              <div class="rounded-xl border border-border/60 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2.5">
+                <div class="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <ShieldCheck class="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>受控 Token</span>
+                </div>
+                <div class="mt-1 text-[11.5px] text-muted-foreground">不暴露真实邮箱密码或 OAuth 凭据</div>
+              </div>
+              <div class="rounded-xl border border-border/60 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2.5">
+                <div class="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <Mail class="size-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>服务端代执行</span>
+                </div>
+                <div class="mt-1 text-[11.5px] text-muted-foreground">所有 IMAP / SMTP 均由后端统一执行</div>
+              </div>
+              <div class="rounded-xl border border-border/60 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2.5">
+                <div class="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <ShieldAlert class="size-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>高风险二次确认</span>
+                </div>
+                <div class="mt-1 text-[11.5px] text-muted-foreground">发信、删除等敏感操作受确认策略约束</div>
+              </div>
+            </div>
+
+            <!-- Mailbox Permissions -->
+            <div class="grid gap-2.5">
+              <div class="px-1">
+                <div class="text-xs font-medium text-muted-foreground">选择授权邮箱与能力</div>
+              </div>
+
+              <div v-if="!accounts.length" class="lumina-inset-group rounded-[13px] px-4 py-8 text-center text-xs text-muted-foreground">
+                当前账号没有可授权邮箱。
+              </div>
+
+              <div
+                v-for="account in accounts"
+                :key="account.id"
+                class="lumina-inset-group overflow-hidden rounded-[13px] transition-opacity"
+                :class="selectedByAccountId[account.id] ? '' : 'opacity-65'"
+              >
+                <!-- Mailbox Toggle Row -->
+                <div
+                  role="checkbox"
+                  :aria-checked="Boolean(selectedByAccountId[account.id])"
+                  tabindex="0"
+                  class="flex cursor-pointer items-center justify-between gap-3 border-b border-border/60 px-4 py-3"
+                  @click="toggleAccount(account.id, !selectedByAccountId[account.id])"
+                  @keydown.space.prevent="toggleAccount(account.id, !selectedByAccountId[account.id])"
+                >
+                  <div class="flex min-w-0 items-center gap-2.5">
+                    <span
+                      class="flex size-[18px] shrink-0 items-center justify-center rounded-[6px] border transition-all"
+                      :class="selectedByAccountId[account.id]
+                        ? 'border-primary bg-primary text-primary-foreground shadow-xs'
+                        : 'border-border/90 bg-[var(--lumina-sheet)] text-transparent'"
+                    >
+                      <Check class="size-3 stroke-[2.75]" />
+                    </span>
+                    <div class="min-w-0">
+                      <div class="truncate text-[13.5px] font-medium text-foreground">{{ account.displayName || account.email }}</div>
+                      <div class="truncate text-xs text-muted-foreground">{{ account.email }} · {{ account.provider }}</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="radio"
+                    :aria-checked="defaultSenderAccountId === account.id"
+                    :disabled="defaultSenderDisabled(account)"
+                    class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-[var(--lumina-sheet)] px-2.5 py-1 text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-45"
+                    :class="defaultSenderAccountId === account.id ? 'border-primary/40 text-foreground font-medium' : 'text-muted-foreground'"
+                    @click.stop="defaultSenderAccountId = account.id"
+                  >
+                    <span
+                      class="flex size-3.5 items-center justify-center rounded-full border transition-colors"
+                      :class="defaultSenderAccountId === account.id ? 'border-primary bg-primary' : 'border-border/90'"
+                    >
+                      <span v-if="defaultSenderAccountId === account.id" class="size-1.5 rounded-full bg-primary-foreground" />
+                    </span>
+                    <span>默认发件</span>
+                  </button>
+                </div>
+
+                <div class="grid gap-3.5 p-4">
+                  <!-- Low Risk -->
+                  <div class="grid gap-2">
+                    <div class="text-[11px] font-medium text-muted-foreground">基础能力</div>
+                    <div class="grid gap-2 sm:grid-cols-2">
+                      <button
+                        v-for="option in lowRiskPermissionOptions"
+                        :key="option.key"
+                        type="button"
+                        role="checkbox"
+                        :aria-checked="Boolean(permissionsByAccountId[account.id]?.[option.key])"
+                        :disabled="permissionDisabled(account, option.key)"
+                        class="flex cursor-pointer items-start gap-2.5 rounded-xl border border-border/70 bg-[var(--lumina-sheet)] px-3 py-2.5 text-left transition-colors hover:border-foreground/20 disabled:pointer-events-none disabled:opacity-45"
+                        @click="togglePermission(account.id, option.key, !permissionsByAccountId[account.id]?.[option.key])"
+                      >
+                        <span
+                          class="mt-0.5 flex size-[17px] shrink-0 items-center justify-center rounded-[5px] border transition-all"
+                          :class="permissionsByAccountId[account.id]?.[option.key]
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'border-border/90 bg-transparent text-transparent'"
+                        >
+                          <Check class="size-3 stroke-[2.75]" />
+                        </span>
+                        <span class="min-w-0">
+                          <span class="block text-xs font-medium text-foreground">{{ option.label }}</span>
+                          <span class="mt-0.5 block text-[11px] leading-relaxed text-muted-foreground">{{ option.description }}</span>
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- High Risk -->
+                  <div class="rounded-xl border border-amber-500/25 bg-amber-500/[0.06] p-3">
+                    <div class="text-[11px] font-semibold text-amber-800 dark:text-amber-200">敏感与写操作能力（按需勾选）</div>
+                    <div class="mt-2.5 grid gap-2 sm:grid-cols-2">
+                      <button
+                        v-for="option in highRiskPermissionOptions"
+                        :key="option.key"
+                        type="button"
+                        role="checkbox"
+                        :aria-checked="Boolean(permissionsByAccountId[account.id]?.[option.key])"
+                        :disabled="permissionDisabled(account, option.key)"
+                        class="flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-500/20 bg-[var(--lumina-sheet)] px-3 py-2.5 text-left transition-colors hover:border-amber-500/40 disabled:pointer-events-none disabled:opacity-45"
+                        @click="togglePermission(account.id, option.key, !permissionsByAccountId[account.id]?.[option.key])"
+                      >
+                        <span
+                          class="mt-0.5 flex size-[17px] shrink-0 items-center justify-center rounded-[5px] border transition-all"
+                          :class="permissionsByAccountId[account.id]?.[option.key]
+                            ? 'border-amber-600 bg-amber-600 text-white dark:border-amber-500 dark:bg-amber-500 dark:text-zinc-950'
+                            : 'border-border/90 bg-transparent text-transparent'"
+                        >
+                          <Check class="size-3 stroke-[2.75]" />
+                        </span>
+                        <span class="min-w-0">
+                          <span class="flex flex-wrap items-center gap-1.5">
+                            <span class="text-xs font-medium text-foreground">{{ option.label }}</span>
+                            <span class="rounded px-1.5 py-0.5 text-[10px]" :class="riskBadgeClass(option.riskLabel)">
+                              {{ option.riskLabel }}
+                            </span>
+                          </span>
+                          <span class="mt-0.5 block text-[11px] leading-relaxed text-muted-foreground">{{ option.description }}</span>
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 </div>
-                <div class="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
-                <label
-                  v-for="option in highRiskPermissionOptions"
-                  :key="option.key"
-                  class="rounded-md border border-amber-500/20 bg-white/70 px-3 py-2 text-sm dark:bg-white/5"
-                  :class="permissionDisabled(account, option.key) ? 'opacity-50' : ''"
-                >
-                  <span class="flex items-center gap-2">
-                    <input
-                      class="size-4 rounded border-border"
-                      type="checkbox"
-                      :disabled="permissionDisabled(account, option.key)"
-                      :checked="permissionsByAccountId[account.id]?.[option.key]"
-                      @change="togglePermission(account.id, option.key, ($event.target as HTMLInputElement).checked)"
-                    >
-                    <span class="truncate font-medium">{{ option.label }}</span>
-                    <span class="rounded-md px-1.5 py-0.5 text-[10px]" :class="riskBadgeClass(option.riskLabel)">
-                      {{ option.riskLabel }}
-                    </span>
-                  </span>
-                  <span class="mt-1 block text-xs text-muted-foreground">{{ option.description }}</span>
-                </label>
-                </div>
               </div>
-
-              <label
-                class="mt-3 flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm"
-                :class="defaultSenderDisabled(account) ? 'opacity-50' : ''"
-              >
-                <input
-                  v-model="defaultSenderAccountId"
-                  class="size-4 border-border"
-                  type="radio"
-                  name="defaultSender"
-                  :value="account.id"
-                  :disabled="defaultSenderDisabled(account)"
-                >
-                <span class="truncate">设为默认发件邮箱</span>
-              </label>
             </div>
-          </div>
 
-          <div v-if="errorMessage" class="rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">
-            {{ errorMessage }}
-          </div>
+            <div v-if="errorMessage" class="flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+              <AlertCircle class="size-4 shrink-0" />
+              <span>{{ errorMessage }}</span>
+            </div>
 
-          <div v-if="selectedHighRiskGrants.length" class="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
-            <div class="text-sm font-semibold text-amber-800 dark:text-amber-200">本次将授权的高风险能力</div>
-            <div class="mt-2 grid gap-1 text-xs text-amber-800/90 dark:text-amber-100/90">
-              <div v-for="grant in selectedHighRiskGrants" :key="`${grant.accountId}-${grant.label}`" class="flex flex-wrap items-center gap-2">
-                <span class="truncate">{{ grant.email }}</span>
-                <span class="rounded-md px-1.5 py-0.5 text-[10px]" :class="riskBadgeClass(grant.riskLabel)">
-                  {{ grant.riskLabel }}
+            <div v-if="selectedHighRiskGrants.length" class="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3">
+              <div class="text-xs font-semibold text-amber-900 dark:text-amber-200">本次将授予的高风险能力</div>
+              <div class="mt-2 flex flex-wrap gap-1.5">
+                <span
+                  v-for="grant in selectedHighRiskGrants"
+                  :key="`${grant.accountId}-${grant.label}`"
+                  class="inline-flex items-center gap-1.5 rounded-full border border-amber-500/25 bg-[var(--lumina-sheet)] px-2.5 py-0.5 text-[11px] text-foreground"
+                >
+                  <span class="max-w-[160px] truncate">{{ grant.email }}</span>
+                  <span class="text-muted-foreground">·</span>
+                  <span class="font-medium">{{ grant.label }}</span>
                 </span>
-                <span>{{ grant.label }}</span>
               </div>
             </div>
-          </div>
 
-          <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <Button type="button" variant="outline" :disabled="isSubmitting" @click="deny">
-              拒绝
-            </Button>
-            <Button type="button" :disabled="isSubmitting || !accounts.length" @click="approve">
-              {{ isSubmitting ? '处理中' : '确认授权' }}
-            </Button>
+            <!-- Action Footer -->
+            <div class="flex flex-col-reverse gap-2 border-t border-border/60 pt-4 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                class="inline-flex h-9 items-center justify-center rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-4 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50"
+                :disabled="isSubmitting"
+                @click="deny"
+              >
+                拒绝授权
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-9 items-center justify-center rounded-[9px] bg-primary px-5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                :disabled="isSubmitting || !accounts.length"
+                @click="approve"
+              >
+                {{ isSubmitting ? '正在处理...' : '确认授权' }}
+              </button>
+            </div>
           </div>
         </div>
-      </section>
+      </div>
     </main>
   </div>
 </template>

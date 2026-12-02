@@ -32,6 +32,15 @@ const emit = defineEmits<{
 }>()
 
 const focusedRecipientField = ref<'to' | 'cc' | 'bcc'>('to')
+const showCcField = ref(false)
+const showBccField = ref(false)
+const visibleRecipientFields = computed(() =>
+  recipientFieldDefs.filter((field) =>
+    field.id === 'to'
+    || (field.id === 'cc' && (showCcField.value || Boolean(compose.value.cc?.trim())))
+    || (field.id === 'bcc' && (showBccField.value || Boolean(compose.value.bcc?.trim()))),
+  ),
+)
 const selectedSignatureId = ref('')
 const selectedTemplateId = ref('')
 const isDraggingAttachment = ref(false)
@@ -359,134 +368,182 @@ function attachmentPreviewLabel(attachment: ComposeState['attachments'][number])
 </script>
 
 <template>
-  <main class="glass bento-card min-w-0 p-4">
-    <div class="grid gap-3">
-      <Select v-model="composeAccountId">
-        <SelectTrigger class="h-10 rounded-xl bg-white/70 dark:bg-white/5">
-          <div class="flex min-w-0 items-center gap-2">
-            <Mail class="h-4 w-4 shrink-0 text-muted-foreground" />
-            <span class="truncate">{{ props.composeAccount?.email ?? '选择发件邮箱' }}</span>
-          </div>
-        </SelectTrigger>
-        <SelectContent class="rounded-xl">
-          <SelectGroup>
-            <SelectItem v-for="account in props.accounts" :key="account.id" :value="account.id" class="cursor-pointer rounded-lg">
-              <div class="min-w-0">
-                <div class="truncate text-sm font-medium">{{ account.email }}</div>
-                <div class="truncate text-xs text-muted-foreground">{{ account.provider }} · {{ formatAccountStatus(account.status) }}</div>
+  <main class="lumina-sheet flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl">
+    <!-- Clean Hairline-Separated Envelope Header -->
+    <div class="shrink-0 divide-y divide-border/60 px-5 pt-2">
+      <!-- From Row -->
+      <div class="flex items-center gap-3 py-2.5">
+        <span class="w-12 shrink-0 text-xs font-medium text-muted-foreground">发件人</span>
+        <div class="min-w-0 flex-1">
+          <Select v-model="composeAccountId">
+            <SelectTrigger class="h-8 border-0 bg-transparent px-1 text-[13px] shadow-none focus:ring-0">
+              <div class="flex min-w-0 items-center gap-2">
+                <Mail class="size-3.5 shrink-0 text-muted-foreground" />
+                <span class="truncate font-medium text-foreground">{{ props.composeAccount?.email ?? '选择发件邮箱' }}</span>
               </div>
-            </SelectItem>
-          </SelectGroup>
-        </SelectContent>
-      </Select>
+            </SelectTrigger>
+            <SelectContent class="rounded-xl">
+              <SelectGroup>
+                <SelectItem v-for="account in props.accounts" :key="account.id" :value="account.id" class="cursor-pointer rounded-lg">
+                  <div class="min-w-0">
+                    <div class="truncate text-xs font-medium">{{ account.email }}</div>
+                    <div class="truncate text-[11px] text-muted-foreground">{{ account.provider }} · {{ formatAccountStatus(account.status) }}</div>
+                  </div>
+                </SelectItem>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </div>
+        <div class="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+          <button
+            v-if="!showCcField && !compose.cc?.trim()"
+            type="button"
+            class="rounded px-1.5 py-0.5 transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+            @click="showCcField = true; focusedRecipientField = 'cc'"
+          >
+            抄送
+          </button>
+          <button
+            v-if="!showBccField && !compose.bcc?.trim()"
+            type="button"
+            class="rounded px-1.5 py-0.5 transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+            @click="showBccField = true; focusedRecipientField = 'bcc'"
+          >
+            密送
+          </button>
+        </div>
+      </div>
 
-      <div class="grid gap-3">
-        <div
-          v-for="field in recipientFieldDefs"
-          :key="field.id"
-          class="grid gap-2"
-        >
-          <div
-            class="flex min-h-10 flex-wrap items-center gap-1.5 rounded-xl border border-input bg-white/70 px-2 py-1.5 text-sm dark:bg-white/5"
-            :class="focusedRecipientField === field.id ? 'ring-2 ring-ring ring-offset-2 ring-offset-background' : ''"
-            @click="focusedRecipientField = field.id"
-          >
-            <span class="shrink-0 px-1 text-xs font-medium text-muted-foreground">{{ field.label }}</span>
-            <span
-              v-for="(recipient, index) in getRecipientChips(field.id)"
-              :key="`${field.id}-${recipient}-${index}`"
-              class="inline-flex max-w-full items-center gap-1 rounded-lg border px-2 py-1 text-xs"
-              :class="isValidRecipient(recipient) ? 'border-border bg-background text-foreground' : 'border-destructive/40 bg-destructive/10 text-destructive'"
-              :title="isValidRecipient(recipient) ? getRecipientEmail(recipient) : '邮箱地址无效'"
-            >
-              <span class="max-w-[220px] truncate">{{ recipient }}</span>
-              <button
-                type="button"
-                class="rounded-sm text-muted-foreground hover:text-foreground"
-                aria-label="移除收件人"
-                @click.stop="removeRecipientChip(field.id, index)"
-              >
-                <X class="h-3 w-3" />
-              </button>
-            </span>
-            <input
-              v-model="recipientDrafts[field.id]"
-              class="min-w-[160px] flex-1 bg-transparent px-1 py-1 outline-none placeholder:text-muted-foreground"
-              :placeholder="getRecipientChips(field.id).length ? '' : field.placeholder"
-              @focus="focusedRecipientField = field.id"
-              @blur="commitRecipientDraft(field.id)"
-              @keydown="event => onRecipientKeydown(field.id, event)"
-              @paste="event => onRecipientPaste(field.id, event)"
-            >
-          </div>
-          <div v-if="focusedRecipientField === field.id && suggestedContacts.length" class="flex flex-wrap gap-2">
-            <button
-              v-for="contact in suggestedContacts"
-              :key="contact.id"
-              type="button"
-              class="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-background/80 px-2.5 py-1 text-xs hover:bg-muted"
-              @mousedown.prevent="addContactRecipient(field.id, contact)"
-            >
-              <span class="truncate">{{ contact.displayName || contact.email }}</span>
-              <span class="shrink-0 text-muted-foreground">{{ contact.email }}</span>
-              <Badge v-if="contact.scope === 'shared'" variant="secondary" class="h-4 px-1 text-[10px]">共享</Badge>
-            </button>
-          </div>
-          <div
-            v-if="getRecipientChips(field.id).some(recipient => !isValidRecipient(recipient)) || (recipientDrafts[field.id].trim() && !isValidRecipient(recipientDrafts[field.id].trim()))"
-            class="text-xs text-destructive"
-          >
-            {{ field.label }}包含无效邮箱地址
-          </div>
-        </div>
-      </div>
-      <Input v-model="compose.subject" class="rounded-xl bg-white/70 dark:bg-white/5" placeholder="主题" />
-      <div class="grid gap-2 rounded-xl border border-border/50 bg-white/50 p-3 dark:bg-white/5 lg:grid-cols-2">
-        <div class="flex min-w-0 gap-2">
-          <Select v-model="selectedTemplateId">
-            <SelectTrigger class="h-9 min-w-0 flex-1 rounded-xl bg-background/80">
-              <span class="truncate text-sm">{{ selectedTemplate?.name ?? '选择模板' }}</span>
-            </SelectTrigger>
-            <SelectContent class="rounded-xl">
-              <SelectGroup>
-                <SelectItem v-for="template in props.templates" :key="template.id" :value="template.id" class="cursor-pointer rounded-lg">
-                  <div class="min-w-0">
-                    <div class="truncate text-sm font-medium">{{ template.name }}</div>
-                    <div class="truncate text-xs text-muted-foreground">{{ template.category || '常用模板' }}</div>
-                  </div>
-                </SelectItem>
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-          <Button variant="outline" class="h-9 shrink-0 rounded-xl" :disabled="!selectedTemplate" @click="selectedTemplate && insertSelectedTemplate(selectedTemplate)">
-            插入模板
-          </Button>
-        </div>
-        <div class="flex min-w-0 gap-2">
-          <Select v-model="selectedSignatureId">
-            <SelectTrigger class="h-9 min-w-0 flex-1 rounded-xl bg-background/80">
-              <span class="truncate text-sm">{{ selectedSignature?.name ?? '选择签名' }}</span>
-            </SelectTrigger>
-            <SelectContent class="rounded-xl">
-              <SelectGroup>
-                <SelectItem v-for="signature in props.signatures" :key="signature.id" :value="signature.id" class="cursor-pointer rounded-lg">
-                  <div class="min-w-0">
-                    <div class="truncate text-sm font-medium">{{ signature.name }}</div>
-                    <div class="truncate text-xs text-muted-foreground">{{ signature.accountId ? '邮箱默认签名' : '全局签名' }}</div>
-                  </div>
-                </SelectItem>
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-          <Button variant="outline" class="h-9 shrink-0 rounded-xl" :disabled="!selectedSignature" @click="selectedSignature && insertSelectedSignature(selectedSignature)">
-            插入签名
-          </Button>
-        </div>
-      </div>
-      <RichTextEditor ref="richTextEditor" v-model:body-html="compose.bodyHtml" v-model:body-text="compose.bodyText" />
+      <!-- To / Cc / Bcc Rows -->
       <div
-        class="grid gap-2 rounded-xl border border-border/50 bg-white/50 p-3 dark:bg-white/5"
-        :class="isDraggingAttachment ? 'border-indigo-300 bg-indigo-50/60 dark:border-indigo-400/40 dark:bg-indigo-950/20' : ''"
+        v-for="field in visibleRecipientFields"
+        :key="field.id"
+        class="py-2"
+        @click="focusedRecipientField = field.id"
+      >
+        <div class="flex min-h-8 flex-wrap items-center gap-1.5 text-[13px]">
+          <span class="w-12 shrink-0 text-xs font-medium text-muted-foreground">{{ field.label }}</span>
+          <span
+            v-for="(recipient, index) in getRecipientChips(field.id)"
+            :key="`${field.id}-${recipient}-${index}`"
+            class="inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs"
+            :class="isValidRecipient(recipient) ? 'border-border/80 bg-[var(--lumina-sheet-subtle)] text-foreground' : 'border-destructive/40 bg-destructive/10 text-destructive'"
+            :title="isValidRecipient(recipient) ? getRecipientEmail(recipient) : '邮箱地址无效'"
+          >
+            <span class="max-w-[220px] truncate">{{ recipient }}</span>
+            <button
+              type="button"
+              class="rounded-full text-muted-foreground hover:text-foreground"
+              aria-label="移除收件人"
+              @click.stop="removeRecipientChip(field.id, index)"
+            >
+              <X class="size-3" />
+            </button>
+          </span>
+          <input
+            v-model="recipientDrafts[field.id]"
+            class="min-w-[160px] flex-1 bg-transparent px-1 py-1 text-[13px] outline-none placeholder:text-muted-foreground/70"
+            :placeholder="getRecipientChips(field.id).length ? '' : field.placeholder"
+            @focus="focusedRecipientField = field.id"
+            @blur="commitRecipientDraft(field.id)"
+            @keydown="event => onRecipientKeydown(field.id, event)"
+            @paste="event => onRecipientPaste(field.id, event)"
+          >
+        </div>
+        <div v-if="focusedRecipientField === field.id && suggestedContacts.length" class="mt-2 flex flex-wrap gap-1.5 pl-12">
+          <button
+            v-for="contact in suggestedContacts"
+            :key="contact.id"
+            type="button"
+            class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/70 bg-[var(--lumina-sheet-subtle)] px-2.5 py-1 text-xs transition-colors hover:border-foreground/25 hover:bg-[var(--lumina-sheet)]"
+            @mousedown.prevent="addContactRecipient(field.id, contact)"
+          >
+            <span class="truncate font-medium text-foreground">{{ contact.displayName || contact.email }}</span>
+            <span class="shrink-0 text-muted-foreground">{{ contact.email }}</span>
+          </button>
+        </div>
+        <div
+          v-if="getRecipientChips(field.id).some(recipient => !isValidRecipient(recipient)) || (recipientDrafts[field.id].trim() && !isValidRecipient(recipientDrafts[field.id].trim()))"
+          class="mt-1 pl-12 text-xs text-destructive"
+        >
+          {{ field.label }}包含无效邮箱地址
+        </div>
+      </div>
+
+      <!-- Editorial Subject Row -->
+      <div class="flex items-center gap-3 py-2.5">
+        <span class="w-12 shrink-0 text-xs font-medium text-muted-foreground">主题</span>
+        <input
+          v-model="compose.subject"
+          type="text"
+          class="min-w-0 flex-1 bg-transparent py-1 text-[15px] font-medium text-foreground outline-none placeholder:font-normal placeholder:text-muted-foreground/65"
+          placeholder="输入邮件主题..."
+        >
+      </div>
+    </div>
+
+    <!-- Compact Template & Signature Bar -->
+    <div class="flex shrink-0 flex-wrap items-center gap-2 border-y border-border/60 bg-[var(--lumina-sheet-subtle)] px-5 py-2">
+      <div class="flex min-w-0 items-center gap-1.5">
+        <Select v-model="selectedTemplateId">
+          <SelectTrigger class="h-7 w-40 rounded-lg border-border/70 bg-[var(--lumina-sheet)] text-xs">
+            <span class="truncate">{{ selectedTemplate?.name ?? '选择模板...' }}</span>
+          </SelectTrigger>
+          <SelectContent class="rounded-xl">
+            <SelectGroup>
+              <SelectItem v-for="template in props.templates" :key="template.id" :value="template.id" class="cursor-pointer rounded-lg text-xs">
+                {{ template.name }}
+              </SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+        <button
+          type="button"
+          class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+          :disabled="!selectedTemplate"
+          @click="selectedTemplate && insertSelectedTemplate(selectedTemplate)"
+        >
+          插入
+        </button>
+      </div>
+
+      <span class="h-4 w-px bg-border/80" />
+
+      <div class="flex min-w-0 items-center gap-1.5">
+        <Select v-model="selectedSignatureId">
+          <SelectTrigger class="h-7 w-40 rounded-lg border-border/70 bg-[var(--lumina-sheet)] text-xs">
+            <span class="truncate">{{ selectedSignature?.name ?? '选择签名...' }}</span>
+          </SelectTrigger>
+          <SelectContent class="rounded-xl">
+            <SelectGroup>
+              <SelectItem v-for="signature in props.signatures" :key="signature.id" :value="signature.id" class="cursor-pointer rounded-lg text-xs">
+                {{ signature.name }}
+              </SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+        <button
+          type="button"
+          class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+          :disabled="!selectedSignature"
+          @click="selectedSignature && insertSelectedSignature(selectedSignature)"
+        >
+          插入
+        </button>
+      </div>
+    </div>
+
+    <!-- Scrollable Body Editor + Attachments -->
+    <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5">
+      <RichTextEditor
+        ref="richTextEditor"
+        v-model:body-html="compose.bodyHtml"
+        v-model:body-text="compose.bodyText"
+        min-height-class="min-h-[260px]"
+      />
+      <div
+        class="lumina-inset-group grid shrink-0 gap-2.5 rounded-xl p-3.5 transition-colors"
+        :class="isDraggingAttachment ? 'border-blue-500/40 bg-blue-500/5' : ''"
         @dragenter.prevent="isDraggingAttachment = true"
         @dragover.prevent="isDraggingAttachment = true"
         @dragleave.prevent="isDraggingAttachment = false"
@@ -548,7 +605,7 @@ function attachmentPreviewLabel(attachment: ComposeState['attachments'][number])
                   <div class="h-full rounded-full bg-indigo-500 transition-all" :style="{ width: `${Math.max(8, Math.min(attachment.progress ?? 35, 100))}%` }" />
                 </div>
                 <div
-                  v-if="attachment.riskReason"
+                  v-if="attachment.riskReason && attachment.status !== 'blocked'"
                   class="mt-1 flex items-center gap-1 text-xs"
                   :class="attachment.riskLevel === 'danger' ? 'text-destructive' : 'text-amber-700 dark:text-amber-300'"
                 >
@@ -604,24 +661,26 @@ function attachmentPreviewLabel(attachment: ComposeState['attachments'][number])
           </div>
         </div>
       </div>
-      <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <Button variant="ghost" class="h-9 rounded-xl text-xs" @click="emit('clear')">
-          清空
-        </Button>
-        <div class="grid gap-2">
-          <div v-if="blockingAttachmentReason" class="flex max-w-full items-center gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-200">
-            <AlertCircle class="h-3.5 w-3.5 shrink-0" />
-            <span class="min-w-0 truncate">{{ blockingAttachmentReason }}</span>
-          </div>
-          <div class="grid gap-2 sm:grid-cols-2">
-            <Button variant="outline" class="h-9 rounded-xl" :disabled="props.isSavingDraft || !composeAccountId" @click="emit('saveDraft')">
-              {{ props.isSavingDraft ? '保存中' : compose.draftId ? '更新草稿' : '保存草稿' }}
-            </Button>
-            <Button class="h-9 rounded-xl" :disabled="!canSubmit" :title="blockingAttachmentReason || undefined" @click="sendButtonClick">
-              <Send class="h-4 w-4" />
-              <span>{{ props.isSending ? '发送中' : '发送邮件' }}</span>
-            </Button>
-          </div>
+    </div>
+
+    <!-- Pinned Action Footer -->
+    <div class="flex shrink-0 flex-col gap-2 border-t border-border/60 bg-[var(--lumina-sheet)] px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+      <Button variant="ghost" class="h-9 rounded-xl text-xs" @click="emit('clear')">
+        清空
+      </Button>
+      <div class="grid gap-2">
+        <div v-if="blockingAttachmentReason" class="flex max-w-full items-center gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+          <AlertCircle class="h-3.5 w-3.5 shrink-0" />
+          <span class="min-w-0 truncate">{{ blockingAttachmentReason }}</span>
+        </div>
+        <div class="grid gap-2 sm:grid-cols-2">
+          <Button variant="outline" class="h-9 rounded-xl" :disabled="props.isSavingDraft || !composeAccountId" @click="emit('saveDraft')">
+            {{ props.isSavingDraft ? '保存中' : compose.draftId ? '更新草稿' : '保存草稿' }}
+          </Button>
+          <Button class="h-9 rounded-xl" :disabled="!canSubmit" :title="blockingAttachmentReason || undefined" @click="sendButtonClick">
+            <Send class="h-4 w-4" />
+            <span>{{ props.isSending ? '发送中' : '发送邮件' }}</span>
+          </Button>
         </div>
       </div>
     </div>

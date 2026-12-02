@@ -42,55 +42,52 @@ function draftPdfCount(message: DraftMessageItem) {
 </script>
 
 <template>
-  <section class="glass bento-card min-w-0 p-4">
-    <div class="mb-3 flex items-center justify-between gap-3">
-      <div class="text-sm font-semibold">草稿</div>
-      <Badge variant="secondary">{{ props.draftMessages.length }}</Badge>
-    </div>
+  <section class="min-w-0">
     <div class="relative mb-3">
-      <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-      <Input v-model="draftSearch" class="h-9 rounded-xl bg-background/70 pl-8 text-xs" placeholder="搜索草稿、收件人、附件" />
+      <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+      <Input v-model="draftSearch" class="h-8 rounded-[9px] bg-[var(--lumina-sheet)] pl-8 text-xs" placeholder="搜索草稿、收件人、附件" />
     </div>
-    <div v-if="filteredDraftMessages.length" class="space-y-3">
-      <div v-for="message in filteredDraftMessages" :key="message.id" class="rounded-xl border border-border/50 bg-background/60 p-3">
+    <div v-if="filteredDraftMessages.length" class="divide-y divide-border/60 rounded-xl bg-[var(--lumina-sheet)]">
+      <div v-for="message in filteredDraftMessages" :key="message.id" class="p-3 transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.03]">
         <button class="block w-full min-w-0 text-left" @click="emit('load', message)">
           <div class="flex min-w-0 items-start justify-between gap-2">
-            <div class="min-w-0 truncate text-sm font-medium">{{ message.subject || '（无主题）' }}</div>
-            <div class="flex shrink-0 gap-1">
-              <Badge v-if="message.attachments?.length" variant="secondary" class="rounded-md px-1.5 py-0 text-[10px]">
-                <Paperclip class="mr-1 size-3" />
-                {{ message.attachments.length }}
-              </Badge>
-              <Badge v-if="draftPdfCount(message)" variant="outline" class="rounded-md px-1.5 py-0 text-[10px]">
-                <FileText class="mr-1 size-3" />
-                PDF {{ draftPdfCount(message) }}
-              </Badge>
-            </div>
+            <div class="min-w-0 truncate text-[13px] font-medium text-foreground">{{ message.subject || '（无主题）' }}</div>
+            <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">{{ formatEmailDate(message.updatedAt) }}</span>
           </div>
-          <div class="mt-1 truncate text-xs text-muted-foreground">收件人 {{ message.to || '（无收件人）' }}</div>
-          <div class="mt-1 text-xs text-muted-foreground">更新 {{ formatEmailDate(message.updatedAt) }}</div>
-          <div v-if="message.attachments?.length" class="mt-2 flex flex-wrap gap-1.5">
+          <div class="mt-0.5 truncate text-xs text-muted-foreground">{{ message.to || '（无收件人）' }}</div>
+          <div v-if="message.attachments?.length" class="mt-1.5 flex flex-wrap gap-1">
             <span
-              v-for="attachment in message.attachments.slice(0, 3)"
+              v-for="attachment in message.attachments.slice(0, 2)"
               :key="attachment.id || `${attachment.filename}-${attachment.size}`"
-              class="inline-flex max-w-full items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+              class="inline-flex max-w-full items-center gap-1 rounded bg-black/[0.05] px-1.5 py-0.5 text-[10.5px] text-muted-foreground dark:bg-white/[0.08]"
             >
-              <Paperclip class="size-3" />
+              <Paperclip class="size-2.5" />
               <span class="truncate">{{ attachment.filename }}</span>
               <span class="shrink-0">{{ formatAttachmentSize(attachment.size) }}</span>
             </span>
-            <span v-if="message.attachments.length > 3" class="rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
-              +{{ message.attachments.length - 3 }}
+            <span v-if="message.attachments.length > 2" class="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10.5px] text-muted-foreground dark:bg-white/[0.08]">
+              +{{ message.attachments.length - 2 }}
             </span>
           </div>
         </button>
-        <Button variant="outline" class="mt-2 h-8 rounded-xl text-xs" :disabled="props.deletingDraftId === message.id" @click="emit('delete', message)">
-          <Trash2 class="h-3.5 w-3.5" />
-          <span>{{ props.deletingDraftId === message.id ? '删除中' : '删除' }}</span>
-        </Button>
+        <div class="mt-2 flex items-center justify-between">
+          <span v-if="draftPdfCount(message)" class="inline-flex items-center gap-1 text-[10.5px] text-muted-foreground">
+            <FileText class="size-3" /> PDF {{ draftPdfCount(message) }}
+          </span>
+          <span v-else />
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-red-500/10 hover:text-red-600 disabled:opacity-50"
+            :disabled="props.deletingDraftId === message.id"
+            @click="emit('delete', message)"
+          >
+            <Trash2 class="size-3" />
+            <span>{{ props.deletingDraftId === message.id ? '删除中' : '删除' }}</span>
+          </button>
+        </div>
       </div>
     </div>
-    <div v-else class="rounded-xl border border-dashed border-border/70 p-4 text-sm text-muted-foreground">
+    <div v-else class="rounded-xl bg-[var(--lumina-sheet)] px-4 py-10 text-center text-xs text-muted-foreground">
       {{ props.draftMessages.length ? '没有匹配的草稿' : '暂无草稿' }}
     </div>
   </section>

@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import {
   Archive,
-  ArrowLeft,
+  ChevronDown,
+  ChevronLeft,
+  ChevronUp,
   Download,
   Eye,
-  Image as ImageIcon,
   Loader2,
   Mail,
   MailOpen,
   Paperclip,
-  Send,
+  Reply,
   ShieldAlert,
   Star,
   Trash2,
@@ -32,7 +33,6 @@ import {
   type MailAttachmentItem,
 } from './mail-attachment-utils'
 
-
 const props = defineProps<{
   selectedEmail: EmailDetail | EmailListItem | null
   ticketHistory: TicketHistoryItem[]
@@ -41,6 +41,7 @@ const props = defineProps<{
   emailBodyHtml: string
   hasRemoteImages: boolean
   loadsRemoteImages: boolean
+  onQuickReply?: (bodyText: string) => Promise<boolean>
 }>()
 
 const emit = defineEmits<{
@@ -52,8 +53,6 @@ const emit = defineEmits<{
   loadRemoteImages: []
   alwaysLoadRemoteImages: [scope: 'sender' | 'account']
   selectRelatedEmail: [email: EmailListItem]
-  addLabel: [label: string]
-  removeLabel: [label: string]
   updateTicket: [payload: {
     status: 'open' | 'in_progress' | 'waiting' | 'closed'
     assignee?: string | null
@@ -62,9 +61,15 @@ const emit = defineEmits<{
     slaAt?: string | null
   }]
   backToList: []
+  stepPrev: []
+  stepNext: []
 }>()
 
-const labelInput = ref('')
+const replyExpanded = ref(false)
+const quickReplyText = ref('')
+const isSendingQuickReply = ref(false)
+const quickReplyInputRef = ref<HTMLTextAreaElement | null>(null)
+
 const ticketStatus = ref<'open' | 'in_progress' | 'waiting' | 'closed'>('open')
 const ticketAssignee = ref('')
 const ticketNote = ref('')
@@ -78,7 +83,6 @@ const pendingDownload = ref<{
   type: 'single' | 'all'
   attachment?: MailAttachmentItem
 } | null>(null)
-
 
 const ticketStatusOptions = [
   { value: 'open', label: '待处理' },
@@ -104,14 +108,41 @@ watch(() => props.selectedEmail, (email) => {
   ticketNote.value = email?.agentTicketNote ?? ''
   ticketClosedReason.value = email?.agentTicketClosedReason ?? ''
   ticketSlaAt.value = toDateTimeLocalValue(email?.agentTicketSlaAt)
+  replyExpanded.value = false
+  quickReplyText.value = ''
 }, { immediate: true })
 
-function submitLabel() {
-  const label = labelInput.value.trim()
-  if (!label) return
-  emit('addLabel', label)
-  labelInput.value = ''
+function expandQuickReply(prefill = '') {
+  if (!props.selectedEmail) return
+  replyExpanded.value = true
+  if (prefill) {
+    quickReplyText.value = prefill
+  }
+  nextTick(() => {
+    quickReplyInputRef.value?.focus()
+  })
 }
+
+async function submitQuickReply() {
+  const text = quickReplyText.value.trim()
+  if (!text || isSendingQuickReply.value || !props.onQuickReply) return
+  isSendingQuickReply.value = true
+  try {
+    const ok = await props.onQuickReply(text)
+    if (ok) {
+      quickReplyText.value = ''
+      replyExpanded.value = false
+    }
+  } finally {
+    isSendingQuickReply.value = false
+  }
+}
+
+defineExpose({
+  focusReply() {
+    expandQuickReply()
+  },
+})
 
 function submitTicket() {
   if (!props.selectedEmail || !isAgentTicketEmail.value) return
@@ -160,15 +191,15 @@ function toDateTimeLocalValue(value?: string | null) {
   return local.toISOString().slice(0, 16)
 }
 
-const accountDotClasses = ['bg-indigo-500', 'bg-emerald-500', 'bg-rose-500', 'bg-sky-500', 'bg-amber-500']
+const avatarBgClasses = ['bg-zinc-900 dark:bg-zinc-700', 'bg-blue-600', 'bg-emerald-600', 'bg-amber-600', 'bg-rose-600']
 
 function hashValue(value: string) {
   return [...value].reduce((sum, char) => sum + char.charCodeAt(0), 0)
 }
 
-function accountDotClass(value?: string | null) {
-  if (!value) return 'bg-indigo-500'
-  return accountDotClasses[hashValue(value) % accountDotClasses.length]
+function senderAvatarClass() {
+  const key = props.selectedEmail?.fromAddress || props.selectedEmail?.id || ''
+  return avatarBgClasses[hashValue(key) % avatarBgClasses.length]
 }
 
 function avatarLabel() {
@@ -176,6 +207,11 @@ function avatarLabel() {
   return (email?.fromName || email?.fromAddress || '?').trim().slice(0, 1).toUpperCase()
 }
 
+function attachmentExt(filename?: string) {
+  if (!filename) return 'FILE'
+  const parts = filename.split('.')
+  return parts.length > 1 ? parts[parts.length - 1].slice(0, 4).toUpperCase() : 'FILE'
+}
 
 const attachmentGroups = computed(() => {
   const groups = [
@@ -222,7 +258,6 @@ const pendingDownloadReasons = computed(() => {
   return [...reasons]
 })
 
-
 function openPreviewAttachment(attachment: MailAttachmentItem) {
   if (!attachment.id || !canPreviewAttachment(attachment)) return
   attachmentActionError.value = ''
@@ -234,7 +269,6 @@ function closePreviewAttachment() {
   previewAttachment.value = null
   previewLoading.value = false
 }
-
 
 function prepareAttachmentDownload(attachment: MailAttachmentItem) {
   if (!attachment.id || !attachment.downloadable) return
@@ -308,417 +342,426 @@ async function downloadBlob(url: string, fallbackFilename: string) {
   link.remove()
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
 }
-
 </script>
 
 <template>
-  <main class="glass bento-card relative flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-    <header class="z-10 flex h-16 shrink-0 items-center justify-between border-b border-slate-100 px-4 dark:border-white/10 lg:px-6">
+  <main class="lumina-sheet relative flex h-full min-h-0 flex-1 flex-col overflow-hidden lg:rounded-2xl">
+    <!-- Minimalist Reading Topbar -->
+    <header class="z-10 flex h-[52px] shrink-0 items-center justify-between border-b border-border/60 px-3 lg:px-5">
       <div class="flex items-center gap-1">
-        <Button variant="ghost" size="icon" class="size-8 rounded-md text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-white/10" aria-label="返回邮件列表" @click="emit('backToList')">
-          <ArrowLeft class="h-4 w-4" />
-        </Button>
-        <span class="mx-1 h-4 w-px bg-border" />
-        <Button variant="ghost" size="icon" class="size-8 rounded-md text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-white/10" :aria-label="props.selectedEmail?.isFlagged ? '取消星标' : '星标'" @click="emit('toggleFlag')">
-          <Star class="h-4 w-4" :class="props.selectedEmail?.isFlagged ? 'fill-current text-indigo-500' : ''" />
-        </Button>
-        <Button variant="ghost" size="icon" class="size-8 rounded-md text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-white/10" :aria-label="props.selectedEmail?.isRead ? '标为未读' : '已标为未读'" :disabled="!props.selectedEmail?.isRead" @click="emit('markUnread')">
-          <MailOpen class="h-4 w-4" />
-        </Button>
-        <Button variant="ghost" size="icon" class="size-8 rounded-md text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-white/10" aria-label="回复" @click="emit('reply')">
-          <Send class="h-4 w-4" />
-        </Button>
-        <Button variant="ghost" size="icon" class="size-8 rounded-md text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-white/10" aria-label="归档" @click="emit('archive')">
-          <Archive class="h-4 w-4" />
-        </Button>
-        <Button variant="ghost" size="icon" class="size-8 rounded-md text-muted-foreground hover:bg-slate-100 hover:text-foreground dark:hover:bg-white/10" aria-label="删除" @click="emit('delete')">
-          <Trash2 class="h-4 w-4" />
-        </Button>
-      </div>
-      <div class="flex items-center gap-2">
-        <div
-          v-if="props.detailPending && props.selectedEmail"
-          class="inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-1 text-[11px] font-medium text-muted-foreground dark:bg-white/10"
+        <button
+          type="button"
+          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:hidden"
+          aria-label="返回邮件列表"
+          @click="emit('backToList')"
         >
-          <Loader2 class="size-3 animate-spin" />
-          <span>更新正文</span>
-        </div>
+          <ChevronLeft class="size-[18px]" />
+        </button>
+        <span class="mx-1 h-4 w-px bg-border lg:hidden" />
+
+        <button
+          type="button"
+          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+          title="归档 (E)"
+          aria-label="归档"
+          :disabled="!props.selectedEmail"
+          @click="emit('archive')"
+        >
+          <Archive class="size-4" />
+        </button>
+        <button
+          type="button"
+          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-red-500/10 hover:text-red-600 disabled:opacity-40"
+          title="删除"
+          aria-label="删除"
+          :disabled="!props.selectedEmail"
+          @click="emit('delete')"
+        >
+          <Trash2 class="size-4" />
+        </button>
+        <button
+          type="button"
+          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+          :title="props.selectedEmail?.isRead ? '标为未读 (U)' : '已标为未读'"
+          :aria-label="props.selectedEmail?.isRead ? '标为未读' : '已标为未读'"
+          :disabled="!props.selectedEmail?.isRead"
+          @click="emit('markUnread')"
+        >
+          <MailOpen class="size-4" />
+        </button>
+
+        <span class="mx-1.5 h-4 w-px bg-border" />
+
+        <button
+          type="button"
+          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+          :title="props.selectedEmail?.isFlagged ? '取消星标 (S)' : '星标 (S)'"
+          :aria-label="props.selectedEmail?.isFlagged ? '取消星标' : '星标'"
+          :disabled="!props.selectedEmail"
+          @click="emit('toggleFlag')"
+        >
+          <Star class="size-4" :class="props.selectedEmail?.isFlagged ? 'fill-amber-500 text-amber-500' : ''" />
+        </button>
+        <button
+          type="button"
+          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+          title="快捷回复 (R)"
+          aria-label="回复"
+          :disabled="!props.selectedEmail"
+          @click="expandQuickReply()"
+        >
+          <Reply class="size-4" />
+        </button>
+        <a
+          v-if="props.selectedEmail"
+          :href="`/api/emails/${props.selectedEmail.id}/eml`"
+          download
+          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+          title="导出 .eml 原文"
+          aria-label="导出 .eml"
+        >
+          <Download class="size-4" />
+        </a>
+      </div>
+
+      <div class="flex items-center gap-1">
+        <Loader2 v-if="props.detailPending && props.selectedEmail" class="mr-2 size-3.5 animate-spin text-muted-foreground" />
+        <button
+          type="button"
+          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+          title="上一封 (K)"
+          aria-label="上一封"
+          @click="emit('stepPrev')"
+        >
+          <ChevronUp class="size-4" />
+        </button>
+        <button
+          type="button"
+          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+          title="下一封 (J)"
+          aria-label="下一封"
+          @click="emit('stepNext')"
+        >
+          <ChevronDown class="size-4" />
+        </button>
       </div>
     </header>
 
+    <!-- Editorial Reading Canvas -->
     <ScrollArea class="min-h-0 flex-1">
-      <div v-if="props.selectedEmail" class="mx-auto flex max-w-5xl flex-col gap-6 px-6 py-7 lg:px-10">
-        <div class="flex flex-col gap-5">
-          <div class="flex items-start justify-between gap-6">
+      <div v-if="props.selectedEmail" class="mx-auto max-w-[700px] px-5 pb-28 pt-6 lg:px-10 lg:pt-9">
+        <h1 class="mb-5 text-balance text-[20px] font-semibold leading-snug tracking-tight text-foreground lg:text-[22px]">
+          {{ props.selectedEmail.subject || '(无主题)' }}
+        </h1>
+
+        <!-- Clean Sender Metadata Row -->
+        <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex min-w-0 items-center gap-3">
+            <div class="flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white" :class="senderAvatarClass()">
+              {{ avatarLabel() }}
+            </div>
             <div class="min-w-0">
-              <h1 class="flex items-center gap-3 text-balance text-xl font-semibold text-foreground lg:text-[22px]">
-                <span class="size-3 shrink-0 rounded-full" :class="accountDotClass(props.selectedEmail.accountId)" />
-                <span class="min-w-0">{{ props.selectedEmail.subject }}</span>
-              </h1>
+              <div class="truncate text-[13.5px] font-semibold text-foreground">
+                {{ props.selectedEmail.fromName ?? props.selectedEmail.fromAddress }}
+              </div>
+              <div class="mt-0.5 truncate text-xs text-muted-foreground">
+                {{ props.selectedEmail.fromAddress }}
+                <span class="opacity-70"> · 发至 {{ props.selectedEmail.account?.email ?? props.selectedAccount?.email }}</span>
+              </div>
             </div>
           </div>
-
-          <div v-if="false" class="flex flex-wrap items-center gap-2">
-            <Badge v-for="label in props.selectedEmail?.labels ?? []" :key="label" variant="secondary" class="rounded-full bg-muted text-muted-foreground">
-              {{ label }}
-              <button class="ml-1 text-muted-foreground hover:text-foreground" type="button" @click="emit('removeLabel', label)">×</button>
-            </Badge>
-            <form class="flex items-center gap-2" @submit.prevent="submitLabel">
-              <Input v-model="labelInput" class="h-8 w-32 rounded-full bg-white/70 text-xs dark:bg-white/5" placeholder="添加标签" />
-              <Button variant="outline" class="h-8 rounded-full px-3 text-xs" type="submit">添加</Button>
-            </form>
+          <div class="shrink-0 text-xs tabular-nums text-muted-foreground">
+            {{ formatEmailDate(props.selectedEmail.date) }}
           </div>
         </div>
 
-        <div class="grid gap-4">
-          <div
-            v-if="props.hasRemoteImages && !props.loadsRemoteImages"
-            class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-300 bg-red-50 px-4 py-2.5 text-sm text-red-600 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-300"
-          >
-            <div class="flex min-w-0 items-center gap-2 font-medium">
-              <ShieldAlert class="size-4 shrink-0" />
-              <span class="text-pretty">Lumina 已拦截此邮件中的远程图片和可能的追踪像素。</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <Button variant="ghost" class="h-8 rounded-md px-2 text-xs text-red-600 hover:bg-red-100 hover:text-red-700 dark:text-red-300 dark:hover:bg-red-500/10" @click="emit('loadRemoteImages')">
-                单次加载
-              </Button>
-              <Button variant="ghost" class="h-8 rounded-md px-2 text-xs text-red-600 hover:bg-red-100 hover:text-red-700 dark:text-red-300 dark:hover:bg-red-500/10" @click="emit('alwaysLoadRemoteImages', 'sender')">
-                信任发件人
-              </Button>
-            </div>
+        <!-- Quiet Remote Image Privacy Banner -->
+        <div
+          v-if="props.hasRemoteImages && !props.loadsRemoteImages"
+          class="mb-6 flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[var(--lumina-sheet-subtle)] px-3.5 py-2.5 text-xs text-muted-foreground"
+        >
+          <span>已隐藏此邮件中的远程图片以保护隐私</span>
+          <div class="flex items-center gap-3">
+            <button type="button" class="font-medium text-blue-600 hover:underline dark:text-blue-400" @click="emit('loadRemoteImages')">
+              显示图片
+            </button>
+            <button type="button" class="font-medium text-blue-600 hover:underline dark:text-blue-400" @click="emit('alwaysLoadRemoteImages', 'sender')">
+              始终信任
+            </button>
           </div>
+        </div>
 
-          <div class="flex flex-wrap items-start justify-between gap-4">
-            <div class="flex min-w-0 items-center gap-3">
-              <div class="flex size-11 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-base font-semibold text-white">
-                {{ avatarLabel() }}
-              </div>
-              <div class="min-w-0">
-                <h2 class="truncate text-[15px] font-semibold">{{ props.selectedEmail.fromName ?? props.selectedEmail.fromAddress }}</h2>
-                <p class="mt-1 truncate text-sm text-muted-foreground">
-                  {{ props.selectedEmail.fromAddress }}
-                  <span class="text-muted-foreground/70">→ 收件人：{{ props.selectedAccount?.email ?? props.selectedEmail.account.email }}</span>
-                </p>
-              </div>
-            </div>
-            <div class="shrink-0 text-sm tabular-nums text-muted-foreground">
-              {{ formatEmailDate(props.selectedEmail.date) }}
-            </div>
-          </div>
+        <!-- Email Body Directly on Paper -->
+        <div class="min-w-0">
+          <MailBody :html="props.emailBodyHtml" />
+        </div>
 
-          <div v-if="props.selectedEmail.attachments?.length" class="grid gap-2">
-            <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-slate-50 px-3 py-2 dark:bg-white/5">
-              <div class="min-w-0">
-                <div class="text-sm font-semibold">附件</div>
-                <div class="mt-0.5 text-xs text-muted-foreground">
-                  共 {{ props.selectedEmail.attachments.length }} 个，可下载 {{ downloadableAttachments.length }} 个
-                  <span v-if="downloadAllSkippedCount">，{{ downloadAllSkippedCount }} 个将写入 manifest 跳过说明</span>
-                </div>
-              </div>
-              <Button
-                variant="outline"
-                class="h-8 rounded-lg px-2 text-xs"
-                :disabled="downloadingKey === 'all'"
-                @click="prepareDownloadAll"
-              >
-                <Loader2 v-if="downloadingKey === 'all'" class="h-3.5 w-3.5 animate-spin" />
-                <Download v-else class="h-3.5 w-3.5" />
-                下载全部
-              </Button>
-            </div>
-            <div v-if="attachmentActionError" class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200">
-              {{ attachmentActionError }}
-            </div>
-            <div class="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200">
-              <ShieldAlert class="mt-0.5 h-4 w-4 shrink-0" />
-              <span class="text-pretty">附件来自邮件外部输入，Lumina 默认以下载方式打开；只有白名单类型可作为安全预览候选，未知类型不内嵌预览。</span>
-            </div>
-            <section v-for="group in attachmentGroups" :key="group.key" class="grid gap-2">
-              <div class="flex items-center justify-between gap-3 px-1 text-xs font-medium text-muted-foreground">
-                <span>{{ group.label }}</span>
-                <span class="tabular-nums">{{ group.items.length }}</span>
-              </div>
-              <div class="grid gap-2">
-                <div
-                  v-for="attachment in group.items"
-                  :key="attachment.id || `${attachment.filename}-${attachment.size}`"
-                  class="flex min-w-0 items-center justify-between gap-3 rounded-lg border border-border/60 bg-slate-50 px-3 py-2 dark:bg-white/5"
-                >
-                  <div class="flex min-w-0 items-start gap-2">
-                    <Paperclip class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-                    <div class="min-w-0">
-                      <div class="flex min-w-0 flex-wrap items-center gap-2">
-                        <div class="truncate text-sm font-medium">{{ attachment.filename || '附件' }}</div>
-                        <Badge
-                          v-if="attachmentPreviewLabel(attachment)"
-                          variant="secondary"
-                          class="h-5 rounded-md bg-sky-100 px-1.5 text-[10px] text-sky-700 dark:bg-sky-500/15 dark:text-sky-200"
-                        >
-                          {{ attachmentPreviewLabel(attachment) }}
-                        </Badge>
-                        <Badge
-                          v-if="attachmentRisk(attachment.filename || '附件', attachment.contentType || '')"
-                          variant="secondary"
-                          class="h-5 rounded-md px-1.5 text-[10px]"
-                          :class="attachmentRisk(attachment.filename || '附件', attachment.contentType || '')?.level === 'danger' ? 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-200' : 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-200'"
-                        >
-                          {{ attachmentRisk(attachment.filename || '附件', attachment.contentType || '')?.label }}
-                        </Badge>
-                        <Badge
-                          variant="secondary"
-                          class="h-5 rounded-md px-1.5 text-[10px]"
-                          :class="attachmentScanClass(attachment.scanStatus)"
-                        >
-                          {{ attachmentScanLabel(attachment.scanStatus) }}
-                        </Badge>
-                      </div>
-                      <div class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                        <span class="truncate">{{ attachment.contentType || '未知类型' }}</span>
-                        <span>/</span>
-                        <span>{{ canPreviewAttachment(attachment) ? '白名单预览候选' : '默认下载，不内嵌预览' }}</span>
-                      </div>
-                      <div
-                        v-if="attachmentRisk(attachment.filename || '附件', attachment.contentType || '')"
-                        class="mt-1 text-xs"
-                        :class="attachmentRisk(attachment.filename || '附件', attachment.contentType || '')?.level === 'danger' ? 'text-red-600 dark:text-red-300' : 'text-amber-700 dark:text-amber-300'"
-                      >
-                        {{ attachmentRisk(attachment.filename || '附件', attachment.contentType || '')?.message }}
-                      </div>
-                      <div v-if="attachment.previewStatus === 'error' || attachment.previewStatus === 'unavailable'" class="mt-1 text-xs text-amber-700 dark:text-amber-300">
-                        {{ attachment.previewError || '预览不可用，仍可下载原文件。' }}
-                      </div>
-                      <div v-if="attachment.scanStatus === 'infected'" class="mt-1 text-xs text-red-600 dark:text-red-300">
-                        {{ attachment.scanDetail || '安全扫描发现风险，已阻止下载和发送。' }}
-                      </div>
-                    </div>
-                  </div>
-                  <div class="shrink-0 text-xs tabular-nums text-muted-foreground">
-                    {{ formatAttachmentSize(attachment.size) }}
-                  </div>
-                  <div v-if="attachment.id && attachment.downloadable" class="flex shrink-0 items-center gap-1">
-                    <Button
-                      v-if="canPreviewAttachment(attachment)"
-                      variant="outline"
-                      class="h-8 rounded-lg px-2 text-xs"
-                      @click="openPreviewAttachment(attachment)"
-                    >
-                      <Eye class="h-3.5 w-3.5" />
-                      预览
-                    </Button>
-                    <Button
-                      variant="outline"
-                      class="h-8 rounded-lg px-2 text-xs"
-                      :disabled="downloadingKey === attachment.id"
-                      @click="prepareAttachmentDownload(attachment)"
-                    >
-                      <Loader2 v-if="downloadingKey === attachment.id" class="h-3.5 w-3.5 animate-spin" />
-                      <Download v-else class="h-3.5 w-3.5" />
-                      下载
-                    </Button>
-                  </div>
-                  <div v-else class="max-w-36 shrink-0 text-right text-xs text-muted-foreground">
-                    {{ attachment.downloadUnavailableReason || '不可下载' }}
-                  </div>
-                </div>
-              </div>
-            </section>
-          </div>
-
-          <form
-            v-if="isAgentTicketEmail"
-            class="grid gap-4 rounded-lg border border-indigo-100 bg-indigo-50/60 p-4 dark:border-indigo-400/20 dark:bg-indigo-400/10"
-            @submit.prevent="submitTicket"
-          >
-            <div class="flex flex-wrap items-start justify-between gap-3">
-              <div class="min-w-0">
-                <div class="text-sm font-semibold text-foreground">Agent 处理队列</div>
-                <div class="mt-1 text-xs text-muted-foreground">用于专属 Agent 邮箱的分派副本跟踪处理状态、负责人、SLA 和关闭原因。</div>
-              </div>
-              <Badge variant="secondary" class="rounded-md bg-white text-xs text-indigo-700 dark:bg-white/10 dark:text-indigo-200">
-                {{ ticketStatusLabel(ticketStatus) }}
-              </Badge>
-            </div>
-
-            <div class="grid gap-3 lg:grid-cols-3">
-              <label class="grid gap-1.5 text-xs font-medium text-muted-foreground">
-                状态
-                <select
-                  v-model="ticketStatus"
-                  class="h-9 rounded-md border border-border bg-white px-2 text-sm text-foreground outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:bg-zinc-950"
-                >
-                  <option v-for="option in ticketStatusOptions" :key="option.value" :value="option.value">
-                    {{ option.label }}
-                  </option>
-                </select>
-              </label>
-              <label class="grid gap-1.5 text-xs font-medium text-muted-foreground">
-                处理人
-                <Input v-model="ticketAssignee" class="h-9 rounded-md bg-white text-sm dark:bg-zinc-950" maxlength="120" placeholder="姓名或邮箱" />
-              </label>
-              <label class="grid gap-1.5 text-xs font-medium text-muted-foreground">
-                SLA 截止时间
-                <Input v-model="ticketSlaAt" class="h-9 rounded-md bg-white text-sm dark:bg-zinc-950" type="datetime-local" />
-              </label>
-            </div>
-
-            <label class="grid gap-1.5 text-xs font-medium text-muted-foreground">
-              备注
-              <textarea
-                v-model="ticketNote"
-                class="min-h-20 rounded-md border border-border bg-white px-3 py-2 text-sm text-foreground outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:bg-zinc-950"
-                maxlength="4000"
-                placeholder="记录处理进展、待确认信息或下一步动作"
-              />
-            </label>
-
-            <label v-if="ticketStatus === 'closed'" class="grid gap-1.5 text-xs font-medium text-muted-foreground">
-              关闭原因
-              <Input v-model="ticketClosedReason" class="h-9 rounded-md bg-white text-sm dark:bg-zinc-950" maxlength="500" placeholder="例如：已回复客户 / 无需处理 / 重复邮件" required />
-            </label>
-
-            <div class="flex items-center justify-end">
-              <Button class="h-9 rounded-md bg-indigo-500 px-4 text-sm text-white hover:bg-indigo-600" type="submit">
-                保存处理状态
-              </Button>
-            </div>
-          </form>
-
-          <div
-            v-if="isAgentTicketEmail"
-            class="grid gap-3 rounded-lg border border-border/60 bg-slate-50 p-3 dark:bg-white/5"
-          >
-            <div class="flex items-center justify-between gap-3">
-              <div class="text-xs font-semibold text-muted-foreground">处理历史</div>
-              <Badge variant="secondary" class="rounded-md bg-white text-[10px] text-muted-foreground dark:bg-white/10">
-                {{ props.ticketHistory.length }}
-              </Badge>
-            </div>
-            <div v-if="!props.ticketHistory.length" class="rounded-lg px-2 py-2 text-xs text-muted-foreground">
-              暂无处理历史。
-            </div>
-            <div v-else class="grid gap-2">
-              <div
-                v-for="item in props.ticketHistory.slice(0, 8)"
-                :key="item.id"
-                class="grid gap-1 rounded-lg border border-border/50 bg-white px-3 py-2 text-xs dark:bg-zinc-950"
-              >
-                <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <span class="truncate font-medium text-foreground">{{ ticketHistoryActor(item) }}</span>
-                  <span class="shrink-0 tabular-nums text-muted-foreground">{{ formatEmailDate(item.createdAt) }}</span>
-                </div>
-                <div class="text-pretty text-muted-foreground">{{ ticketHistorySummary(item) }}</div>
-              </div>
-            </div>
-          </div>
-
-          <div
-            v-if="'assignmentSource' in props.selectedEmail && props.selectedEmail.assignmentSource"
-            class="grid gap-3 rounded-lg border border-border/60 bg-slate-50 p-3 dark:bg-white/5"
-          >
-            <div class="flex items-center justify-between gap-3">
-              <div class="text-xs font-semibold text-muted-foreground">来源邮件</div>
-              <Badge variant="secondary" class="rounded-md bg-white text-[10px] text-muted-foreground dark:bg-white/10">
-                分派追踪
-              </Badge>
+        <!-- Sleek Attachments Strip -->
+        <div v-if="props.selectedEmail.attachments?.length" class="mt-7 border-t border-border/60 pt-5">
+          <div class="mb-3 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+              <Paperclip class="size-3.5" />
+              <span>{{ props.selectedEmail.attachments.length }} 个附件</span>
             </div>
             <button
-              v-if="props.selectedEmail.assignmentSource.accessible && props.selectedEmail.assignmentSource.email"
-              class="grid gap-1 rounded-lg px-2 py-2 text-left hover:bg-muted"
+              v-if="downloadableAttachments.length > 1"
               type="button"
-              @click="emit('selectRelatedEmail', props.selectedEmail.assignmentSource.email)"
+              class="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400"
+              :disabled="downloadingKey === 'all'"
+              @click="prepareDownloadAll"
             >
-              <div class="truncate text-sm font-medium">{{ props.selectedEmail.assignmentSource.email.subject }}</div>
-              <div class="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span class="truncate">{{ props.selectedEmail.assignmentSource.email.fromName ?? props.selectedEmail.assignmentSource.email.fromAddress }}</span>
-                <span class="shrink-0">/</span>
-                <span class="truncate">{{ props.selectedEmail.assignmentSource.email.account.email }}</span>
-                <span class="shrink-0">/</span>
-                <span class="shrink-0">{{ formatEmailDate(props.selectedEmail.assignmentSource.email.date) }}</span>
-              </div>
-            </button>
-            <div v-else class="rounded-lg px-2 py-2 text-xs text-muted-foreground">
-              {{ props.selectedEmail.assignmentSource.reason || '源邮件当前不可访问' }}
-            </div>
-          </div>
-
-          <div v-if="'relatedEmails' in props.selectedEmail && props.selectedEmail.relatedEmails?.length" class="grid gap-2 rounded-lg border border-border/60 bg-slate-50 p-3 dark:bg-white/5">
-            <div class="text-xs font-semibold text-muted-foreground">相关邮件</div>
-            <button
-              v-for="email in props.selectedEmail.relatedEmails"
-              :key="email.id"
-              class="grid gap-1 rounded-lg px-2 py-2 text-left hover:bg-muted"
-              @click="emit('selectRelatedEmail', email)"
-            >
-              <div class="truncate text-sm font-medium">{{ email.subject }}</div>
-              <div class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-                <span class="truncate">{{ email.fromName ?? email.fromAddress }}</span>
-                <span class="shrink-0">/</span>
-                <span class="truncate">{{ email.account.email }}</span>
-                <span class="shrink-0">/</span>
-                <span class="shrink-0">{{ formatEmailDate(email.date) }}</span>
-              </div>
+              <Loader2 v-if="downloadingKey === 'all'" class="size-3 animate-spin" />
+              <Download v-else class="size-3" />
+              打包下载全部
             </button>
           </div>
 
-          <div class="rounded-lg border border-border/60 bg-white p-4 shadow-sm dark:bg-zinc-950 dark:shadow-none">
-            <MailBody :html="props.emailBodyHtml" />
+          <div v-if="attachmentActionError" class="mb-3 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-300">
+            {{ attachmentActionError }}
           </div>
 
-          <div class="mt-4 overflow-hidden rounded-lg border border-border/70">
-            <div class="flex flex-wrap items-center gap-2 border-b border-border bg-slate-50 px-4 py-3 dark:bg-white/5">
-              <span class="text-xs text-muted-foreground">快捷回复:</span>
-              <button class="rounded-full border border-border bg-white px-3 py-1 text-xs text-muted-foreground shadow-sm hover:border-indigo-500/30 hover:text-indigo-600 dark:bg-zinc-950" type="button" @click="emit('reply')">
-                已收到，正在处理
-              </button>
-              <button class="rounded-full border border-border bg-white px-3 py-1 text-xs text-muted-foreground shadow-sm hover:border-indigo-500/30 hover:text-indigo-600 dark:bg-zinc-950" type="button" @click="emit('reply')">
-                稍后回复
-              </button>
-            </div>
-            <div class="grid gap-3 bg-white p-4 dark:bg-zinc-950">
-              <div class="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-                <span class="truncate">发件人：{{ props.selectedAccount?.email ?? props.selectedEmail.account.email }}</span>
-                <Button variant="ghost" class="h-8 rounded-md px-2 text-xs text-indigo-600 dark:text-indigo-300" @click="emit('reply')">
-                  打开回复
-                </Button>
-              </div>
-              <button class="min-h-16 rounded-md border border-dashed border-border bg-slate-50 px-3 py-3 text-left text-sm text-muted-foreground hover:bg-slate-100 dark:bg-white/5 dark:hover:bg-white/10" type="button" @click="emit('reply')">
-                点击此处进入回复编辑...
-              </button>
-              <div class="flex items-center justify-between">
-                <div class="flex items-center gap-3 text-muted-foreground">
-                  <Paperclip class="size-4" />
-                  <ImageIcon class="size-4" />
+          <div class="flex flex-wrap gap-2">
+            <div
+              v-for="attachment in attachmentGroups.flatMap(g => g.items)"
+              :key="attachment.id || `${attachment.filename}-${attachment.size}`"
+              class="group flex max-w-full items-center gap-2.5 rounded-[11px] border border-border/70 bg-[var(--lumina-sheet-subtle)] py-2 pl-2.5 pr-3 transition-all hover:border-border hover:bg-[var(--lumina-sheet)] hover:shadow-sm"
+            >
+              <span class="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/60 bg-[var(--lumina-sheet)] text-[9.5px] font-bold text-muted-foreground">
+                {{ attachmentExt(attachment.filename) }}
+              </span>
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span class="max-w-[180px] truncate text-xs font-medium text-foreground">{{ attachment.filename || '附件' }}</span>
+                  <span
+                    v-if="attachmentRisk(attachment.filename || '', attachment.contentType || '')"
+                    class="rounded px-1 py-0.5 text-[10px] font-medium"
+                    :class="attachmentRisk(attachment.filename || '', attachment.contentType || '')?.level === 'danger' ? 'bg-red-500/15 text-red-600 dark:text-red-300' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'"
+                  >
+                    {{ attachmentRisk(attachment.filename || '', attachment.contentType || '')?.label }}
+                  </span>
+                  <span
+                    v-if="attachment.scanStatus === 'infected'"
+                    class="rounded px-1 py-0.5 text-[10px] font-medium"
+                    :class="attachmentScanClass(attachment.scanStatus)"
+                  >
+                    {{ attachmentScanLabel(attachment.scanStatus) }}
+                  </span>
                 </div>
-                <Button class="h-9 rounded-md bg-indigo-500 px-4 text-sm text-white hover:bg-indigo-600" @click="emit('reply')">
-                  回复
-                  <Send class="size-4" />
-                </Button>
+                <div class="text-[11px] text-muted-foreground">
+                  {{ formatAttachmentSize(attachment.size) }}
+                  <span v-if="attachmentPreviewLabel(attachment)"> · {{ attachmentPreviewLabel(attachment) }}</span>
+                </div>
+              </div>
+              <div v-if="attachment.id && attachment.downloadable" class="ml-1 flex shrink-0 items-center gap-0.5">
+                <button
+                  v-if="canPreviewAttachment(attachment)"
+                  type="button"
+                  class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+                  title="预览"
+                  @click="openPreviewAttachment(attachment)"
+                >
+                  <Eye class="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+                  title="下载"
+                  :disabled="downloadingKey === attachment.id"
+                  @click="prepareAttachmentDownload(attachment)"
+                >
+                  <Loader2 v-if="downloadingKey === attachment.id" class="size-3.5 animate-spin" />
+                  <Download v-else class="size-3.5" />
+                </button>
               </div>
             </div>
           </div>
+        </div>
+
+        <!-- Agent Ticket Panel (only shown for Agent dedicated emails) -->
+        <form
+          v-if="isAgentTicketEmail"
+          class="lumina-inset-group mt-7 grid gap-3.5 rounded-xl p-4"
+          @submit.prevent="submitTicket"
+        >
+          <div class="flex items-center justify-between gap-3">
+            <div class="text-xs font-semibold text-foreground">Agent 处理队列</div>
+            <span class="rounded-full bg-black/[0.06] px-2 py-0.5 text-[11px] font-medium text-foreground dark:bg-white/[0.1]">
+              {{ ticketStatusLabel(ticketStatus) }}
+            </span>
+          </div>
+
+          <div class="grid gap-3 sm:grid-cols-3">
+            <label class="grid gap-1 text-xs text-muted-foreground">
+              状态
+              <select v-model="ticketStatus" class="h-8 rounded-lg border border-border bg-[var(--lumina-sheet)] px-2 text-xs text-foreground">
+                <option v-for="option in ticketStatusOptions" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
+            <label class="grid gap-1 text-xs text-muted-foreground">
+              处理人
+              <Input v-model="ticketAssignee" class="h-8 rounded-lg bg-[var(--lumina-sheet)] text-xs" maxlength="120" placeholder="姓名或邮箱" />
+            </label>
+            <label class="grid gap-1 text-xs text-muted-foreground">
+              SLA 截止时间
+              <Input v-model="ticketSlaAt" class="h-8 rounded-lg bg-[var(--lumina-sheet)] text-xs" type="datetime-local" />
+            </label>
+          </div>
+
+          <textarea
+            v-model="ticketNote"
+            class="min-h-16 rounded-lg border border-border bg-[var(--lumina-sheet)] px-3 py-2 text-xs text-foreground outline-none focus:border-foreground"
+            maxlength="4000"
+            placeholder="记录处理进展或下一步动作..."
+          />
+
+          <Input
+            v-if="ticketStatus === 'closed'"
+            v-model="ticketClosedReason"
+            class="h-8 rounded-lg bg-[var(--lumina-sheet)] text-xs"
+            maxlength="500"
+            placeholder="关闭原因（必填）"
+            required
+          />
+
+          <div class="flex items-center justify-end">
+            <Button class="h-8 rounded-lg px-3.5 text-xs" type="submit">保存处理状态</Button>
+          </div>
+
+          <div v-if="props.ticketHistory.length" class="border-t border-border/60 pt-3">
+            <div class="mb-2 text-[11px] font-medium text-muted-foreground">处理历史 ({{ props.ticketHistory.length }})</div>
+            <div class="grid gap-1.5">
+              <div
+                v-for="item in props.ticketHistory.slice(0, 5)"
+                :key="item.id"
+                class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"
+              >
+                <span class="truncate"><strong class="font-medium text-foreground">{{ ticketHistoryActor(item) }}</strong> · {{ ticketHistorySummary(item) }}</span>
+                <span class="shrink-0 tabular-nums text-[11px]">{{ formatEmailDate(item.createdAt) }}</span>
+              </div>
+            </div>
+          </div>
+        </form>
+
+        <!-- Assignment Source / Related Emails -->
+        <div
+          v-if="('assignmentSource' in props.selectedEmail && props.selectedEmail.assignmentSource) || ('relatedEmails' in props.selectedEmail && props.selectedEmail.relatedEmails?.length)"
+          class="mt-6 grid gap-2 border-t border-border/60 pt-5"
+        >
+          <div class="text-xs font-medium text-muted-foreground">相关邮件</div>
+          <button
+            v-if="'assignmentSource' in props.selectedEmail && props.selectedEmail.assignmentSource?.accessible && props.selectedEmail.assignmentSource.email"
+            type="button"
+            class="flex items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+            @click="emit('selectRelatedEmail', props.selectedEmail.assignmentSource.email)"
+          >
+            <span class="truncate font-medium text-foreground">来源 · {{ props.selectedEmail.assignmentSource.email.subject }}</span>
+            <span class="shrink-0 tabular-nums text-muted-foreground">{{ formatEmailDate(props.selectedEmail.assignmentSource.email.date) }}</span>
+          </button>
+          <button
+            v-for="email in ('relatedEmails' in props.selectedEmail ? props.selectedEmail.relatedEmails : [])"
+            :key="email.id"
+            type="button"
+            class="flex items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+            @click="emit('selectRelatedEmail', email)"
+          >
+            <span class="truncate font-medium text-foreground">{{ email.subject }}</span>
+            <span class="shrink-0 tabular-nums text-muted-foreground">{{ formatEmailDate(email.date) }}</span>
+          </button>
         </div>
       </div>
 
-      <div v-else class="flex min-h-[420px] flex-col items-center justify-center gap-4 text-muted-foreground">
-        <Mail class="h-12 w-12 stroke-[1.5]" />
-        <div class="text-sm font-medium">
-          {{ props.detailPending ? '正在加载邮件' : '选择一封邮件进行阅读' }}
+      <div v-else class="flex min-h-[420px] flex-col items-center justify-center gap-3 text-muted-foreground">
+        <Mail class="size-10 stroke-[1.3] opacity-50" />
+        <div class="text-xs font-medium">
+          {{ props.detailPending ? '正在加载邮件...' : '选择一封邮件开始阅读' }}
         </div>
       </div>
     </ScrollArea>
 
+    <!-- Whisper Floating Inline Reply Dock -->
+    <div v-if="props.selectedEmail" class="pointer-events-none absolute inset-x-3 bottom-3.5 z-20 flex justify-center lg:inset-x-8 lg:bottom-4">
+      <div class="lumina-glass-pill pointer-events-auto w-full max-w-[680px] overflow-hidden rounded-[14px] transition-all">
+        <div
+          v-if="!replyExpanded"
+          class="flex h-[46px] cursor-text items-center justify-between gap-3 pl-4 pr-2"
+          @click="expandQuickReply()"
+        >
+          <span class="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">
+            回复 {{ props.selectedEmail.fromName || props.selectedEmail.fromAddress }}...
+          </span>
+          <div class="hidden shrink-0 items-center gap-1.5 sm:flex" @click.stop>
+            <button
+              type="button"
+              class="h-7 rounded-full border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+              @click="expandQuickReply('收到，正在处理，稍后回复你。')"
+            >
+              收到，正在处理
+            </button>
+            <button
+              type="button"
+              class="h-7 rounded-full border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+              @click="expandQuickReply('好的，没问题。')"
+            >
+              没问题
+            </button>
+          </div>
+        </div>
+
+        <div v-else class="flex flex-col gap-2.5 p-3">
+          <textarea
+            ref="quickReplyInputRef"
+            v-model="quickReplyText"
+            class="min-h-[78px] w-full resize-none bg-transparent px-1 text-[13.5px] leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none"
+            placeholder="输入回复内容，按 ⌘+Enter / Ctrl+Enter 发送..."
+            @keydown.meta.enter.prevent="submitQuickReply"
+            @keydown.ctrl.enter.prevent="submitQuickReply"
+            @keydown.esc.stop="replyExpanded = false"
+          />
+          <div class="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              class="h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+              @click="replyExpanded = false"
+            >
+              收起
+            </button>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                class="h-8 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+                @click="emit('reply')"
+              >
+                完整编辑器
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                :disabled="!quickReplyText.trim() || isSendingQuickReply"
+                @click="submitQuickReply"
+              >
+                <Loader2 v-if="isSendingQuickReply" class="size-3.5 animate-spin" />
+                发送
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Attachment Preview Dialog -->
     <Dialog :open="Boolean(previewAttachment)" @update:open="(open) => { if (!open) closePreviewAttachment() }">
-      <DialogContent class="max-w-5xl rounded-xl p-0">
+      <DialogContent class="max-w-5xl rounded-2xl p-0">
         <DialogHeader class="border-b border-border px-4 py-3">
           <DialogTitle class="text-base">附件预览</DialogTitle>
           <DialogDescription class="truncate text-xs">
             {{ previewAttachment?.filename || '附件' }}
           </DialogDescription>
         </DialogHeader>
-        <div class="relative h-[76vh] bg-slate-100 dark:bg-zinc-950">
+        <div class="relative h-[76vh] bg-[var(--lumina-canvas)]">
           <div v-if="previewLoading" class="absolute inset-0 z-10 flex items-center justify-center bg-background/70 text-sm text-muted-foreground">
-            <Loader2 class="mr-2 h-4 w-4 animate-spin" />
+            <Loader2 class="mr-2 size-4 animate-spin" />
             正在加载预览
           </div>
           <iframe
@@ -731,7 +774,7 @@ async function downloadBlob(url: string, fallbackFilename: string) {
         </div>
         <DialogFooter class="gap-2 border-t border-border px-4 py-3">
           <Button variant="outline" class="h-8 rounded-lg text-xs" @click="previewAttachment && prepareAttachmentDownload(previewAttachment)">
-            <Download class="h-3.5 w-3.5" />
+            <Download class="size-3.5" />
             下载原文件
           </Button>
           <Button class="h-8 rounded-lg text-xs" @click="closePreviewAttachment">
@@ -741,8 +784,9 @@ async function downloadBlob(url: string, fallbackFilename: string) {
       </DialogContent>
     </Dialog>
 
+    <!-- Download Confirmation Dialog -->
     <Dialog :open="Boolean(pendingDownload)" @update:open="(open) => { if (!open) pendingDownload = null }">
-      <DialogContent class="max-w-md rounded-xl">
+      <DialogContent class="max-w-md rounded-2xl">
         <DialogHeader>
           <DialogTitle>确认下载附件</DialogTitle>
           <DialogDescription>
@@ -750,25 +794,25 @@ async function downloadBlob(url: string, fallbackFilename: string) {
           </DialogDescription>
         </DialogHeader>
         <div class="grid gap-3 text-sm">
-          <div v-if="pendingDownload?.attachment" class="rounded-lg border border-border bg-muted/40 p-3">
+          <div v-if="pendingDownload?.attachment" class="rounded-xl border border-border bg-muted/40 p-3">
             <div class="truncate font-medium">{{ pendingDownload.attachment.filename }}</div>
             <div class="mt-1 text-xs text-muted-foreground">
               {{ pendingDownload.attachment.contentType || '未知类型' }} / {{ formatAttachmentSize(pendingDownload.attachment.size) }}
             </div>
           </div>
-          <div v-else class="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+          <div v-else class="rounded-xl border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
             可下载 {{ downloadableAttachments.length }} 个附件，跳过 {{ downloadAllSkippedCount }} 个。
           </div>
           <div class="grid gap-1.5">
             <div v-for="reason in pendingDownloadReasons" :key="reason" class="flex gap-2 text-xs text-amber-700 dark:text-amber-300">
-              <ShieldAlert class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <ShieldAlert class="mt-0.5 size-3.5 shrink-0" />
               <span>{{ reason }}</span>
             </div>
           </div>
         </div>
         <DialogFooter class="gap-2">
           <Button variant="outline" class="h-8 rounded-lg text-xs" @click="pendingDownload = null">取消</Button>
-          <Button class="h-8 rounded-lg bg-indigo-500 text-xs text-white hover:bg-indigo-600" @click="confirmPendingDownload">确认下载</Button>
+          <Button class="h-8 rounded-lg text-xs" @click="confirmPendingDownload">确认下载</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

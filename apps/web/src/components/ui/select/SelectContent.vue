@@ -9,7 +9,6 @@ import {
   useForwardPropsEmits,
 } from "reka-ui"
 import { cn } from '~/lib/utils'
-import { SelectScrollDownButton, SelectScrollUpButton } from "."
 
 defineOptions({
   inheritAttrs: false,
@@ -39,11 +38,9 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
       )
       "
     >
-      <SelectScrollUpButton />
-      <SelectViewport :class="cn('p-1', position === 'popper' && 'h-[--reka-select-trigger-height] w-full min-w-[--reka-select-trigger-width]')">
+      <SelectViewport :class="cn('max-h-[var(--reka-select-content-available-height,320px)] overflow-y-auto p-1', position === 'popper' && 'w-full min-w-[--reka-select-trigger-width]')">
         <slot />
       </SelectViewport>
-      <SelectScrollDownButton />
     </SelectContent>
   </SelectPortal>
 </template>

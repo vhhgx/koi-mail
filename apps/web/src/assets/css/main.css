@@ -4,67 +4,93 @@
 
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 222.2 84% 4.9%;
+    --background: 40 16% 95%;
+    --foreground: 240 10% 10%;
 
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
+    --muted: 40 14% 94%;
+    --muted-foreground: 240 5% 48%;
 
     --popover: 0 0% 100%;
-    --popover-foreground: 222.2 84% 4.9%;
+    --popover-foreground: 240 10% 10%;
 
     --card: 0 0% 100%;
-    --card-foreground: 222.2 84% 4.9%;
+    --card-foreground: 240 10% 10%;
 
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
+    --border: 35 12% 89%;
+    --input: 35 12% 88%;
 
-    --primary: 222.2 47.4% 11.2%;
-    --primary-foreground: 210 40% 98%;
+    --primary: 240 10% 10%;
+    --primary-foreground: 0 0% 100%;
 
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: 222.2 47.4% 11.2%;
+    --secondary: 40 14% 94%;
+    --secondary-foreground: 240 10% 10%;
 
-    --accent: 210 40% 96.1%;
-    --accent-foreground: 222.2 47.4% 11.2%;
+    --accent: 40 14% 93%;
+    --accent-foreground: 240 10% 10%;
 
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
 
-    --ring: 215 20.2% 65.1%;
+    --ring: 221 83% 53%;
+    --radius: 0.625rem;
 
-    --radius: 0.5rem;
+    /* Lumina Crafted Surface Tokens */
+    --lumina-canvas: #f2f1ed;
+    --lumina-canvas-elevated: #faf9f6;
+    --lumina-sheet: #ffffff;
+    --lumina-sheet-subtle: #f7f6f3;
+    --lumina-glass: rgba(255, 255, 255, 0.82);
+    --lumina-hairline: rgba(24, 22, 18, 0.068);
+    --lumina-hairline-strong: rgba(24, 22, 18, 0.13);
+    --lumina-hover: rgba(24, 22, 18, 0.044);
+    --lumina-shadow-sheet: 0 1px 2px rgba(24, 22, 18, 0.04), 0 10px 30px -8px rgba(24, 22, 18, 0.07);
+    --lumina-shadow-row: 0 1px 2px rgba(24, 22, 18, 0.04), 0 4px 12px -2px rgba(24, 22, 18, 0.05);
+    --lumina-shadow-float: 0 12px 36px -6px rgba(24, 22, 18, 0.14), 0 2px 8px rgba(24, 22, 18, 0.05);
+    --lumina-shadow-modal: 0 28px 70px -14px rgba(24, 22, 18, 0.22), 0 0 0 1px rgba(24, 22, 18, 0.06);
   }
 
   .dark {
-    --background: 222.2 84% 4.9%;
-    --foreground: 210 40% 98%;
+    --background: 240 6% 7%;
+    --foreground: 240 6% 96%;
 
-    --muted: 217.2 32.6% 17.5%;
-    --muted-foreground: 215 20.2% 65.1%;
+    --muted: 240 5% 14%;
+    --muted-foreground: 240 5% 58%;
 
-    --popover: 222.2 84% 4.9%;
-    --popover-foreground: 210 40% 98%;
+    --popover: 240 6% 11%;
+    --popover-foreground: 240 6% 96%;
 
-    --card: 222.2 84% 4.9%;
-    --card-foreground: 210 40% 98%;
+    --card: 240 6% 11%;
+    --card-foreground: 240 6% 96%;
 
-    --border: 217.2 32.6% 17.5%;
-    --input: 217.2 32.6% 17.5%;
+    --border: 240 5% 17%;
+    --input: 240 5% 19%;
 
-    --primary: 210 40% 98%;
-    --primary-foreground: 222.2 47.4% 11.2%;
+    --primary: 240 6% 96%;
+    --primary-foreground: 240 6% 7%;
 
-    --secondary: 217.2 32.6% 17.5%;
-    --secondary-foreground: 210 40% 98%;
+    --secondary: 240 5% 15%;
+    --secondary-foreground: 240 6% 96%;
 
-    --accent: 217.2 32.6% 17.5%;
-    --accent-foreground: 210 40% 98%;
+    --accent: 240 5% 16%;
+    --accent-foreground: 240 6% 96%;
 
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 210 40% 98%;
+    --destructive: 0 62% 45%;
+    --destructive-foreground: 0 0% 100%;
 
-    --ring: 212.7 26.8% 83.9%;
+    --ring: 217 91% 68%;
+
+    --lumina-canvas: #101012;
+    --lumina-canvas-elevated: #151518;
+    --lumina-sheet: #19191d;
+    --lumina-sheet-subtle: #1f1f24;
+    --lumina-glass: rgba(28, 28, 33, 0.84);
+    --lumina-hairline: rgba(255, 255, 255, 0.068);
+    --lumina-hairline-strong: rgba(255, 255, 255, 0.13);
+    --lumina-hover: rgba(255, 255, 255, 0.055);
+    --lumina-shadow-sheet: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 12px 36px -10px rgba(0, 0, 0, 0.55);
+    --lumina-shadow-row: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 6px 16px -4px rgba(0, 0, 0, 0.4);
+    --lumina-shadow-float: 0 16px 40px -8px rgba(0, 0, 0, 0.65);
+    --lumina-shadow-modal: 0 32px 80px -16px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.08);
   }
 }
 
@@ -73,28 +99,63 @@
     @apply border-border;
   }
   body {
-    @apply bg-background text-foreground;
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background-color: var(--lumina-canvas);
+    color: hsl(var(--foreground));
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 }
 
-.glass {
-  @apply border border-slate-200 bg-white shadow-sm;
+.lumina-canvas {
+  background-color: var(--lumina-canvas);
 }
 
-.dark .glass {
-  @apply border-white/10 bg-zinc-950 shadow-none;
+.lumina-stream {
+  background-color: var(--lumina-canvas-elevated);
+  border: 1px solid var(--lumina-hairline);
+}
+
+.lumina-sheet {
+  background-color: var(--lumina-sheet);
+  box-shadow: var(--lumina-shadow-sheet);
+}
+
+.lumina-inset-group {
+  background-color: var(--lumina-sheet-subtle);
+  border: 1px solid var(--lumina-hairline);
+}
+
+.lumina-row-selected {
+  background-color: var(--lumina-sheet);
+  box-shadow: var(--lumina-shadow-row);
+}
+
+.dark .lumina-row-selected {
+  background-color: #232329;
+}
+
+.lumina-glass-pill {
+  background-color: var(--lumina-glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--lumina-hairline-strong);
+  box-shadow: var(--lumina-shadow-float);
+}
+
+.glass {
+  background-color: var(--lumina-sheet);
+  border: 1px solid var(--lumina-hairline);
+  box-shadow: var(--lumina-shadow-row);
 }
 
 .bento-card {
-  @apply rounded-2xl border-border bg-card;
+  @apply rounded-2xl;
 }
 
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -102,9 +163,10 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  @apply rounded-full bg-border;
+  background: transparent;
+  border-radius: 9999px;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  @apply bg-muted-foreground/50;
+*:hover::-webkit-scrollbar-thumb {
+  background: var(--lumina-hairline-strong);
 }

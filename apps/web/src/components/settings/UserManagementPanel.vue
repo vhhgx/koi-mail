@@ -129,82 +129,141 @@ function getErrorMessage(error: unknown) {
   if (error instanceof Error) return error.message
   return '操作失败'
 }
+const showCreateUser = ref(false)
+const expandedUserId = ref<string | null>(null)
+
+function toggleUserExpand(id: string) {
+  expandedUserId.value = expandedUserId.value === id ? null : id
+}
 </script>
 
 <template>
-  <div class="space-y-4">
-    <div v-if="notice" class="rounded-lg border border-indigo-500/20 bg-indigo-500/10 px-3 py-2 text-sm text-indigo-700 dark:text-indigo-300">
+  <div class="flex flex-col gap-5">
+    <div v-if="notice" class="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-700 dark:text-blue-300">
       {{ notice }}
     </div>
 
-    <section class="rounded-lg border border-border bg-background p-4">
-      <h3 class="mb-3 text-sm font-semibold">创建用户</h3>
-      <div class="grid gap-3 md:grid-cols-2">
-        <Input v-model="newUser.email" autocomplete="username" class="h-10" placeholder="用户名" />
-        <Input v-model="newUser.displayName" class="h-10" placeholder="显示名称" />
-        <Input v-model="newUser.password" type="password" class="h-10" placeholder="至少 12 位，包含 3 类字符" />
-        <div class="flex gap-2">
-          <Button type="button" variant="outline" class="h-10 flex-1 rounded-lg" :class="newUser.role === 'user' ? 'bg-indigo-500/10 text-indigo-700' : ''" @click="newUser.role = 'user'">普通用户</Button>
-          <Button type="button" variant="outline" class="h-10 flex-1 rounded-lg" :class="newUser.role === 'admin' ? 'bg-indigo-500/10 text-indigo-700' : ''" @click="newUser.role = 'admin'">管理员</Button>
-        </div>
-      </div>
+    <!-- Top Header Bar -->
+    <div class="flex items-center justify-between gap-3">
+      <div class="text-xs text-muted-foreground">共 {{ users.length }} 位成员</div>
+      <button
+        type="button"
+        class="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+        @click="showCreateUser = !showCreateUser"
+      >
+        {{ showCreateUser ? '收起表单' : '+ 创建用户' }}
+      </button>
+    </div>
 
-      <div v-if="newUser.role !== 'admin'" class="mt-4 grid gap-2">
-        <div v-for="account in accounts" :key="account.id" class="grid gap-2 rounded-lg border border-border/60 p-3 md:grid-cols-[1fr_auto_auto_auto] md:items-center">
-          <div class="min-w-0">
-            <div class="truncate text-sm font-medium">{{ account.email }}</div>
-            <div class="text-xs text-muted-foreground">{{ account.provider }}</div>
+    <!-- Collapsible Create User Form -->
+    <section v-if="showCreateUser" class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+      <div class="text-xs font-semibold text-foreground">新建成员账号</div>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="grid gap-1">
+          <span class="text-[11.5px] text-muted-foreground">用户名 / 邮箱</span>
+          <Input v-model="newUser.email" autocomplete="off" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="用户名或邮箱" />
+        </label>
+        <label class="grid gap-1">
+          <span class="text-[11.5px] text-muted-foreground">显示名称</span>
+          <Input v-model="newUser.displayName" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="成员姓名" />
+        </label>
+        <label class="grid gap-1">
+          <span class="text-[11.5px] text-muted-foreground">初始密码</span>
+          <Input v-model="newUser.password" type="password" autocomplete="new-password" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="至少 12 位，含 3 类字符" />
+        </label>
+        <div class="grid gap-1">
+          <span class="text-[11.5px] text-muted-foreground">角色</span>
+          <div class="grid grid-cols-2 gap-1.5 rounded-[9px] bg-black/[0.045] p-1 dark:bg-white/[0.06]">
+            <button type="button" class="h-7 rounded-[7px] text-xs font-medium transition-all" :class="newUser.role === 'user' ? 'lumina-row-selected text-foreground' : 'text-muted-foreground'" @click="newUser.role = 'user'">普通用户</button>
+            <button type="button" class="h-7 rounded-[7px] text-xs font-medium transition-all" :class="newUser.role === 'admin' ? 'lumina-row-selected text-foreground' : 'text-muted-foreground'" @click="newUser.role = 'admin'">管理员</button>
           </div>
-          <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(newUser, account.id).canRead" type="checkbox"> 可见</label>
-          <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(newUser, account.id).canWrite" type="checkbox"> 可读写</label>
-          <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(newUser, account.id).canSend" type="checkbox"> 可发信</label>
         </div>
       </div>
 
-      <Button class="mt-4 h-10 rounded-lg" @click="createUser">创建用户</Button>
+      <div v-if="newUser.role !== 'admin' && accounts.length" class="grid gap-1.5 border-t border-border/60 pt-3">
+        <div class="text-[11.5px] font-medium text-muted-foreground">邮箱访问权限</div>
+        <div class="divide-y divide-border/50 rounded-[10px] bg-[var(--lumina-sheet)]">
+          <div v-for="account in accounts" :key="account.id" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+            <span class="truncate font-medium text-foreground">{{ account.email }}</span>
+            <div class="flex items-center gap-3 text-muted-foreground">
+              <label class="flex cursor-pointer items-center gap-1.5"><input v-model="permissionFor(newUser, account.id).canRead" type="checkbox"> 可见</label>
+              <label class="flex cursor-pointer items-center gap-1.5"><input v-model="permissionFor(newUser, account.id).canWrite" type="checkbox"> 可读写</label>
+              <label class="flex cursor-pointer items-center gap-1.5"><input v-model="permissionFor(newUser, account.id).canSend" type="checkbox"> 可发信</label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex justify-end gap-2">
+        <button type="button" class="h-8 rounded-[9px] px-3 text-xs text-muted-foreground hover:bg-black/[0.045]" @click="showCreateUser = false">取消</button>
+        <button type="button" class="h-8 rounded-[9px] bg-primary px-4 text-xs font-medium text-primary-foreground" @click="createUser().then(() => { showCreateUser = false })">创建用户</button>
+      </div>
     </section>
 
-    <section class="space-y-3">
-      <div v-if="usersPending" class="rounded-lg border border-border bg-background p-6 text-sm text-muted-foreground">加载中...</div>
-      <div v-for="user in users" :key="user.id" class="rounded-lg border border-border bg-background p-4">
-        <div class="grid gap-3 md:grid-cols-[1fr_1fr_1fr_auto_auto_auto] md:items-center">
-          <Input v-model="user.email" aria-label="用户名" autocomplete="off" class="h-10" />
-          <Input v-model="user.displayName" class="h-10" placeholder="显示名称" />
-          <Input v-model="user.passwordDraft" type="password" class="h-10" placeholder="重置密码，留空不修改" />
-          <Button type="button" variant="outline" class="h-10 rounded-lg" @click="user.role = user.role === 'admin' ? 'user' : 'admin'">{{ user.role === 'admin' ? '管理员' : '普通用户' }}</Button>
-          <Button type="button" variant="outline" class="h-10 rounded-lg" @click="user.status = user.status === 'active' ? 'disabled' : 'active'">{{ user.status === 'active' ? '启用' : '禁用' }}</Button>
-          <div class="flex gap-2">
-            <Button class="h-10 rounded-lg" @click="saveUser(user)">保存</Button>
-            <Button variant="outline" class="h-10 rounded-lg" @click="deleteUser(user)">删除</Button>
-          </div>
+    <!-- Users Inset List -->
+    <div v-if="usersPending" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
+    <div v-else class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+      <div v-for="user in users" :key="user.id" class="transition-colors">
+        <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <button type="button" class="flex min-w-0 flex-1 items-center gap-3 text-left" @click="toggleUserExpand(user.id)">
+            <div class="flex size-8 shrink-0 items-center justify-center rounded-[9px] bg-zinc-800 text-xs font-semibold text-white dark:bg-zinc-700">
+              {{ (user.displayName || user.email || '?').slice(0, 1).toUpperCase() }}
+            </div>
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <span class="truncate text-[13.5px] font-medium text-foreground">{{ user.displayName || user.email }}</span>
+                <span class="rounded-full bg-black/[0.06] px-2 py-0.5 text-[10.5px] text-muted-foreground dark:bg-white/[0.08]">{{ user.role === 'admin' ? '管理员' : '普通用户' }}</span>
+                <span v-if="user.status !== 'active'" class="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10.5px] text-amber-700 dark:text-amber-300">已禁用</span>
+              </div>
+              <div class="truncate text-xs text-muted-foreground">{{ user.email }}</div>
+            </div>
+          </button>
+          <button type="button" class="h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]" @click="toggleUserExpand(user.id)">
+            {{ expandedUserId === user.id ? '收起' : '编辑' }}
+          </button>
         </div>
 
-        <div v-if="user.role !== 'admin'" class="mt-4 grid gap-2">
-          <div v-if="user.groups?.length" class="rounded-lg border border-indigo-500/20 bg-indigo-500/5 p-3 text-sm">
-            <div class="mb-2 font-medium text-indigo-700 dark:text-indigo-300">继承的用户组权限</div>
-            <div class="grid gap-2">
-              <div v-for="group in user.groups" :key="group.id" class="text-xs text-muted-foreground">
-                <span class="font-medium text-foreground">{{ group.name }}</span>
-                <span v-if="group.status !== 'active'" class="ml-2 text-amber-600">已禁用</span>
-                <span v-else-if="!group.permissions.length" class="ml-2">暂无邮箱权限</span>
-                <span v-else class="ml-2">
-                  {{ group.permissions.map((permission) => `${permission.account?.email || permission.accountId}${permission.canSend ? ' 可发信' : permission.canWrite ? ' 可读写' : ' 可见'}`).join('；') }}
-                </span>
+        <!-- Expanded Inline Editor -->
+        <div v-if="expandedUserId === user.id" class="grid gap-3 border-t border-border/60 bg-[var(--lumina-sheet)] p-4">
+          <div class="grid gap-3 sm:grid-cols-3">
+            <Input v-model="user.email" aria-label="用户名" autocomplete="off" class="h-8 rounded-[9px] text-xs" />
+            <Input v-model="user.displayName" class="h-8 rounded-[9px] text-xs" placeholder="显示名称" />
+            <Input v-model="user.passwordDraft" type="password" autocomplete="new-password" class="h-8 rounded-[9px] text-xs" placeholder="重置密码（留空不改）" />
+          </div>
+
+          <div v-if="user.role !== 'admin'" class="grid gap-2">
+            <div v-if="user.groups?.length" class="rounded-[9px] bg-[var(--lumina-sheet-subtle)] px-3 py-2 text-xs text-muted-foreground">
+              继承用户组：{{ user.groups.map((g) => g.name).join('、') }}
+            </div>
+            <div class="divide-y divide-border/50 rounded-[10px] border border-border/60">
+              <div v-for="account in accounts" :key="account.id" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                <span class="truncate font-medium text-foreground">{{ account.email }}</span>
+                <div class="flex items-center gap-3 text-muted-foreground">
+                  <label class="flex cursor-pointer items-center gap-1.5"><input v-model="permissionFor(user, account.id).canRead" type="checkbox"> 可见</label>
+                  <label class="flex cursor-pointer items-center gap-1.5"><input v-model="permissionFor(user, account.id).canWrite" type="checkbox"> 可读写</label>
+                  <label class="flex cursor-pointer items-center gap-1.5"><input v-model="permissionFor(user, account.id).canSend" type="checkbox"> 可发信</label>
+                </div>
               </div>
             </div>
           </div>
-          <div v-for="account in accounts" :key="account.id" class="grid gap-2 rounded-lg border border-border/60 p-3 md:grid-cols-[1fr_auto_auto_auto] md:items-center">
-            <div class="min-w-0">
-              <div class="truncate text-sm font-medium">{{ account.email }}</div>
-              <div class="text-xs text-muted-foreground">{{ account.provider }}</div>
+          <div v-else class="text-xs text-muted-foreground">管理员默认拥有全部邮箱访问权限。</div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div class="flex items-center gap-2">
+              <button type="button" class="h-8 rounded-[9px] border border-border/80 px-2.5 text-xs hover:bg-black/[0.035]" @click="user.role = user.role === 'admin' ? 'user' : 'admin'">
+                切换为{{ user.role === 'admin' ? '普通用户' : '管理员' }}
+              </button>
+              <button type="button" class="h-8 rounded-[9px] border border-border/80 px-2.5 text-xs hover:bg-black/[0.035]" @click="user.status = user.status === 'active' ? 'disabled' : 'active'">
+                {{ user.status === 'active' ? '禁用账号' : '启用账号' }}
+              </button>
             </div>
-            <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(user, account.id).canRead" type="checkbox"> 可见</label>
-            <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(user, account.id).canWrite" type="checkbox"> 可读写</label>
-            <label class="flex items-center gap-2 text-sm"><input v-model="permissionFor(user, account.id).canSend" type="checkbox"> 可发信</label>
+            <div class="flex items-center gap-2">
+              <button type="button" class="h-8 rounded-[9px] px-2.5 text-xs text-red-600 hover:bg-red-500/10" @click="deleteUser(user)">删除</button>
+              <button type="button" class="h-8 rounded-[9px] bg-primary px-3.5 text-xs font-medium text-primary-foreground" @click="saveUser(user)">保存</button>
+            </div>
           </div>
         </div>
-        <div v-else class="mt-3 text-sm text-muted-foreground">管理员默认可访问全部邮箱。</div>
       </div>
-    </section>
+    </div>
   </div>
 </template>

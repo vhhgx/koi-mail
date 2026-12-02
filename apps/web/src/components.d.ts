@@ -22,6 +22,7 @@ declare module 'vue' {
     Badge: typeof import('./components/ui/badge/Badge.vue')['default']
     Button: typeof import('./components/ui/button/Button.vue')['default']
     ComposeForm: typeof import('./components/compose/ComposeForm.vue')['default']
+    DataTransferPanel: typeof import('./components/settings/DataTransferPanel.vue')['default']
     Dialog: typeof import('./components/ui/dialog/Dialog.vue')['default']
     DialogClose: typeof import('./components/ui/dialog/DialogClose.vue')['default']
     DialogContent: typeof import('./components/ui/dialog/DialogContent.vue')['default']
