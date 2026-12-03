@@ -79,7 +79,7 @@ function toggleSidebar() {
   } catch {}
 }
 
-type HistoryOverlayLayer = 'detail' | 'settings' | 'drawer'
+type HistoryOverlayLayer = 'detail' | 'settings'
 
 function pushOverlayHistory(layer: HistoryOverlayLayer) {
   if (typeof window === 'undefined') return
@@ -127,16 +127,16 @@ function closeSettings() {
 }
 
 function openMobileDrawer() {
-  if (!mobileDrawerOpen.value) {
-    mobileDrawerOpen.value = true
-    pushOverlayHistory('drawer')
-  }
+  mobileDrawerOpen.value = true
 }
 
 function closeMobileDrawer() {
-  closeOverlayWithHistory('drawer', () => {
-    mobileDrawerOpen.value = false
-  })
+  mobileDrawerOpen.value = false
+}
+
+function handleSidebarSelectView() {
+  mobileDrawerOpen.value = false
+  mobilePane.value = 'list'
 }
 
 async function openEmail(email: Parameters<typeof selectEmail>[0]) {
@@ -287,7 +287,7 @@ onBeforeUnmount(() => {
       @toggle-collapse="toggleSidebar"
       @open-settings="openSettings"
       @close-navigation="closeMobileDrawer"
-      @select-view="backToList"
+      @select-view="handleSidebarSelectView"
     />
 
     <!-- 2. Middle Email Stream + 3. Editorial Reading Sheet -->

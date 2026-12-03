@@ -250,7 +250,11 @@ export function useMailbox() {
       || nextQuery.emailId !== route.query.emailId
       || nextQuery.folder !== route.query.folder
     ) {
-      void router.replace({ query: nextQuery })
+      const currentLayer = typeof window !== 'undefined' ? window.history.state?.luminaLayer : undefined
+      void router.replace({
+        query: nextQuery,
+        ...(currentLayer ? { state: { luminaLayer: currentLayer } } : {}),
+      })
     }
   })
 
@@ -380,6 +384,10 @@ export function useMailbox() {
       const visibleIds = new Set(list.map((email) => email.id))
       selectedBatchEmailIds.value = new Set([...selectedBatchEmailIds.value].filter((id) => visibleIds.has(id)))
       if (!list.length) {
+        if (!emailsPending.value) {
+          selectedEmailId.value = null
+          selectedEmailData.value = null
+        }
         return
       }
 
@@ -392,7 +400,13 @@ export function useMailbox() {
 
   const selectedAccount = computed(() => accounts.value.find((account) => account.id === selectedAccountId.value) ?? null)
   const dedicatedAgentAccounts = computed(() => accounts.value.filter((account) => account.isAgentDedicated))
-  const selectedEmail = computed<EmailDetail | null>(() => selectedEmailData.value?.email ?? emails.value.find((email) => email.id === selectedEmailId.value) ?? null)
+  const selectedEmail = computed<EmailDetail | null>(() => {
+    const detail = selectedEmailData.value?.email ?? null
+    if (detail && detail.id === selectedEmailId.value) {
+      return detail
+    }
+    return emails.value.find((email) => email.id === selectedEmailId.value) ?? null
+  })
   const selectedTicketHistory = computed(() => ticketHistoryData.value?.history ?? [])
   const folders = computed(() => foldersData.value?.folders ?? [])
   const isRefreshingBootCache = computed(() => Boolean(hasBootCache.value && (accountsPending.value || emailsPending.value)))
@@ -575,11 +589,19 @@ export function useMailbox() {
     { immediate: true },
   )
 
-  watch([selectedAccountId, mailboxView], () => {
+  watch([selectedAccountId, mailboxView], ([nextAccountId, nextView], [prevAccountId, prevView]) => {
+    const viewChanged = nextView !== prevView
+    const historyAccountChanged = nextView === 'history' && nextAccountId !== prevAccountId
+    if (!viewChanged && !historyAccountChanged) {
+      return
+    }
     selectedFolder.value = 'all'
-    if (mailboxView.value === 'history') {
+    if (nextView === 'history') {
       advancedFilters.value.accountId = 'all'
     }
+    emailsData.value = { emails: [] }
+    selectedEmailId.value = null
+    selectedEmailData.value = null
   })
 
   watch(folders, (list) => {
@@ -656,7 +678,15 @@ export function useMailbox() {
   }
 
   async function selectEmail(email: EmailListItem) {
+    const isSameId = selectedEmailId.value === email.id
+    if (selectedEmailData.value?.email?.id !== email.id) {
+      selectedEmailData.value = null
+      ticketHistoryData.value = { history: [] }
+    }
     selectedEmailId.value = email.id
+    if (isSameId && (!selectedEmailData.value || selectedEmailData.value.email?.id !== email.id)) {
+      void refreshDetail().catch(() => undefined)
+    }
 
     if (!email.isRead || email.isNew) {
       const snapshot = takeMailboxSnapshot()
