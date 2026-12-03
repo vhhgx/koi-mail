@@ -159,6 +159,14 @@ export function useMailbox() {
     sort: 'date_desc' as 'date_desc' | 'sla_asc' | 'sla_desc',
   })
   const mailboxView = ref<MailboxView>(initialView)
+  const groupBySender = ref(import.meta.client ? localStorage.getItem('lumina:group-by-sender') === '1' : false)
+  const selectedSenderAddress = ref<string | null>(null)
+  watch(groupBySender, (enabled) => {
+    if (!enabled) selectedSenderAddress.value = null
+    if (import.meta.client) {
+      try { localStorage.setItem('lumina:group-by-sender', enabled ? '1' : '0') } catch {}
+    }
+  })
   const selectedAccountId = ref<string | null>(initialAccountId)
   const selectedEmailId = ref<string | null>(initialEmailId)
   const selectedBatchEmailIds = ref<Set<string>>(new Set())
@@ -279,6 +287,7 @@ export function useMailbox() {
       folder: mailboxView.value !== 'sent' && selectedFolder.value !== 'all' ? selectedFolder.value : undefined,
       q: searchQuery.value || undefined,
       from: advancedFilters.value.from || undefined,
+      fromExact: (groupBySender.value && selectedSenderAddress.value) ? selectedSenderAddress.value : undefined,
       to: advancedFilters.value.to || undefined,
       subject: advancedFilters.value.subject || undefined,
       dateFrom: advancedFilters.value.dateFrom || undefined,
@@ -289,9 +298,53 @@ export function useMailbox() {
       assignedOnly: agentQueueFilters.value.assignedOnly ? 'true' : undefined,
       sort: agentQueueFilters.value.sort !== 'date_desc' ? agentQueueFilters.value.sort : undefined,
     })),
-    watch: [mailboxView, selectedAccountId, selectedFolder, searchQuery, advancedFilters, agentQueueFilters],
+    watch: [mailboxView, selectedAccountId, selectedFolder, searchQuery, advancedFilters, agentQueueFilters, groupBySender, selectedSenderAddress],
     default: () => ({ emails: bootCache?.emails ?? [] }),
   })
+
+  type SenderGroupItem = {
+    fromAddress: string
+    fromName: string | null
+    totalCount: number
+    unreadCount: number
+    latestDate: string
+    latestSubject: string
+    latestSnippet: string | null
+    latestEmailId: string
+  }
+
+  const senderGroupsFetch = useAsyncData<{ senders: SenderGroupItem[] }>(
+    'mailbox-sender-groups',
+    async () => {
+      if (!groupBySender.value) {
+        return { senders: [] }
+      }
+      return await $fetch<{ senders: SenderGroupItem[] }>('/api/emails/senders', {
+        query: {
+          view: mailboxView.value,
+          accountId: mailboxView.value === 'history'
+            ? selectedAccountId.value ?? undefined
+            : advancedFilters.value.accountId !== 'all'
+              ? advancedFilters.value.accountId
+              : undefined,
+          folder: mailboxView.value !== 'sent' && selectedFolder.value !== 'all' ? selectedFolder.value : undefined,
+          q: searchQuery.value || undefined,
+          from: advancedFilters.value.from || undefined,
+          to: advancedFilters.value.to || undefined,
+          subject: advancedFilters.value.subject || undefined,
+          dateFrom: advancedFilters.value.dateFrom || undefined,
+          dateTo: advancedFilters.value.dateTo || undefined,
+          hasAttachment: advancedFilters.value.hasAttachment !== 'all' ? advancedFilters.value.hasAttachment : undefined,
+        },
+      }).catch(() => ({ senders: [] }))
+    },
+    {
+      watch: [groupBySender, mailboxView, selectedAccountId, selectedFolder, searchQuery, advancedFilters],
+      default: () => ({ senders: [] }),
+    },
+  )
+  const senderGroups = computed(() => senderGroupsFetch.data.value?.senders ?? [])
+  const senderGroupsPending = senderGroupsFetch.pending
 
   const selectedEmailFetch = useAsyncData<EmailDetailResponse | null>(
     'selected-email',
@@ -602,6 +655,7 @@ export function useMailbox() {
     emailsData.value = { emails: [] }
     selectedEmailId.value = null
     selectedEmailData.value = null
+    selectedSenderAddress.value = null
   })
 
   watch(folders, (list) => {
@@ -962,6 +1016,10 @@ export function useMailbox() {
     advancedFilters,
     agentQueueFilters,
     mailboxView,
+    groupBySender,
+    selectedSenderAddress,
+    senderGroups,
+    senderGroupsPending,
     selectedAccountId,
     selectedEmailId,
     selectedBatchEmailIds,

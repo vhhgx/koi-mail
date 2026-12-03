@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { useDark, useToggle } from '@vueuse/core'
 import { defineAsyncComponent } from 'vue'
+import type { AiDigestRequest } from '~/components/mail/AiDigestModal.vue'
 
 const LazySettingsPanel = defineAsyncComponent(() => import('~/components/settings/SettingsPanel.vue'))
+const router = useRouter()
 
 const mobilePane = ref<'list' | 'detail'>('list')
 const mobileDrawerOpen = ref(false)
 const sidebarCollapsed = ref(false)
 const showSettingsModal = ref(false)
+const showAiDigestModal = ref(false)
+const aiDigestRequest = ref<AiDigestRequest | null>(null)
 const toastMessage = ref('')
 let toastTimer: number | null = null
 
@@ -22,6 +26,10 @@ const {
   advancedFilters,
   agentQueueFilters,
   mailboxView,
+  groupBySender,
+  selectedSenderAddress,
+  senderGroups,
+  senderGroupsPending,
   selectedAccountId,
   selectedEmailId,
   selectedBatchEmailIds,
@@ -150,6 +158,49 @@ async function openEmail(email: Parameters<typeof selectEmail>[0]) {
 function backToList() {
   closeOverlayWithHistory('detail', () => {
     mobilePane.value = 'list'
+  })
+}
+
+function openAiReview() {
+  aiDigestRequest.value = {
+    mode: 'review',
+    accountId: mailboxView.value === 'history' ? selectedAccountId.value : null,
+    range: 'week',
+  }
+  showAiDigestModal.value = true
+}
+
+function openAiDigestSelection() {
+  const ids = [...selectedBatchEmailIds.value]
+  if (!ids.length) return
+  aiDigestRequest.value = {
+    mode: 'selection',
+    emailIds: ids,
+    title: `多封邮件要点整理（${ids.length} 封）`,
+  }
+  showAiDigestModal.value = true
+}
+
+function openAiDigestSender(payload: { fromAddress: string; fromName: string | null }) {
+  aiDigestRequest.value = {
+    mode: 'sender',
+    fromExact: payload.fromAddress,
+    accountId: mailboxView.value === 'history' ? selectedAccountId.value : null,
+    title: `与 ${payload.fromName || payload.fromAddress} 的往来整理`,
+  }
+  showAiDigestModal.value = true
+}
+
+function draftFromAiMarkdown(payload: { subject: string; bodyText: string }) {
+  try {
+    sessionStorage.setItem('lumina-ai-draft', JSON.stringify(payload))
+  } catch {}
+  void router.push({
+    name: 'compose',
+    query: {
+      ...(selectedAccountId.value ? { accountId: selectedAccountId.value } : {}),
+      aiDraft: '1',
+    },
   })
 }
 
@@ -288,6 +339,7 @@ onBeforeUnmount(() => {
       @open-settings="openSettings"
       @close-navigation="closeMobileDrawer"
       @select-view="handleSidebarSelectView"
+      @open-ai-review="openAiReview"
     />
 
     <!-- 2. Middle Email Stream + 3. Editorial Reading Sheet -->
@@ -311,6 +363,10 @@ onBeforeUnmount(() => {
           :emails-pending="emailsPending"
           :is-refreshing-boot-cache="isRefreshingBootCache"
           :sidebar-collapsed="sidebarCollapsed"
+          :group-by-sender="groupBySender"
+          :selected-sender-address="selectedSenderAddress"
+          :sender-groups="senderGroups"
+          :sender-groups-pending="senderGroupsPending"
           @select-email="openEmail"
           @toggle-batch-email="toggleBatchEmail"
           @clear-batch-selection="clearBatchSelection"
@@ -322,6 +378,10 @@ onBeforeUnmount(() => {
           @open-navigation="openMobileDrawer"
           @expand-sidebar="toggleSidebar"
           @compose="openComposeDialog"
+          @toggle-group-by-sender="groupBySender = !groupBySender"
+          @select-sender="selectedSenderAddress = $event"
+          @ai-digest-selection="openAiDigestSelection"
+          @ai-digest-sender="openAiDigestSender"
         />
       </div>
 
@@ -366,6 +426,14 @@ onBeforeUnmount(() => {
         />
       </div>
     </div>
+
+    <!-- 5. AI Multi-Email Digest & Work Review Modal -->
+    <AiDigestModal
+      :open="showAiDigestModal"
+      :request="aiDigestRequest"
+      @close="showAiDigestModal = false"
+      @draft-from-markdown="draftFromAiMarkdown"
+    />
 
     <!-- Subtle Floating Toast -->
     <Transition

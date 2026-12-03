@@ -2,8 +2,9 @@
 import {
   Archive,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Inbox,
-  Loader2,
   MailOpen,
   Menu,
   PanelLeftOpen,
@@ -11,8 +12,10 @@ import {
   PenLine,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Star,
   Trash2,
+  Users,
   X,
 } from 'lucide-vue-next'
 import { formatEmailDate } from '~/composables/useMailFormatters'
@@ -28,6 +31,17 @@ type AdvancedFilters = {
   hasAttachment: string
 }
 
+type SenderGroupItem = {
+  fromAddress: string
+  fromName: string | null
+  totalCount: number
+  unreadCount: number
+  latestDate: string
+  latestSubject: string
+  latestSnippet: string | null
+  latestEmailId: string
+}
+
 const props = defineProps<{
   accounts: AccountSummary[]
   viewTitle: string
@@ -41,6 +55,10 @@ const props = defineProps<{
   emailsPending: boolean
   isRefreshingBootCache: boolean
   sidebarCollapsed?: boolean
+  groupBySender?: boolean
+  selectedSenderAddress?: string | null
+  senderGroups?: SenderGroupItem[]
+  senderGroupsPending?: boolean
 }>()
 
 const selectedFolder = defineModel<string>('selectedFolder', { required: true })
@@ -70,6 +88,10 @@ const emit = defineEmits<{
   openNavigation: []
   expandSidebar: []
   compose: []
+  toggleGroupBySender: []
+  selectSender: [address: string | null]
+  aiDigestSelection: []
+  aiDigestSender: [payload: { fromAddress: string; fromName: string | null }]
 }>()
 
 const searchEl = ref<HTMLInputElement | null>(null)
@@ -162,6 +184,29 @@ function submitBatchTicketOperation() {
 
 const hasVisibleContent = computed(() => props.visibleEmails.length > 0)
 const isLoadingWithoutContent = computed(() => (props.accountsPending || props.emailsPending) && !hasVisibleContent.value)
+
+const senderAvatarTones = [
+  'bg-blue-500/12 text-blue-700 dark:bg-blue-400/15 dark:text-blue-300',
+  'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300',
+  'bg-amber-500/14 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300',
+  'bg-rose-500/12 text-rose-700 dark:bg-rose-400/15 dark:text-rose-300',
+  'bg-violet-500/12 text-violet-700 dark:bg-violet-400/15 dark:text-violet-300',
+  'bg-stone-500/12 text-stone-700 dark:bg-stone-400/15 dark:text-stone-300',
+]
+
+function senderAvatarTone(address: string) {
+  const hash = [...address.toLowerCase()].reduce((sum, ch) => sum + ch.charCodeAt(0), 0)
+  return senderAvatarTones[hash % senderAvatarTones.length]
+}
+
+function cleanSenderSnippet(snippet?: string | null) {
+  if (!snippet) return ''
+  return snippet
+    .replace(/\[https?:\/\/[^\]]+\]/gi, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
 </script>
 
 <template>
@@ -199,6 +244,16 @@ const isLoadingWithoutContent = computed(() => (props.accountsPending || props.e
             @click="emit('compose')"
           >
             <PenLine class="size-4" />
+          </button>
+          <button
+            type="button"
+            class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+            :class="props.groupBySender ? 'bg-black/[0.07] text-foreground dark:bg-white/[0.1]' : ''"
+            :title="props.groupBySender ? '取消按发件人聚合' : '按发件人聚合'"
+            aria-label="按发件人聚合"
+            @click="emit('toggleGroupBySender')"
+          >
+            <Users class="size-3.5" />
           </button>
           <button
             type="button"
@@ -350,10 +405,106 @@ const isLoadingWithoutContent = computed(() => (props.accountsPending || props.e
       </div>
     </div>
 
-    <!-- Airy Email List -->
+    <!-- Sender Drill-in Bar -->
+    <div
+      v-if="props.groupBySender && props.selectedSenderAddress"
+      class="flex shrink-0 items-center justify-between gap-2 border-y border-border/60 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2"
+    >
+      <button
+        type="button"
+        class="inline-flex min-w-0 items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+        @click="emit('selectSender', null)"
+      >
+        <ChevronLeft class="size-3.5 shrink-0" />
+        <span class="truncate">{{ props.senderGroups?.find((s) => s.fromAddress.toLowerCase() === props.selectedSenderAddress?.toLowerCase())?.fromName || props.selectedSenderAddress }}</span>
+      </button>
+      <button
+        type="button"
+        class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border/80 bg-[var(--lumina-sheet)] px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-black/[0.03]"
+        @click="emit('aiDigestSender', {
+          fromAddress: props.selectedSenderAddress,
+          fromName: props.senderGroups?.find((s) => s.fromAddress.toLowerCase() === props.selectedSenderAddress?.toLowerCase())?.fromName ?? null,
+        })"
+      >
+        <Sparkles class="size-3 text-amber-600 dark:text-amber-400" />
+        <span>AI 整理</span>
+      </button>
+    </div>
+
+    <!-- Airy Email List / Sender Groups -->
     <ScrollArea class="min-h-0 flex-1">
       <div class="flex flex-col gap-1 px-2.5 pb-20 pt-1.5">
-        <div v-if="isLoadingWithoutContent" class="grid gap-1.5">
+        <!-- Sender Grouped View (Layer 1) -->
+        <template v-if="props.groupBySender && !props.selectedSenderAddress">
+          <div v-if="props.senderGroupsPending && !(props.senderGroups?.length)" class="grid gap-1.5">
+            <div v-for="item in 6" :key="item" class="rounded-xl p-3">
+              <div class="mb-2 flex items-center gap-2">
+                <div class="h-3 w-28 animate-pulse rounded bg-black/[0.06] dark:bg-white/[0.08]" />
+                <div class="ml-auto h-3 w-10 animate-pulse rounded bg-black/[0.05] dark:bg-white/[0.06]" />
+              </div>
+              <div class="h-3 w-4/5 animate-pulse rounded bg-black/[0.06] dark:bg-white/[0.08]" />
+            </div>
+          </div>
+
+          <div v-else-if="!(props.senderGroups?.length)" class="flex h-60 flex-col items-center justify-center px-6 text-center">
+            <Users class="mb-3 size-7 stroke-[1.5] text-muted-foreground/70" />
+            <div class="text-[13px] font-medium text-foreground">暂无可聚合的发件人</div>
+          </div>
+
+          <div v-else class="divide-y divide-border/50">
+            <button
+              v-for="sender in props.senderGroups"
+              :key="sender.fromAddress"
+              type="button"
+              class="group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+              @click="emit('selectSender', sender.fromAddress.toLowerCase())"
+            >
+              <div
+                class="flex size-9 shrink-0 items-center justify-center rounded-[11px] text-[13px] font-semibold"
+                :class="senderAvatarTone(sender.fromAddress)"
+              >
+                {{ (sender.fromName || sender.fromAddress).trim().slice(0, 1).toUpperCase() }}
+              </div>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex min-w-0 items-center gap-1.5">
+                    <span class="truncate text-[13.5px] text-foreground" :class="sender.unreadCount ? 'font-semibold' : 'font-medium'">
+                      {{ sender.fromName || sender.fromAddress }}
+                    </span>
+                    <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground/75">
+                      {{ sender.totalCount }}
+                    </span>
+                  </div>
+                  <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                    {{ formatEmailDate(sender.latestDate) }}
+                  </span>
+                </div>
+                <div class="mt-0.5 flex items-center justify-between gap-2">
+                  <span
+                    class="truncate text-[12.5px]"
+                    :class="sender.unreadCount ? 'font-medium text-foreground/85' : 'text-muted-foreground'"
+                  >
+                    {{ sender.latestSubject }}
+                  </span>
+                  <div class="flex shrink-0 items-center gap-1">
+                    <span
+                      v-if="sender.unreadCount"
+                      class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-blue-600 px-1 text-[10px] font-semibold leading-none text-white tabular-nums"
+                    >
+                      {{ sender.unreadCount }}
+                    </span>
+                    <ChevronRight class="size-3.5 text-muted-foreground/40 transition-transform group-hover:translate-x-0.5 group-hover:text-muted-foreground" />
+                  </div>
+                </div>
+                <div v-if="cleanSenderSnippet(sender.latestSnippet)" class="mt-0.5 truncate text-[11.5px] text-muted-foreground/75">
+                  {{ cleanSenderSnippet(sender.latestSnippet) }}
+                </div>
+              </div>
+            </button>
+          </div>
+        </template>
+
+        <div v-else-if="isLoadingWithoutContent" class="grid gap-1.5">
           <div v-for="item in 6" :key="item" class="rounded-xl p-3">
             <div class="mb-2 flex items-center gap-2">
               <div class="h-3 w-28 animate-pulse rounded bg-black/[0.06] dark:bg-white/[0.08]" />
@@ -545,6 +696,10 @@ const isLoadingWithoutContent = computed(() => (props.accountsPending || props.e
       <!-- Compact Dark Pill -->
       <div class="pointer-events-auto flex max-w-full items-center gap-1 rounded-full bg-primary px-3 py-1.5 text-xs text-primary-foreground shadow-[var(--lumina-shadow-float)]">
         <span class="mr-1 shrink-0 font-medium tabular-nums">已选 {{ props.selectedBatchEmailIds.size }}</span>
+        <button type="button" class="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11.5px] text-amber-300 opacity-95 hover:bg-white/15 dark:text-amber-600 dark:hover:bg-black/10" @click="$emit('aiDigestSelection')">
+          <Sparkles class="size-3" />
+          AI 整理
+        </button>
         <button type="button" class="rounded-full px-2 py-1 text-[11.5px] opacity-90 hover:bg-white/15 dark:hover:bg-black/10" @click="$emit('batchOperation', 'mark-read')">
           已读
         </button>
