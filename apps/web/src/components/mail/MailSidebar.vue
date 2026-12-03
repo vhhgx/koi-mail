@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Send,
   Settings,
+  Sparkles,
   Star,
   Sun,
   X,
@@ -39,6 +40,7 @@ const emit = defineEmits<{
   openSettings: []
   closeNavigation: []
   selectView: []
+  openAiReview: []
 }>()
 
 const { data: authData } = useFetch<{ user: { role?: string } | null, setupRequired: boolean }>('/api/auth/me', {
@@ -241,6 +243,17 @@ async function logout() {
       >
         <Inbox class="size-[15px] shrink-0" />
         <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">全部邮件</span>
+      </button>
+
+      <button
+        type="button"
+        class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] text-muted-foreground transition-all hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]"
+        :class="props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : ''"
+        title="AI 工作回顾"
+        @click="emit('openAiReview'); emit('closeNavigation')"
+      >
+        <Sparkles class="size-[15px] shrink-0 text-amber-600 dark:text-amber-400" />
+        <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">AI 工作回顾</span>
       </button>
     </nav>
 

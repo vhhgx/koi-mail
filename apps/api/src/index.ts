@@ -35,6 +35,16 @@ import {
   normalizeRequestedModules,
 } from '../../../server/utils/data-transfer.js'
 import {
+  extractAttachmentTextForAi,
+  extractJsonFromAiText,
+  fetchAvailableAiModels,
+  getAiConfigPublic,
+  runAiChat,
+  saveAiConfig,
+  stripHtmlToText,
+  truncateText,
+} from '../../../server/utils/ai-service.js'
+import {
   listIdleWatchers,
   startAllIdleWatchers,
   startIdleWatcher,
@@ -4488,6 +4498,10 @@ router.get('/api/emails', async (ctx) => {
   if (query.from) {
     filters.push({ OR: [{ fromName: { contains: query.from } }, { fromAddress: { contains: query.from } }] })
   }
+  const fromExact = typeof ctx.query.fromExact === 'string' ? ctx.query.fromExact.trim().toLowerCase() : ''
+  if (fromExact) {
+    filters.push({ fromAddress: { equals: fromExact } })
+  }
   if (query.to) filters.push({ to: { contains: query.to } })
   if (query.subject) filters.push({ subject: { contains: query.subject } })
   if (query.agentTicketStatus) filters.push({ agentTicketStatus: query.agentTicketStatus })
@@ -4600,6 +4614,585 @@ async function searchEmailIdsLocal(search: string, limit: number) {
     return null
   }
 }
+
+router.get('/api/emails/senders', async (ctx) => {
+  const user = await requireUser(ctx)
+  const query = normalizeEmailListQuery(ctx.query)
+
+  if (query.view === 'history' && !query.accountId) {
+    ctx.body = { senders: [] }
+    return
+  }
+
+  if (query.accountId) {
+    await requireAccountPermission(ctx, query.accountId, 'canRead')
+  }
+
+  const authorizedAccountIds = query.view === 'history'
+    ? null
+    : await getAuthorizedAccountIds(user, 'canRead')
+
+  if (authorizedAccountIds && !authorizedAccountIds.length) {
+    ctx.body = { senders: [] }
+    return
+  }
+
+  const accountFilter = query.accountId
+    ? { accountId: query.accountId }
+    : authorizedAccountIds
+      ? { accountId: { in: authorizedAccountIds } }
+      : {}
+  const sentFolders = query.view === 'sent'
+    ? (await prisma.email.findMany({
+        where: { ...accountFilter, isDeleted: false },
+        distinct: ['folder'],
+        select: { folder: true },
+      }))
+        .map(({ folder }) => folder)
+        .filter((folder) => inferFolderRole(folder) === 'sent')
+    : []
+  const viewFilter = query.view === 'new'
+    ? { isNew: true, ...accountFilter }
+    : query.view === 'starred'
+      ? { isFlagged: true, ...accountFilter }
+      : query.view === 'sent'
+        ? { folder: { in: sentFolders }, ...accountFilter }
+        : { ...accountFilter }
+
+  const filters: Array<Record<string, unknown>> = []
+  if (query.from) {
+    filters.push({ OR: [{ fromName: { contains: query.from } }, { fromAddress: { contains: query.from } }] })
+  }
+  if (query.to) filters.push({ to: { contains: query.to } })
+  if (query.subject) filters.push({ subject: { contains: query.subject } })
+  if (query.search) {
+    filters.push({
+      OR: [
+        { subject: { contains: query.search } },
+        { fromName: { contains: query.search } },
+        { fromAddress: { contains: query.search } },
+        { snippet: { contains: query.search } },
+      ],
+    })
+  }
+
+  const rows = await prisma.email.findMany({
+    where: {
+      ...viewFilter,
+      ...(query.folder ? { folder: query.folder } : {}),
+      isDeleted: false,
+      ...(typeof query.hasAttachment === 'boolean' ? { hasAttachment: query.hasAttachment } : {}),
+      ...(query.dateFrom || query.dateTo
+        ? {
+            date: {
+              ...(query.dateFrom ? { gte: query.dateFrom } : {}),
+              ...(query.dateTo ? { lte: query.dateTo } : {}),
+            },
+          }
+        : {}),
+      ...(filters.length ? { AND: filters } : {}),
+    },
+    orderBy: [{ date: 'desc' }, { uid: 'desc' }],
+    take: 1000,
+    select: {
+      id: true,
+      fromAddress: true,
+      fromName: true,
+      subject: true,
+      snippet: true,
+      date: true,
+      isRead: true,
+    },
+  })
+
+  const grouped = new Map<string, {
+    fromAddress: string
+    fromName: string | null
+    totalCount: number
+    unreadCount: number
+    latestDate: string
+    latestSubject: string
+    latestSnippet: string | null
+    latestEmailId: string
+  }>()
+
+  for (const row of rows) {
+    const key = (row.fromAddress || '').trim().toLowerCase()
+    if (!key) continue
+    const existing = grouped.get(key)
+    if (!existing) {
+      grouped.set(key, {
+        fromAddress: row.fromAddress,
+        fromName: row.fromName,
+        totalCount: 1,
+        unreadCount: row.isRead ? 0 : 1,
+        latestDate: row.date.toISOString(),
+        latestSubject: row.subject || '(无主题)',
+        latestSnippet: row.snippet,
+        latestEmailId: row.id,
+      })
+    } else {
+      existing.totalCount += 1
+      if (!row.isRead) existing.unreadCount += 1
+      if (!existing.fromName && row.fromName) existing.fromName = row.fromName
+    }
+  }
+
+  ctx.body = { senders: [...grouped.values()] }
+})
+
+// ── AI Assistant Config & Endpoints ──
+
+router.get('/api/ai/config', async (ctx) => {
+  const user = await requireUser(ctx)
+  ctx.body = { config: await getAiConfigPublic(user.role === 'admin') }
+})
+
+router.put('/api/admin/ai/config', async (ctx) => {
+  const admin = await requireAdmin(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  try {
+    const config = await saveAiConfig({
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+      baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
+      apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+      clearApiKey: body.clearApiKey === true,
+      model: typeof body.model === 'string' ? body.model : undefined,
+    })
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: admin.id,
+      actorEmail: admin.email,
+      action: 'ai.config.update',
+      metadata: { enabled: config.enabled, model: config.model, hasApiKey: config.hasApiKey },
+    })
+    ctx.body = { config }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'AI_CONFIG_INVALID')
+  }
+})
+
+router.post('/api/admin/ai/models', async (ctx) => {
+  await requireAdmin(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  try {
+    const models = await fetchAvailableAiModels({
+      baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
+      apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+    })
+    ctx.body = { models }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'AI_MODELS_FETCH_FAILED')
+  }
+})
+
+router.post('/api/ai/compose', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  const mode = typeof body.mode === 'string' ? body.mode : 'compose'
+  const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
+  const tone = typeof body.tone === 'string' ? body.tone.trim() : '专业简洁'
+  const targetLanguage = typeof body.targetLanguage === 'string' ? body.targetLanguage.trim() : '英文'
+  const currentSubject = typeof body.subject === 'string' ? body.subject.trim() : ''
+  const currentBody = typeof body.bodyText === 'string' ? body.bodyText.trim() : ''
+
+  let systemPrompt = '你是专业邮件写作助手。严格返回 JSON 对象，不要包含额外解释。'
+  let userPrompt = ''
+
+  if (mode === 'compose') {
+    if (!prompt) throw createHttpError(400, '请输入邮件写作要点', 'AI_PROMPT_REQUIRED')
+    userPrompt = `请根据以下要点撰写一封邮件。\n语气风格：${tone}\n写作要点：${prompt}\n${currentSubject ? `已有主题参考：${currentSubject}\n` : ''}返回 JSON 格式：{"subject":"建议主题","text":"完整邮件正文（纯文本分段）","notes":"简短写作说明"}`
+  } else if (mode === 'polish') {
+    if (!currentBody) throw createHttpError(400, '当前正文为空，无法优化', 'AI_BODY_REQUIRED')
+    userPrompt = `请优化以下邮件正文，使其更清晰得体。\n优化要求/语气：${prompt || tone}\n原主题：${currentSubject || '（无）'}\n原正文：\n${truncateText(currentBody, 8000)}\n返回 JSON 格式：{"subject":"优化后主题（若无需改可留空）","text":"优化后的完整正文","notes":"主要修改点（1-3 句）"}`
+  } else if (mode === 'english') {
+    if (!currentBody) throw createHttpError(400, '当前正文为空，无法进行英文优化', 'AI_BODY_REQUIRED')
+    userPrompt = `You are a native English business writing editor. Polish the following email into natural, idiomatic, professional English (if it is in Chinese or mixed, translate and polish it into native business English).\nTone: ${tone}\nExtra instruction: ${prompt || 'None'}\nSubject: ${currentSubject}\nBody:\n${truncateText(currentBody, 8000)}\nReturn JSON: {"subject":"Polished English subject","text":"Polished English email body","notes":"用中文列出 2-3 条关键优化点"}`
+  } else if (mode === 'translate') {
+    if (!currentBody) throw createHttpError(400, '当前正文为空，无法翻译', 'AI_BODY_REQUIRED')
+    userPrompt = `请将以下邮件准确、自然地翻译为「${targetLanguage}」，保留原有的礼貌用语和分段结构。\n原主题：${currentSubject}\n原正文：\n${truncateText(currentBody, 8000)}\n返回 JSON 格式：{"subject":"翻译后的主题","text":"翻译后的完整正文","notes":"翻译语言：${targetLanguage}"}`
+  } else {
+    throw createHttpError(400, '不支持的写作模式', 'AI_MODE_INVALID')
+  }
+
+  try {
+    const raw = await runAiChat([
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ], { jsonMode: true, temperature: 0.4 })
+
+    const parsed = extractJsonFromAiText<{ subject?: string; text?: string; notes?: string }>(raw)
+    const text = (parsed?.text || raw).trim()
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: `ai.compose.${mode}`,
+      metadata: { mode, chars: text.length },
+    })
+    ctx.body = {
+      result: {
+        subject: parsed?.subject?.trim() || '',
+        text,
+        notes: parsed?.notes?.trim() || '',
+      },
+    }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'AI_COMPOSE_FAILED')
+  }
+})
+
+router.post('/api/ai/email/:id/summarize', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  const { user } = await requireEmailPermission(ctx, id, 'canRead')
+  const email = await prisma.email.findUnique({ where: { id } })
+  if (!email) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+
+  const plainBody = email.bodyText?.trim() || stripHtmlToText(email.bodyHtml) || email.snippet || ''
+  try {
+    const raw = await runAiChat([
+      {
+        role: 'system',
+        content: '你是高效邮件总结助手。请用中文总结邮件，严格返回 JSON：{"summary":"2-3句核心摘要","actionItems":["待办1","待办2"],"keyInfo":["关键时间/金额/验证码/链接等"]}',
+      },
+      {
+        role: 'user',
+        content: `主题：${email.subject}\n发件人：${email.fromName || ''} <${email.fromAddress}>\n时间：${email.date.toISOString()}\n正文：\n${truncateText(plainBody, 10000)}`,
+      },
+    ], { jsonMode: true, temperature: 0.2 })
+
+    const parsed = extractJsonFromAiText<{ summary?: string; actionItems?: string[]; keyInfo?: string[] }>(raw)
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'ai.email.summarize',
+      targetType: 'email',
+      targetId: email.id,
+    })
+    ctx.body = {
+      result: {
+        summary: parsed?.summary?.trim() || raw.trim(),
+        actionItems: Array.isArray(parsed?.actionItems) ? parsed.actionItems.filter(Boolean) : [],
+        keyInfo: Array.isArray(parsed?.keyInfo) ? parsed.keyInfo.filter(Boolean) : [],
+      },
+    }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'AI_SUMMARIZE_FAILED')
+  }
+})
+
+router.post('/api/ai/email/:id/translate', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  const { user } = await requireEmailPermission(ctx, id, 'canRead')
+  const email = await prisma.email.findUnique({ where: { id } })
+  if (!email) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+
+  const body = asOptionalRecord(ctx.request.body)
+  const targetLanguage = typeof body.targetLanguage === 'string' && body.targetLanguage.trim()
+    ? body.targetLanguage.trim()
+    : '简体中文'
+  const plainBody = email.bodyText?.trim() || stripHtmlToText(email.bodyHtml) || email.snippet || ''
+
+  try {
+    const raw = await runAiChat([
+      {
+        role: 'system',
+        content: `你是专业邮件翻译助手。将邮件准确自然地翻译成${targetLanguage}，保留段落结构。严格返回 JSON：{"translatedSubject":"翻译后主题","translatedText":"翻译后正文"}`,
+      },
+      {
+        role: 'user',
+        content: `主题：${email.subject}\n正文：\n${truncateText(plainBody, 10000)}`,
+      },
+    ], { jsonMode: true, temperature: 0.2 })
+
+    const parsed = extractJsonFromAiText<{ translatedSubject?: string; translatedText?: string }>(raw)
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'ai.email.translate',
+      targetType: 'email',
+      targetId: email.id,
+      metadata: { targetLanguage },
+    })
+    ctx.body = {
+      result: {
+        targetLanguage,
+        translatedSubject: parsed?.translatedSubject?.trim() || email.subject,
+        translatedText: parsed?.translatedText?.trim() || raw.trim(),
+      },
+    }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'AI_TRANSLATE_FAILED')
+  }
+})
+
+router.post('/api/ai/email/:id/reply', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  const { user } = await requireEmailPermission(ctx, id, 'canRead')
+  const email = await prisma.email.findUnique({ where: { id } })
+  if (!email) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+
+  const body = asOptionalRecord(ctx.request.body)
+  const intent = typeof body.intent === 'string' && body.intent.trim() ? body.intent.trim() : '礼貌确认收到并回复'
+  const tone = typeof body.tone === 'string' && body.tone.trim() ? body.tone.trim() : '专业简洁'
+  const plainBody = email.bodyText?.trim() || stripHtmlToText(email.bodyHtml) || email.snippet || ''
+
+  try {
+    const replyText = await runAiChat([
+      {
+        role: 'system',
+        content: '你是专业邮件回复助手。根据原邮件内容和用户的回复意图，直接输出可直接发送的回复正文（不要带多余的前后缀解释，保持与原邮件匹配的语言，除非用户意图明确指定其他语言）。',
+      },
+      {
+        role: 'user',
+        content: `原邮件主题：${email.subject}\n发件人：${email.fromName || ''} <${email.fromAddress}>\n原邮件正文：\n${truncateText(plainBody, 6000)}\n\n我的回复意图：${intent}\n语气：${tone}`,
+      },
+    ], { temperature: 0.4 })
+
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'ai.email.reply',
+      targetType: 'email',
+      targetId: email.id,
+    })
+    ctx.body = { result: { replyText: replyText.trim() } }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'AI_REPLY_FAILED')
+  }
+})
+
+router.post('/api/ai/digest', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canRead')
+  if (authorizedAccountIds && !authorizedAccountIds.length) {
+    throw createHttpError(403, '当前账号没有可读取的邮箱', 'NO_AUTHORIZED_ACCOUNTS')
+  }
+
+  const emailIds = Array.isArray(body.emailIds)
+    ? body.emailIds.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).slice(0, 40)
+    : []
+  const fromExact = typeof body.fromExact === 'string' ? body.fromExact.trim().toLowerCase() : ''
+  const accountId = typeof body.accountId === 'string' && body.accountId !== 'all' ? body.accountId.trim() : ''
+  const range = typeof body.range === 'string' ? body.range : ''
+  const customFocus = typeof body.focus === 'string' ? body.focus.trim() : ''
+
+  if (accountId) {
+    await requireAccountPermission(ctx, accountId, 'canRead')
+  }
+
+  const where: Record<string, unknown> = {
+    isDeleted: false,
+    ...(accountId
+      ? { accountId }
+      : authorizedAccountIds
+        ? { accountId: { in: authorizedAccountIds } }
+        : {}),
+  }
+
+  if (emailIds.length) {
+    where.id = { in: emailIds }
+  } else {
+    if (fromExact) {
+      where.fromAddress = { equals: fromExact }
+    }
+    if (range === 'today') {
+      const start = new Date()
+      start.setHours(0, 0, 0, 0)
+      where.date = { gte: start }
+    } else if (range === 'week') {
+      where.date = { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) }
+    } else if (range === 'month') {
+      where.date = { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) }
+    }
+  }
+
+  const emails = await prisma.email.findMany({
+    where,
+    orderBy: [{ date: 'desc' }],
+    take: emailIds.length ? 40 : 30,
+    select: {
+      id: true,
+      subject: true,
+      fromName: true,
+      fromAddress: true,
+      to: true,
+      date: true,
+      isRead: true,
+      snippet: true,
+      bodyText: true,
+      bodyHtml: true,
+    },
+  })
+
+  if (!emails.length) {
+    throw createHttpError(400, '当前范围内没有可整理的邮件', 'AI_DIGEST_EMPTY')
+  }
+
+  const perEmailChars = Math.max(300, Math.floor(18_000 / emails.length))
+  const digestCorpus = emails.map((e, idx) => {
+    const content = e.bodyText?.trim() || stripHtmlToText(e.bodyHtml) || e.snippet || ''
+    return `[${idx + 1}] 时间: ${e.date.toISOString().slice(0, 16)} | 发件人: ${e.fromName || e.fromAddress} <${e.fromAddress}> | 状态: ${e.isRead ? '已读' : '未读'}\n主题: ${e.subject}\n内容: ${truncateText(content, perEmailChars)}`
+  }).join('\n\n---\n\n')
+
+  const scopeTitle = typeof body.title === 'string' && body.title.trim()
+    ? body.title.trim()
+    : fromExact
+      ? `与 ${fromExact} 的往来邮件整理`
+      : range === 'today'
+        ? '今日邮件工作回顾'
+        : range === 'week'
+          ? '本周邮件工作回顾'
+          : range === 'month'
+            ? '近 30 天邮件工作回顾'
+            : `多封邮件要点整理（${emails.length} 封）`
+
+  try {
+    const raw = await runAiChat([
+      {
+        role: 'system',
+        content: '你是资深项目与邮件信息整理专家。请将多封邮件聚合提炼成清晰的中文结构化要点与待办清单。严格返回 JSON：{"overview":"整体概况（2-3句）","keyPoints":[{"topic":"主题分类","summary":"要点说明"}],"checklist":[{"text":"具体待办事项","owner":"涉及人/发件人（可选）","due":"截止时间（可选）"}],"keyFacts":["关键数字/金额/日期/单号/链接"],"openRisks":["未回复问题或潜在风险"]}',
+      },
+      {
+        role: 'user',
+        content: `整理主题：${scopeTitle}\n${customFocus ? `重点关注：${customFocus}\n` : ''}共 ${emails.length} 封邮件：\n\n${digestCorpus}`,
+      },
+    ], { jsonMode: true, temperature: 0.3 })
+
+    const parsed = extractJsonFromAiText<{
+      overview?: string
+      keyPoints?: Array<{ topic?: string; summary?: string }>
+      checklist?: Array<{ text?: string; owner?: string; due?: string }>
+      keyFacts?: string[]
+      openRisks?: string[]
+    }>(raw)
+
+    const overview = parsed?.overview?.trim() || raw.trim()
+    const keyPoints = Array.isArray(parsed?.keyPoints)
+      ? parsed.keyPoints.filter((p) => p?.summary).map((p) => ({ topic: p.topic || '要点', summary: p.summary || '' }))
+      : []
+    const checklist = Array.isArray(parsed?.checklist)
+      ? parsed.checklist.filter((c) => c?.text).map((c) => ({ text: c.text || '', owner: c.owner || '', due: c.due || '' }))
+      : []
+    const keyFacts = Array.isArray(parsed?.keyFacts) ? parsed.keyFacts.filter(Boolean) : []
+    const openRisks = Array.isArray(parsed?.openRisks) ? parsed.openRisks.filter(Boolean) : []
+
+    const mdLines = [
+      `# ${scopeTitle}`,
+      '',
+      `> 覆盖 ${emails.length} 封邮件`,
+      '',
+      '## 整体概况',
+      overview,
+    ]
+    if (keyPoints.length) {
+      mdLines.push('', '## 核心要点', ...keyPoints.map((p) => `- **${p.topic}**：${p.summary}`))
+    }
+    if (checklist.length) {
+      mdLines.push('', '## 待办清单', ...checklist.map((c) => `- [ ] ${c.text}${c.owner ? `（${c.owner}）` : ''}${c.due ? ` [截止：${c.due}]` : ''}`))
+    }
+    if (keyFacts.length) {
+      mdLines.push('', '## 关键信息', ...keyFacts.map((f) => `- ${f}`))
+    }
+    if (openRisks.length) {
+      mdLines.push('', '## 待跟进 / 风险', ...openRisks.map((r) => `- ${r}`))
+    }
+
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'ai.digest',
+      metadata: { emailCount: emails.length, fromExact: fromExact || undefined, range: range || undefined },
+    })
+
+    ctx.body = {
+      result: {
+        title: scopeTitle,
+        emailCount: emails.length,
+        overview,
+        keyPoints,
+        checklist,
+        keyFacts,
+        openRisks,
+        markdown: mdLines.join('\n'),
+      },
+    }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'AI_DIGEST_FAILED')
+  }
+})
+
+router.post('/api/ai/attachment/:id/analyze', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  const user = await requireUser(ctx)
+  const attachment = await prisma.mailAttachment.findUnique({ where: { id } })
+  if (!attachment) throw createHttpError(404, '附件不存在', 'ATTACHMENT_NOT_FOUND')
+  await requireAccountPermission(ctx, attachment.accountId, 'canRead')
+
+  const body = asOptionalRecord(ctx.request.body)
+  const action = typeof body.action === 'string' ? body.action : 'summary'
+  const question = typeof body.question === 'string' ? body.question.trim() : ''
+  const emailContext = typeof body.emailContext === 'string' ? body.emailContext.trim() : ''
+  const history = Array.isArray(body.history)
+    ? body.history
+        .filter((item): item is { role: 'user' | 'assistant'; content: string } =>
+          Boolean(item && (item.role === 'user' || item.role === 'assistant') && typeof item.content === 'string'))
+        .slice(-8)
+    : []
+
+  try {
+    const extracted = await extractAttachmentTextForAi(attachment)
+    let answer = ''
+
+    if (action === 'summary') {
+      answer = await runAiChat([
+        { role: 'system', content: '你是专业的文档分析助手。请用清晰的中文分点总结该附件的核心内容、关键数据与结论。' },
+        { role: 'user', content: `文件名：${attachment.filename}\n内容：\n${extracted.text}` },
+      ], { temperature: 0.2 })
+    } else if (action === 'check') {
+      answer = await runAiChat([
+        { role: 'system', content: '你是严格的文档审核助手。请检查该附件中是否存在：1) 明显错别字或数据矛盾；2) 敏感信息泄露风险（密码/密钥/隐私号码/内部价格等）；3) 若提供了邮件正文，核对附件内容与邮件正文描述是否一致。请用清晰的中文分条列出检查结果与建议。' },
+        { role: 'user', content: `文件名：${attachment.filename}\n${emailContext ? `邮件正文参考：\n${truncateText(emailContext, 3000)}\n\n` : ''}附件内容：\n${extracted.text}` },
+      ], { temperature: 0.2 })
+    } else if (action === 'qa') {
+      if (!question) throw createHttpError(400, '请输入要询问的问题', 'AI_QUESTION_REQUIRED')
+      answer = await runAiChat([
+        { role: 'system', content: `你是专业的文档问答助手，严格基于以下附件内容回答用户问题；如果文档中没有提及，请明确说明。\n\n文件名：${attachment.filename}\n附件内容：\n${extracted.text}` },
+        ...history,
+        { role: 'user', content: question },
+      ], { temperature: 0.3 })
+    } else {
+      throw createHttpError(400, '不支持的附件分析动作', 'AI_ACTION_INVALID')
+    }
+
+    await writeAuditLog(ctx, {
+      actorType: 'user',
+      actorId: user.id,
+      actorEmail: user.email,
+      action: `ai.attachment.${action}`,
+      targetType: 'attachment',
+      targetId: attachment.id,
+      accountId: attachment.accountId,
+    })
+
+    ctx.body = {
+      result: {
+        filename: attachment.filename,
+        action,
+        answer: answer.trim(),
+        truncated: extracted.truncated,
+        note: extracted.note || '',
+      },
+    }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'AI_ATTACHMENT_ANALYZE_FAILED')
+  }
+})
 
 router.post('/api/data/export', async (ctx) => {
   const user = await requireUser(ctx)

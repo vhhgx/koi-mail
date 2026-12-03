@@ -6,16 +6,19 @@ import {
   ChevronUp,
   Download,
   Eye,
+  Languages,
   Loader2,
   Mail,
   MailOpen,
   Paperclip,
   Reply,
   ShieldAlert,
+  Sparkles,
   Star,
   Trash2,
+  X,
 } from 'lucide-vue-next'
-import { formatAttachmentSize, formatEmailDate } from '~/composables/useMailFormatters'
+import { formatAttachmentSize, formatEmailDate, getErrorMessage } from '~/composables/useMailFormatters'
 import type { AccountSummary, EmailDetail, EmailListItem, TicketHistoryItem } from '~/types/mail'
 import {
   attachmentDownloadConfirmationReasons,
@@ -342,6 +345,141 @@ async function downloadBlob(url: string, fallbackFilename: string) {
   link.remove()
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
 }
+
+// ── AI Reading Tools (Summary, Translate, Smart Reply, Attachment Q&A) ──
+const aiSummaryLoading = ref(false)
+const aiSummaryError = ref('')
+const aiSummary = ref<{ summary: string; actionItems: string[]; keyInfo: string[] } | null>(null)
+
+const aiTranslateLoading = ref(false)
+const aiTranslateError = ref('')
+const aiTranslation = ref<{ targetLanguage: string; translatedSubject: string; translatedText: string } | null>(null)
+
+const aiReplyLoading = ref(false)
+const aiReplyError = ref('')
+
+const aiAttachmentTarget = ref<MailAttachmentItem | null>(null)
+const aiAttachmentTab = ref<'summary' | 'qa' | 'check'>('summary')
+const aiAttachmentLoading = ref(false)
+const aiAttachmentError = ref('')
+const aiAttachmentAnswer = ref('')
+const aiAttachmentNote = ref('')
+const aiAttachmentQuestion = ref('')
+const aiAttachmentHistory = ref<Array<{ role: 'user' | 'assistant'; content: string }>>([])
+
+watch(() => props.selectedEmail?.id, () => {
+  aiSummary.value = null
+  aiSummaryError.value = ''
+  aiTranslation.value = null
+  aiTranslateError.value = ''
+  aiReplyError.value = ''
+})
+
+async function runAiSummarize() {
+  if (!props.selectedEmail?.id) return
+  aiSummaryLoading.value = true
+  aiSummaryError.value = ''
+  try {
+    const res = await $fetch<{ result: { summary: string; actionItems: string[]; keyInfo: string[] } }>(
+      `/api/ai/email/${props.selectedEmail.id}/summarize`,
+      { method: 'POST' },
+    )
+    aiSummary.value = res.result
+  } catch (error) {
+    aiSummaryError.value = getErrorMessage(error)
+  } finally {
+    aiSummaryLoading.value = false
+  }
+}
+
+async function runAiTranslate(targetLanguage = '简体中文') {
+  if (!props.selectedEmail?.id) return
+  aiTranslateLoading.value = true
+  aiTranslateError.value = ''
+  try {
+    const res = await $fetch<{ result: { targetLanguage: string; translatedSubject: string; translatedText: string } }>(
+      `/api/ai/email/${props.selectedEmail.id}/translate`,
+      { method: 'POST', body: { targetLanguage } },
+    )
+    aiTranslation.value = res.result
+  } catch (error) {
+    aiTranslateError.value = getErrorMessage(error)
+  } finally {
+    aiTranslateLoading.value = false
+  }
+}
+
+async function runAiReply(intent: string) {
+  if (!props.selectedEmail?.id) return
+  replyExpanded.value = true
+  aiReplyLoading.value = true
+  aiReplyError.value = ''
+  try {
+    const res = await $fetch<{ result: { replyText: string } }>(
+      `/api/ai/email/${props.selectedEmail.id}/reply`,
+      { method: 'POST', body: { intent } },
+    )
+    quickReplyText.value = res.result.replyText
+    await nextTick()
+    quickReplyInputRef.value?.focus()
+  } catch (error) {
+    aiReplyError.value = getErrorMessage(error)
+  } finally {
+    aiReplyLoading.value = false
+  }
+}
+
+function openAiAttachment(attachment: MailAttachmentItem) {
+  aiAttachmentTarget.value = attachment
+  aiAttachmentTab.value = 'summary'
+  aiAttachmentError.value = ''
+  aiAttachmentAnswer.value = ''
+  aiAttachmentNote.value = ''
+  aiAttachmentQuestion.value = ''
+  aiAttachmentHistory.value = []
+  void runAiAttachmentAnalyze('summary')
+}
+
+async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
+  const att = aiAttachmentTarget.value
+  if (!att?.id) return
+  if (action === 'qa' && !aiAttachmentQuestion.value.trim()) return
+
+  aiAttachmentTab.value = action
+  aiAttachmentLoading.value = true
+  aiAttachmentError.value = ''
+  const question = aiAttachmentQuestion.value.trim()
+
+  try {
+    const res = await $fetch<{ result: { answer: string; note?: string } }>(
+      `/api/ai/attachment/${att.id}/analyze`,
+      {
+        method: 'POST',
+        body: {
+          action,
+          question: action === 'qa' ? question : undefined,
+          history: action === 'qa' ? aiAttachmentHistory.value : undefined,
+          emailContext: props.selectedEmail && 'bodyText' in props.selectedEmail ? props.selectedEmail.bodyText : undefined,
+        },
+      },
+    )
+    aiAttachmentNote.value = res.result.note || ''
+    if (action === 'qa') {
+      aiAttachmentHistory.value = [
+        ...aiAttachmentHistory.value,
+        { role: 'user', content: question },
+        { role: 'assistant', content: res.result.answer },
+      ]
+      aiAttachmentQuestion.value = ''
+    } else {
+      aiAttachmentAnswer.value = res.result.answer
+    }
+  } catch (error) {
+    aiAttachmentError.value = getErrorMessage(error)
+  } finally {
+    aiAttachmentLoading.value = false
+  }
+}
 </script>
 
 <template>
@@ -422,6 +560,31 @@ async function downloadBlob(url: string, fallbackFilename: string) {
         >
           <Download class="size-4" />
         </a>
+
+        <span class="mx-1 h-4 w-px bg-border" />
+
+        <button
+          type="button"
+          class="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+          title="AI 总结邮件"
+          :disabled="!props.selectedEmail || aiSummaryLoading"
+          @click="runAiSummarize"
+        >
+          <Loader2 v-if="aiSummaryLoading" class="size-3.5 animate-spin" />
+          <Sparkles v-else class="size-3.5 text-amber-600 dark:text-amber-400" />
+          <span class="hidden sm:inline">AI 总结</span>
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+          title="AI 翻译邮件"
+          :disabled="!props.selectedEmail || aiTranslateLoading"
+          @click="runAiTranslate('简体中文')"
+        >
+          <Loader2 v-if="aiTranslateLoading" class="size-3.5 animate-spin" />
+          <Languages v-else class="size-3.5" />
+          <span class="hidden sm:inline">翻译</span>
+        </button>
       </div>
 
       <div class="flex items-center gap-1">
@@ -491,6 +654,55 @@ async function downloadBlob(url: string, fallbackFilename: string) {
           </div>
         </div>
 
+        <!-- AI Summary Card -->
+        <div v-if="aiSummary || aiSummaryError" class="mb-4 rounded-xl border border-amber-500/25 bg-amber-500/[0.06] p-3.5 text-xs">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-200">
+              <Sparkles class="size-3.5" />
+              <span>AI 邮件总结</span>
+            </div>
+            <button type="button" class="rounded p-0.5 text-muted-foreground hover:text-foreground" @click="aiSummary = null; aiSummaryError = ''">
+              <X class="size-3.5" />
+            </button>
+          </div>
+          <div v-if="aiSummaryError" class="mt-1.5 text-destructive">{{ aiSummaryError }}</div>
+          <div v-else-if="aiSummary" class="mt-2 grid gap-2 text-foreground/90">
+            <p class="leading-relaxed">{{ aiSummary.summary }}</p>
+            <div v-if="aiSummary.actionItems.length">
+              <div class="font-medium text-foreground">待办事项</div>
+              <ul class="mt-1 grid gap-0.5 text-muted-foreground">
+                <li v-for="(item, idx) in aiSummary.actionItems" :key="idx">· {{ item }}</li>
+              </ul>
+            </div>
+            <div v-if="aiSummary.keyInfo.length" class="flex flex-wrap gap-1.5">
+              <span v-for="(info, idx) in aiSummary.keyInfo" :key="idx" class="rounded-md bg-[var(--lumina-sheet)] px-2 py-0.5 text-[11px] text-foreground">
+                {{ info }}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- AI Translation Card -->
+        <div v-if="aiTranslation || aiTranslateError" class="mb-4 rounded-xl border border-border/70 bg-[var(--lumina-sheet-subtle)] p-3.5 text-xs">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 font-semibold text-foreground">
+              <Languages class="size-3.5" />
+              <span>AI 译文（{{ aiTranslation?.targetLanguage || '简体中文' }}）</span>
+            </div>
+            <div class="flex items-center gap-1">
+              <button type="button" class="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground" @click="runAiTranslate('English')">译为英文</button>
+              <button type="button" class="rounded p-0.5 text-muted-foreground hover:text-foreground" @click="aiTranslation = null; aiTranslateError = ''">
+                <X class="size-3.5" />
+              </button>
+            </div>
+          </div>
+          <div v-if="aiTranslateError" class="mt-1.5 text-destructive">{{ aiTranslateError }}</div>
+          <div v-else-if="aiTranslation" class="mt-2 grid gap-1.5">
+            <div class="font-semibold text-foreground">{{ aiTranslation.translatedSubject }}</div>
+            <div class="whitespace-pre-wrap leading-relaxed text-foreground/90">{{ aiTranslation.translatedText }}</div>
+          </div>
+        </div>
+
         <!-- Email Body Directly on Paper -->
         <div class="min-w-0">
           <MailBody :html="props.emailBodyHtml" />
@@ -553,6 +765,14 @@ async function downloadBlob(url: string, fallbackFilename: string) {
                 </div>
               </div>
               <div v-if="attachment.id && attachment.downloadable" class="ml-1 flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  class="inline-flex size-7 items-center justify-center rounded-lg text-amber-600 hover:bg-black/[0.05] dark:text-amber-400 dark:hover:bg-white/[0.08]"
+                  title="AI 文件总结 / 问答 / 检查"
+                  @click="openAiAttachment(attachment)"
+                >
+                  <Sparkles class="size-3.5" />
+                </button>
                 <button
                   v-if="canPreviewAttachment(attachment)"
                   type="button"
@@ -710,6 +930,24 @@ async function downloadBlob(url: string, fallbackFilename: string) {
         </div>
 
         <div v-else class="flex flex-col gap-2.5 p-3">
+          <div class="flex flex-wrap items-center gap-1.5 px-1">
+            <span class="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+              <Sparkles class="size-3 text-amber-600 dark:text-amber-400" />
+              AI 帮我回：
+            </span>
+            <button
+              v-for="preset in ['礼貌确认收到，表示会尽快处理', '询问最新进展和预计完成时间', '委婉拒绝并说明暂时无法安排']"
+              :key="preset"
+              type="button"
+              class="rounded-full border border-border/70 bg-[var(--lumina-sheet-subtle)] px-2.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground disabled:opacity-40"
+              :disabled="aiReplyLoading"
+              @click="runAiReply(preset)"
+            >
+              {{ preset.slice(0, 6) }}
+            </button>
+            <Loader2 v-if="aiReplyLoading" class="size-3 animate-spin text-muted-foreground" />
+            <span v-if="aiReplyError" class="text-[11px] text-destructive">{{ aiReplyError }}</span>
+          </div>
           <textarea
             ref="quickReplyInputRef"
             v-model="quickReplyText"
@@ -749,6 +987,94 @@ async function downloadBlob(url: string, fallbackFilename: string) {
         </div>
       </div>
     </div>
+
+    <!-- AI Attachment Summary / Q&A / Check Dialog -->
+    <Dialog :open="Boolean(aiAttachmentTarget)" @update:open="(open) => { if (!open) aiAttachmentTarget = null }">
+      <DialogContent class="max-w-2xl rounded-2xl">
+        <DialogHeader>
+          <DialogTitle class="flex items-center gap-2 text-base">
+            <Sparkles class="size-4 text-amber-600 dark:text-amber-400" />
+            <span class="truncate">{{ aiAttachmentTarget?.filename || '附件 AI 分析' }}</span>
+          </DialogTitle>
+          <DialogDescription>支持对附件进行 AI 总结、多轮问答与内容检查</DialogDescription>
+        </DialogHeader>
+
+        <div class="flex items-end gap-5 border-b border-border/70">
+          <button
+            type="button"
+            class="-mb-px border-b-2 pb-2 text-xs font-medium transition-colors"
+            :class="aiAttachmentTab === 'summary' ? 'border-foreground text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'"
+            @click="runAiAttachmentAnalyze('summary')"
+          >
+            AI 文件总结
+          </button>
+          <button
+            type="button"
+            class="-mb-px border-b-2 pb-2 text-xs font-medium transition-colors"
+            :class="aiAttachmentTab === 'qa' ? 'border-foreground text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'"
+            @click="aiAttachmentTab = 'qa'"
+          >
+            AI 文件问答
+          </button>
+          <button
+            type="button"
+            class="-mb-px border-b-2 pb-2 text-xs font-medium transition-colors"
+            :class="aiAttachmentTab === 'check' ? 'border-foreground text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'"
+            @click="runAiAttachmentAnalyze('check')"
+          >
+            AI 文件检查
+          </button>
+        </div>
+
+        <div v-if="aiAttachmentError" class="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {{ aiAttachmentError }}
+        </div>
+        <div v-if="aiAttachmentNote" class="text-[11px] text-muted-foreground">{{ aiAttachmentNote }}</div>
+
+        <div v-if="aiAttachmentTab !== 'qa'" class="max-h-[45dvh] overflow-y-auto rounded-xl bg-[var(--lumina-sheet-subtle)] p-3.5 text-xs leading-relaxed text-foreground whitespace-pre-wrap">
+          <div v-if="aiAttachmentLoading" class="flex items-center gap-2 text-muted-foreground">
+            <Loader2 class="size-4 animate-spin" />
+            <span>正在分析附件内容...</span>
+          </div>
+          <template v-else>{{ aiAttachmentAnswer || '暂无分析结果' }}</template>
+        </div>
+
+        <div v-else class="flex flex-col gap-3">
+          <div class="max-h-[38dvh] space-y-2.5 overflow-y-auto rounded-xl bg-[var(--lumina-sheet-subtle)] p-3.5 text-xs">
+            <div v-if="!aiAttachmentHistory.length" class="text-muted-foreground">
+              针对此附件输入任意问题，例如：“这份文档里的总金额和交付日期是什么？”
+            </div>
+            <div
+              v-for="(msg, idx) in aiAttachmentHistory"
+              :key="idx"
+              class="rounded-lg px-3 py-2 whitespace-pre-wrap leading-relaxed"
+              :class="msg.role === 'user' ? 'ml-8 bg-primary text-primary-foreground' : 'mr-8 bg-[var(--lumina-sheet)] text-foreground'"
+            >
+              {{ msg.content }}
+            </div>
+            <div v-if="aiAttachmentLoading" class="flex items-center gap-2 text-muted-foreground">
+              <Loader2 class="size-3.5 animate-spin" />
+              <span>思考中...</span>
+            </div>
+          </div>
+          <form class="flex gap-2" @submit.prevent="runAiAttachmentAnalyze('qa')">
+            <Input
+              v-model="aiAttachmentQuestion"
+              class="h-9 flex-1 rounded-[9px] text-xs"
+              placeholder="输入关于此附件的问题..."
+              :disabled="aiAttachmentLoading"
+            />
+            <button
+              type="submit"
+              class="inline-flex h-9 shrink-0 items-center rounded-[9px] bg-primary px-3.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
+              :disabled="aiAttachmentLoading || !aiAttachmentQuestion.trim()"
+            >
+              提问
+            </button>
+          </form>
+        </div>
+      </DialogContent>
+    </Dialog>
 
     <!-- Attachment Preview Dialog -->
     <Dialog :open="Boolean(previewAttachment)" @update:open="(open) => { if (!open) closePreviewAttachment() }">

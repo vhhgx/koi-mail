@@ -17,6 +17,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Sparkles,
   Users,
   X,
 } from 'lucide-vue-next'
@@ -116,6 +117,7 @@ type SectionId =
   | 'groups'
   | 'authorizations'
   | 'agents'
+  | 'ai'
   | 'audit'
   | 'sessions'
   | 'retry'
@@ -384,6 +386,7 @@ const sections = [
   { id: 'authorizations', group: '团队与权限', label: '授权总览', description: '按用户或邮箱查看权限', icon: ShieldCheck },
   { id: 'sessions', group: '团队与权限', label: '登录会话', description: '活跃设备与强制下线', icon: Users },
   { id: 'agents', group: 'Agent 平台', label: 'Agent 与 MCP', description: 'API key、MCP、确认操作', icon: Bot },
+  { id: 'ai', group: 'Agent 平台', label: 'AI 助手', description: 'API URL、Key 与模型选择', icon: Sparkles },
   { id: 'system', group: '系统与运维', label: '系统设置', description: '同步、安全、附件、Agent', icon: Settings },
   { id: 'health', group: '系统与运维', label: '账号健康', description: 'IMAP、SMTP、队列状态', icon: HeartPulse },
   { id: 'retry', group: '系统与运维', label: '重试任务', description: '同步和发信失败重试', icon: FileText },
@@ -994,6 +997,7 @@ function normalizeSectionId(value: unknown): SectionId {
     'groups',
     'authorizations',
     'agents',
+    'ai',
     'audit',
     'sessions',
     'retry',
@@ -1740,6 +1744,7 @@ function normalizeSectionId(value: unknown): SectionId {
         <UserGroupsPanel v-else-if="activeSection === 'groups'" />
         <AuthorizationsPanel v-else-if="activeSection === 'authorizations'" />
         <AgentManagementPanel v-else-if="activeSection === 'agents'" />
+        <AiSettingsPanel v-else-if="activeSection === 'ai'" />
         <AuditLogsPanel v-else-if="activeSection === 'audit'" />
         <SessionsPanel v-else-if="activeSection === 'sessions'" />
         <RetryJobsPanel v-else-if="activeSection === 'retry'" />

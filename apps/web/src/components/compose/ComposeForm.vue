@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { AlertCircle, CheckCircle2, Download, Eye, Loader2, Mail, Paperclip, RotateCcw, Send, ShieldAlert, Upload, X } from 'lucide-vue-next'
-import { formatAccountStatus } from '~/composables/useMailFormatters'
-import { formatAttachmentSize } from '~/composables/useMailFormatters'
+import { AlertCircle, CheckCircle2, Download, Eye, Loader2, Mail, Paperclip, RotateCcw, Send, ShieldAlert, Sparkles, Upload, X } from 'lucide-vue-next'
+import { formatAccountStatus, formatAttachmentSize, getErrorMessage } from '~/composables/useMailFormatters'
 import RichTextEditor from './RichTextEditor.vue'
 import type { AccountSummary, ComposeState, ContactItem, MailSignatureItem, MailTemplateItem } from '~/types/mail'
 
@@ -365,6 +364,75 @@ function attachmentPreviewLabel(attachment: ComposeState['attachments'][number])
   if (attachment.previewStatus === 'unavailable') return 'PDF 内容不可预览'
   return 'PDF'
 }
+
+// ── AI Compose Assistant (Write / Polish / English / Translate / Attachment Check) ──
+const showAiAssistant = ref(false)
+const aiMode = ref<'compose' | 'polish' | 'english' | 'translate'>('compose')
+const aiPrompt = ref('')
+const aiTone = ref('专业简洁')
+const aiTargetLanguage = ref('英文')
+const aiLoading = ref(false)
+const aiError = ref('')
+const aiResult = ref<{ subject: string; text: string; notes: string } | null>(null)
+
+const aiCheckAttachmentId = ref<string | null>(null)
+const aiCheckResult = ref<{ filename: string; answer: string } | null>(null)
+const aiCheckError = ref('')
+
+async function runAiCompose() {
+  aiLoading.value = true
+  aiError.value = ''
+  try {
+    const res = await $fetch<{ result: { subject: string; text: string; notes: string } }>('/api/ai/compose', {
+      method: 'POST',
+      body: {
+        mode: aiMode.value,
+        prompt: aiPrompt.value.trim(),
+        tone: aiTone.value,
+        targetLanguage: aiTargetLanguage.value,
+        subject: compose.value.subject,
+        bodyText: compose.value.bodyText,
+      },
+    })
+    aiResult.value = res.result
+  } catch (error) {
+    aiError.value = getErrorMessage(error)
+  } finally {
+    aiLoading.value = false
+  }
+}
+
+function applyAiComposeResult() {
+  if (!aiResult.value) return
+  if (aiResult.value.subject) {
+    compose.value.subject = aiResult.value.subject
+  }
+  compose.value.bodyText = aiResult.value.text
+  compose.value.bodyHtml = textToHtml(aiResult.value.text)
+  aiResult.value = null
+  showAiAssistant.value = false
+}
+
+async function runAiAttachmentCheck(attachment: ComposeState['attachments'][number]) {
+  if (!attachment.id) return
+  aiCheckAttachmentId.value = attachment.id
+  aiCheckError.value = ''
+  aiCheckResult.value = null
+  try {
+    const res = await $fetch<{ result: { filename: string; answer: string } }>(`/api/ai/attachment/${attachment.id}/analyze`, {
+      method: 'POST',
+      body: {
+        action: 'check',
+        emailContext: compose.value.bodyText,
+      },
+    })
+    aiCheckResult.value = res.result
+  } catch (error) {
+    aiCheckError.value = getErrorMessage(error)
+  } finally {
+    aiCheckAttachmentId.value = null
+  }
+}
 </script>
 
 <template>
@@ -531,6 +599,97 @@ function attachmentPreviewLabel(attachment: ComposeState['attachments'][number])
           插入
         </button>
       </div>
+
+      <button
+        type="button"
+        class="ml-auto inline-flex h-7 items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-500/15 dark:text-amber-200"
+        @click="showAiAssistant = !showAiAssistant"
+      >
+        <Sparkles class="size-3.5" />
+        <span>AI 写作助手</span>
+      </button>
+    </div>
+
+    <!-- Collapsible AI Compose / Polish / English / Translate Drawer -->
+    <div v-if="showAiAssistant" class="shrink-0 border-b border-border/60 bg-[var(--lumina-sheet-subtle)] px-5 py-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-1 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] p-0.5">
+          <button
+            v-for="tab in [
+              { id: 'compose', label: 'AI 撰写' },
+              { id: 'polish', label: 'AI 优化' },
+              { id: 'english', label: '英文优化' },
+              { id: 'translate', label: 'AI 翻译' },
+            ] as const"
+            :key="tab.id"
+            type="button"
+            class="h-6 rounded-md px-2.5 text-xs font-medium transition-colors"
+            :class="aiMode === tab.id ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'"
+            @click="aiMode = tab.id; aiError = ''; aiResult = null"
+          >
+            {{ tab.label }}
+          </button>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <select
+            v-if="aiMode !== 'translate'"
+            v-model="aiTone"
+            class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-xs text-foreground"
+          >
+            <option value="专业简洁">专业简洁</option>
+            <option value="正式商务">正式商务</option>
+            <option value="友好亲切">友好亲切</option>
+            <option value="委婉克制">委婉克制</option>
+          </select>
+          <select
+            v-else
+            v-model="aiTargetLanguage"
+            class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-xs text-foreground"
+          >
+            <option value="英文">翻译为英文</option>
+            <option value="简体中文">翻译为中文</option>
+            <option value="日文">翻译为日文</option>
+            <option value="韩文">翻译为韩文</option>
+          </select>
+          <button type="button" class="rounded p-1 text-muted-foreground hover:text-foreground" @click="showAiAssistant = false">
+            <X class="size-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div class="mt-2.5 flex gap-2">
+        <Input
+          v-model="aiPrompt"
+          class="h-8 flex-1 rounded-[9px] bg-[var(--lumina-sheet)] text-xs"
+          :placeholder="aiMode === 'compose' ? '输入邮件要点（如：通知客户周五前确认报价单）' : aiMode === 'translate' ? '可选补充要求（如：保留专有名词）' : '可选优化要求（如：更精简 / 更有说服力）'"
+          @keydown.enter.prevent="runAiCompose"
+        />
+        <button
+          type="button"
+          class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[9px] bg-primary px-3.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
+          :disabled="aiLoading"
+          @click="runAiCompose"
+        >
+          <Loader2 v-if="aiLoading" class="size-3.5 animate-spin" />
+          <Sparkles v-else class="size-3.5" />
+          <span>{{ aiLoading ? '生成中...' : '生成' }}</span>
+        </button>
+      </div>
+
+      <div v-if="aiError" class="mt-2 text-xs text-destructive">{{ aiError }}</div>
+
+      <div v-if="aiResult" class="mt-2.5 rounded-xl border border-border/70 bg-[var(--lumina-sheet)] p-3 text-xs">
+        <div v-if="aiResult.subject" class="font-semibold text-foreground">建议主题：{{ aiResult.subject }}</div>
+        <div class="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap leading-relaxed text-foreground/90">{{ aiResult.text }}</div>
+        <div v-if="aiResult.notes" class="mt-2 rounded-lg bg-[var(--lumina-sheet-subtle)] px-2.5 py-1.5 text-[11px] text-muted-foreground">
+          {{ aiResult.notes }}
+        </div>
+        <div class="mt-2.5 flex justify-end gap-2">
+          <button type="button" class="h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground" @click="aiResult = null">放弃</button>
+          <button type="button" class="h-7 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground" @click="applyAiComposeResult">应用到邮件</button>
+        </div>
+      </div>
     </div>
 
     <!-- Scrollable Body Editor + Attachments -->
@@ -615,6 +774,18 @@ function attachmentPreviewLabel(attachment: ComposeState['attachments'][number])
               </div>
             </div>
             <div class="flex shrink-0 items-center gap-1">
+              <button
+                v-if="attachment.id && attachment.status === 'saved'"
+                type="button"
+                class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-amber-600 hover:bg-muted dark:text-amber-400"
+                title="AI 文件检查"
+                aria-label="AI 文件检查"
+                :disabled="aiCheckAttachmentId === attachment.id"
+                @click="runAiAttachmentCheck(attachment)"
+              >
+                <Loader2 v-if="aiCheckAttachmentId === attachment.id" class="h-4 w-4 animate-spin" />
+                <Sparkles v-else class="h-4 w-4" />
+              </button>
               <a
                 v-if="attachment.id && attachment.status === 'saved' && canPreviewComposeAttachment(attachment)"
                 :href="`/api/attachments/${attachment.id}?preview=1`"
@@ -659,6 +830,18 @@ function attachmentPreviewLabel(attachment: ComposeState['attachments'][number])
               </Button>
             </div>
           </div>
+        </div>
+        <div v-if="aiCheckError" class="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {{ aiCheckError }}
+        </div>
+        <div v-if="aiCheckResult" class="rounded-xl border border-amber-500/25 bg-amber-500/[0.06] p-3 text-xs">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-amber-800 dark:text-amber-200">AI 文件检查：{{ aiCheckResult.filename }}</span>
+            <button type="button" class="rounded p-0.5 text-muted-foreground hover:text-foreground" @click="aiCheckResult = null">
+              <X class="size-3.5" />
+            </button>
+          </div>
+          <div class="mt-1.5 whitespace-pre-wrap leading-relaxed text-foreground/90">{{ aiCheckResult.answer }}</div>
         </div>
       </div>
     </div>
