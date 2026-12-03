@@ -37,7 +37,27 @@ function getEmailBodyStyles(dark: boolean) {
     table { max-width: 100%; border-collapse: collapse; }
     table, tbody, thead, tfoot, tr { box-sizing: border-box; }
     td, th { max-width: min(680px, 92vw); vertical-align: top; overflow-wrap: anywhere; }
-    blockquote { margin: 1.1rem 0; padding-left: 1rem; border-left: 2px solid ${quoteBorder}; color: ${quote}; }
+    blockquote { margin: 0.85rem 0; padding: 0.15rem 0 0.15rem 0.9rem; border-left: 2px solid ${quoteBorder}; color: ${quote}; font-size: 13.5px; line-height: 1.65; }
+    blockquote p { margin: 0 0 0.65rem; }
+    blockquote p:last-child { margin-bottom: 0; }
+    .lumina-quote-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0.5rem 0;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid ${quoteBorder};
+      background: ${dark ? 'rgba(255,255,255,0.06)' : 'rgba(24,22,18,0.045)'};
+      color: ${quote};
+      font: 500 12px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "PingFang SC", sans-serif;
+      cursor: pointer;
+    }
+    .lumina-quote-toggle:hover {
+      color: ${fg};
+      background: ${dark ? 'rgba(255,255,255,0.1)' : 'rgba(24,22,18,0.08)'};
+    }
+    .lumina-quote-collapsed { display: none !important; }
     pre, code { white-space: pre-wrap; overflow-wrap: anywhere; }
     pre { max-width: 100%; overflow-x: auto; }
     [width] { max-width: 100%; }
@@ -48,6 +68,49 @@ function getEmailBodyStyles(dark: boolean) {
   `
 }
 
+function enhanceQuotedBlocks(container: HTMLElement) {
+  // 1. Clean legacy redundant leading "> " prefixes inside blockquotes
+  const quotes = Array.from(container.querySelectorAll('blockquote'))
+  for (const quote of quotes) {
+    const walker = document.createTreeWalker(quote, NodeFilter.SHOW_TEXT)
+    let node: Node | null
+    while ((node = walker.nextNode())) {
+      const value = node.nodeValue || ''
+      if (/^\s*>\s?/.test(value)) {
+        node.nodeValue = value.replace(/^(\s*)>\s?/gm, '$1')
+      }
+    }
+  }
+
+  // 2. Make top-level long quoted replies collapsible like Gmail/Apple Mail
+  const topLevelQuotes = Array.from(container.querySelectorAll('blockquote, .gmail_quote')).filter((el) => {
+    let parent = el.parentElement
+    while (parent && parent !== container) {
+      if (parent.matches('blockquote, .gmail_quote')) return false
+      parent = parent.parentElement
+    }
+    return true
+  })
+
+  for (const quote of topLevelQuotes) {
+    const textLen = (quote.textContent || '').trim().length
+    if (textLen < 120) continue
+
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'lumina-quote-toggle'
+    button.textContent = '··· 显示引用内容'
+    quote.classList.add('lumina-quote-collapsed')
+
+    button.addEventListener('click', () => {
+      const collapsed = quote.classList.toggle('lumina-quote-collapsed')
+      button.textContent = collapsed ? '··· 显示引用内容' : '收起引用内容'
+    })
+
+    quote.parentNode?.insertBefore(button, quote)
+  }
+}
+
 function renderEmailBody() {
   if (!host.value) return
   shadowRoot ||= host.value.attachShadow({ mode: 'open' })
@@ -56,6 +119,10 @@ function renderEmailBody() {
     FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form'],
   })
   shadowRoot.innerHTML = `<style>${getEmailBodyStyles(isDark.value)}</style><div class="email-document">${cleanHtml}</div>`
+  const docEl = shadowRoot.querySelector('.email-document')
+  if (docEl instanceof HTMLElement) {
+    enhanceQuotedBlocks(docEl)
+  }
 }
 
 onMounted(renderEmailBody)

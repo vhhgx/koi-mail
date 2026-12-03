@@ -76,7 +76,19 @@ export function useCompose() {
   const recoveryConflict = ref<ComposeRecoveryConflict | null>(null)
   const retryableAttachmentFiles = new Map<string, File>()
   const restoredRecoverySnapshot = readComposeRecoverySnapshot()
-  if (restoredRecoverySnapshot && !route.query.draftId && !route.query.replyTo) {
+  if (route.query.aiDraft === '1' && import.meta.client) {
+    try {
+      const rawAiDraft = sessionStorage.getItem('lumina-ai-draft')
+      if (rawAiDraft) {
+        const parsed = JSON.parse(rawAiDraft) as { subject?: string; bodyText?: string }
+        compose.value.subject = parsed.subject || ''
+        compose.value.bodyText = parsed.bodyText || ''
+        compose.value.bodyHtml = textToHtml(parsed.bodyText || '')
+        sessionStorage.removeItem('lumina-ai-draft')
+        appliedDefaultSignatureKey.value = 'ai-draft'
+      }
+    } catch {}
+  } else if (restoredRecoverySnapshot && !route.query.draftId && !route.query.replyTo) {
     composeAccountId.value = restoredRecoverySnapshot.composeAccountId
     selectedAccountId.value = restoredRecoverySnapshot.selectedAccountId
     pendingRecoverySnapshot.value = restoredRecoverySnapshot
@@ -205,10 +217,15 @@ export function useCompose() {
       const subject = email.subject.toLowerCase().startsWith('re:')
         ? email.subject
         : `Re: ${email.subject}`
-      const quotedBody = (email.bodyText || email.snippet || '').trim()
-        .split('\n')
-        .map((line) => `> ${line}`)
-        .join('\n')
+      const cleanedQuoteText = (email.bodyText || email.snippet || '')
+        .replace(/\r\n?/g, '\n')
+        .replace(/\[https?:\/\/[^\]]+\](https?:\/\/\S+)/gi, '$1')
+        .replace(/^[ \t]*[-_=]{6,}[ \t]*$/gm, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+      const quotedBodyText = cleanedQuoteText
+        ? cleanedQuoteText.split('\n').map((line) => (line.trim() ? `> ${line}` : '>')).join('\n')
+        : ''
       const quotedHeader = `${formatEmailDate(email.date)}，${email.fromName ?? email.fromAddress} 写道：`
 
       composeAccountId.value = email.accountId
@@ -219,8 +236,10 @@ export function useCompose() {
         cc: '',
         bcc: '',
         subject,
-        bodyText: quotedBody ? `\n\n${quotedHeader}\n${quotedBody}` : '',
-        bodyHtml: quotedBody ? `<p>${escapeHtml(quotedHeader)}</p><blockquote>${escapeHtml(quotedBody).replace(/\n/g, '<br>')}</blockquote>` : '',
+        bodyText: quotedBodyText ? `\n\n${quotedHeader}\n${quotedBodyText}` : '',
+        bodyHtml: cleanedQuoteText
+          ? `<p></p><p>${escapeHtml(quotedHeader)}</p><blockquote>${textToHtml(cleanedQuoteText)}</blockquote>`
+          : '',
         attachments: [],
         inReplyTo: email.messageId,
         references: email.messageId ? [email.messageId] : [],

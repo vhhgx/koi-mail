@@ -34,6 +34,7 @@ type ManagedUser = {
 }
 
 const notice = ref('')
+const noticeIsError = ref(false)
 const newUser = ref({
   email: '',
   displayName: '',
@@ -64,13 +65,16 @@ function permissionFor(user: ManagedUser | typeof newUser.value, accountId: stri
 
 async function createUser() {
   notice.value = ''
+  noticeIsError.value = false
   if (!newUser.value.email.trim()) {
-    notice.value = '请输入用户邮箱'
-    return
+    notice.value = '请输入用户邮箱或用户名'
+    noticeIsError.value = true
+    return false
   }
   if (!newUser.value.password) {
     notice.value = '请输入初始密码'
-    return
+    noticeIsError.value = true
+    return false
   }
   try {
     await $fetch('/api/admin/users', {
@@ -82,14 +86,20 @@ async function createUser() {
     })
     newUser.value = { email: '', displayName: '', password: '', role: 'user', status: 'active', permissions: [] }
     notice.value = '用户已创建'
+    noticeIsError.value = false
+    showCreateUser.value = false
     await refreshUsers()
+    return true
   } catch (error) {
     notice.value = getErrorMessage(error)
+    noticeIsError.value = true
+    return false
   }
 }
 
 async function saveUser(user: ManagedUser) {
   notice.value = ''
+  noticeIsError.value = false
   try {
     await $fetch(`/api/admin/users/${user.id}`, {
       method: 'PATCH',
@@ -107,28 +117,23 @@ async function saveUser(user: ManagedUser) {
     await refreshUsers()
   } catch (error) {
     notice.value = getErrorMessage(error)
+    noticeIsError.value = true
   }
 }
 
 async function deleteUser(user: ManagedUser) {
   notice.value = ''
+  noticeIsError.value = false
   try {
     await $fetch(`/api/admin/users/${user.id}`, { method: 'DELETE' })
     notice.value = '用户已删除'
     await refreshUsers()
   } catch (error) {
     notice.value = getErrorMessage(error)
+    noticeIsError.value = true
   }
 }
 
-function getErrorMessage(error: unknown) {
-  if (error && typeof error === 'object' && 'data' in error) {
-    const data = (error as { data?: { statusMessage?: string, message?: string } }).data
-    return data?.statusMessage || data?.message || '操作失败'
-  }
-  if (error instanceof Error) return error.message
-  return '操作失败'
-}
 const showCreateUser = ref(false)
 const expandedUserId = ref<string | null>(null)
 
@@ -139,7 +144,13 @@ function toggleUserExpand(id: string) {
 
 <template>
   <div class="flex flex-col gap-5">
-    <div v-if="notice" class="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-700 dark:text-blue-300">
+    <div
+      v-if="notice"
+      class="rounded-xl border px-3.5 py-2.5 text-xs"
+      :class="noticeIsError
+        ? 'border-destructive/30 bg-destructive/10 text-destructive'
+        : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'"
+    >
       {{ notice }}
     </div>
 
@@ -196,7 +207,7 @@ function toggleUserExpand(id: string) {
 
       <div class="flex justify-end gap-2">
         <button type="button" class="h-8 rounded-[9px] px-3 text-xs text-muted-foreground hover:bg-black/[0.045]" @click="showCreateUser = false">取消</button>
-        <button type="button" class="h-8 rounded-[9px] bg-primary px-4 text-xs font-medium text-primary-foreground" @click="createUser().then(() => { showCreateUser = false })">创建用户</button>
+        <button type="button" class="h-8 rounded-[9px] bg-primary px-4 text-xs font-medium text-primary-foreground" @click="createUser">创建用户</button>
       </div>
     </section>
 
