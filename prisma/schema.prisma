@@ -424,10 +424,19 @@ model Contact {
   scope       String    @default("personal") // personal, shared
   email       String
   displayName String?
+  alias       String?
+  avatar      String?
   company     String?
   notes       String?
-  labelsJson  String    @default("[]")
-  source      String    @default("manual") // manual, history
+  labelsJson            String    @default("[]")
+  aliasesJson           String    @default("[]")
+  isBlocked             Boolean   @default(false)
+  preferredLanguage     String?
+  autoTranslateIncoming Boolean   @default(false)
+  autoTranslateReply    Boolean   @default(false)
+  autoExtractTasks      Boolean   @default(false)
+  preSendGuard          Boolean   @default(false)
+  source                String    @default("manual") // manual, history
   lastSeenAt  DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -582,9 +591,17 @@ model Email {
   remoteImagesJson String  @default("[]")
   cidImagesJson    String  @default("[]")
 
-  snippet  String?
-  bodyText String?
-  bodyHtml String?
+  snippet           String?
+  bodyText          String?
+  bodyHtml          String?
+  translatedSubject String?
+  translatedText    String?
+  translatedLang    String?
+  translatedAt      DateTime?
+  snoozedUntil      DateTime?
+  unsubscribeUrl    String?
+  unsubscribeMailto String?
+  authSummaryJson   String?
 
   agentTicketStatus       String?
   agentTicketAssignee     String?
@@ -668,9 +685,12 @@ model SentMessage {
   bodyText  String?
   bodyHtml  String?
   messageId String?
-  status    String   @default("sent")
-  error     String?
-  sentAt    DateTime @default(now())
+  status         String    @default("sent")
+  error          String?
+  sentAt         DateTime  @default(now())
+  scheduledAt    DateTime?
+  followUpAt     DateTime?
+  followUpStatus String?   // pending, replied, dismissed
 
   account     Account          @relation(fields: [accountId], references: [id], onDelete: Cascade)
   attachments MailAttachment[]
@@ -754,4 +774,40 @@ model MailAttachment {
   @@index([draftMessageId])
   @@index([accountId, source, contentHash])
   @@index([scanStatus])
+}
+
+model MailTask {
+  id            String    @id @default(cuid())
+  userId        String
+  title         String
+  status        String    @default("pending") // pending, done
+  dueAt         DateTime?
+  priority      String    @default("normal") // high, normal, low
+  sourceEmailId String?
+  senderEmail   String?
+  notes         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([userId, status, createdAt(sort: Desc)])
+  @@index([userId, sourceEmailId])
+}
+
+model MailEvent {
+  id            String    @id @default(cuid())
+  userId        String
+  title         String
+  startAt       DateTime
+  endAt         DateTime?
+  location      String?
+  meetingUrl    String?
+  attendeesJson String    @default("[]")
+  sourceEmailId String?
+  senderEmail   String?
+  notes         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([userId, startAt(sort: Asc)])
+  @@index([userId, sourceEmailId])
 }

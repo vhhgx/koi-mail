@@ -8,6 +8,10 @@ export type AiConfigStored = {
   baseUrl: string
   apiKey: string
   model: string
+  defaultTranslateLang: string
+  defaultReplyTone: string
+  personalContext: string
+  dailyAutoLimit: number
 }
 
 export type AiConfigPublic = {
@@ -16,6 +20,11 @@ export type AiConfigPublic = {
   baseUrl: string
   hasApiKey: boolean
   model: string
+  defaultTranslateLang: string
+  defaultReplyTone: string
+  personalContext: string
+  dailyAutoLimit: number
+  todayAutoCount: number
 }
 
 const LEGACY_AI_SETTING_KEYS = {
@@ -23,6 +32,10 @@ const LEGACY_AI_SETTING_KEYS = {
   baseUrl: 'ai.baseUrl',
   apiKeyEncrypted: 'ai.apiKeyEncrypted',
   model: 'ai.model',
+  defaultTranslateLang: 'ai.defaultTranslateLang',
+  defaultReplyTone: 'ai.defaultReplyTone',
+  personalContext: 'ai.personalContext',
+  dailyAutoLimit: 'ai.dailyAutoLimit',
 } as const
 
 function getAiSettingKeys(userId?: string) {
@@ -34,7 +47,48 @@ function getAiSettingKeys(userId?: string) {
     baseUrl: `ai.user.${userId}.baseUrl`,
     apiKeyEncrypted: `ai.user.${userId}.apiKeyEncrypted`,
     model: `ai.user.${userId}.model`,
+    defaultTranslateLang: `ai.user.${userId}.defaultTranslateLang`,
+    defaultReplyTone: `ai.user.${userId}.defaultReplyTone`,
+    personalContext: `ai.user.${userId}.personalContext`,
+    dailyAutoLimit: `ai.user.${userId}.dailyAutoLimit`,
   } as const
+}
+
+function getTodayDateStamp() {
+  const now = new Date()
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}
+
+export async function getTodayAutoAiCount(userId?: string): Promise<number> {
+  if (!userId) return 0
+  const row = await prisma.systemSetting.findUnique({ where: { key: `ai.user.${userId}.autoUsage` } })
+  if (!row?.value) return 0
+  try {
+    const parsed = JSON.parse(row.value) as { date?: string; count?: number }
+    return parsed.date === getTodayDateStamp() && typeof parsed.count === 'number' ? parsed.count : 0
+  } catch {
+    return 0
+  }
+}
+
+export async function consumeAutoAiQuota(
+  userId?: string,
+  options?: { fallbackLegacy?: boolean },
+): Promise<{ allowed: boolean; count: number; limit: number }> {
+  const cfg = await getAiConfigStored(userId, options)
+  const limit = cfg.dailyAutoLimit
+  if (!userId) return { allowed: true, count: 0, limit }
+  const count = await getTodayAutoAiCount(userId)
+  if (limit > 0 && count >= limit) {
+    return { allowed: false, count, limit }
+  }
+  const nextCount = count + 1
+  await prisma.systemSetting.upsert({
+    where: { key: `ai.user.${userId}.autoUsage` },
+    create: { key: `ai.user.${userId}.autoUsage`, value: JSON.stringify({ date: getTodayDateStamp(), count: nextCount }) },
+    update: { value: JSON.stringify({ date: getTodayDateStamp(), count: nextCount }) },
+  })
+  return { allowed: true, count: nextCount, limit }
 }
 
 function normalizeBaseUrl(raw: string) {
@@ -76,7 +130,16 @@ export async function getAiConfigStored(
   let rows = await prisma.systemSetting.findMany({
     where: { key: { in: Object.values(keys) } },
   })
-  let activeKeys: { enabled: string; baseUrl: string; apiKeyEncrypted: string; model: string } = keys
+  let activeKeys: {
+    enabled: string
+    baseUrl: string
+    apiKeyEncrypted: string
+    model: string
+    defaultTranslateLang: string
+    defaultReplyTone: string
+    personalContext: string
+    dailyAutoLimit: string
+  } = keys
 
   // Backward compatibility: if an admin has not yet saved a user-scoped config, read legacy global keys.
   if (userId && !rows.length && options?.fallbackLegacy) {
@@ -96,11 +159,16 @@ export async function getAiConfigStored(
       apiKey = ''
     }
   }
+  const parsedLimit = Number(map.get(activeKeys.dailyAutoLimit))
   return {
     enabled: map.get(activeKeys.enabled) === 'true',
     baseUrl: map.get(activeKeys.baseUrl) || '',
     apiKey,
     model: map.get(activeKeys.model) || '',
+    defaultTranslateLang: map.get(activeKeys.defaultTranslateLang) || '简体中文',
+    defaultReplyTone: map.get(activeKeys.defaultReplyTone) || '专业简洁',
+    personalContext: map.get(activeKeys.personalContext) || '',
+    dailyAutoLimit: Number.isFinite(parsedLimit) && parsedLimit >= 0 ? Math.floor(parsedLimit) : 50,
   }
 }
 
@@ -108,7 +176,10 @@ export async function getAiConfigPublic(
   userId?: string,
   options?: { fallbackLegacy?: boolean },
 ): Promise<AiConfigPublic> {
-  const cfg = await getAiConfigStored(userId, options)
+  const [cfg, todayAutoCount] = await Promise.all([
+    getAiConfigStored(userId, options),
+    getTodayAutoAiCount(userId),
+  ])
   const configured = Boolean(cfg.baseUrl && cfg.apiKey && cfg.model)
   return {
     enabled: cfg.enabled,
@@ -116,6 +187,11 @@ export async function getAiConfigPublic(
     baseUrl: cfg.baseUrl,
     hasApiKey: Boolean(cfg.apiKey),
     model: cfg.model,
+    defaultTranslateLang: cfg.defaultTranslateLang,
+    defaultReplyTone: cfg.defaultReplyTone,
+    personalContext: cfg.personalContext,
+    dailyAutoLimit: cfg.dailyAutoLimit,
+    todayAutoCount,
   }
 }
 
@@ -126,6 +202,10 @@ export async function saveAiConfig(
     apiKey?: string
     clearApiKey?: boolean
     model?: string
+    defaultTranslateLang?: string
+    defaultReplyTone?: string
+    personalContext?: string
+    dailyAutoLimit?: number
   },
   userId?: string,
   options?: { fallbackLegacy?: boolean },
@@ -137,11 +217,27 @@ export async function saveAiConfig(
     ? (input.baseUrl.trim() ? normalizeBaseUrl(input.baseUrl) : '')
     : current.baseUrl
   const nextModel = typeof input.model === 'string' ? input.model.trim() : current.model
+  const nextTranslateLang = typeof input.defaultTranslateLang === 'string' && input.defaultTranslateLang.trim()
+    ? input.defaultTranslateLang.trim().slice(0, 40)
+    : current.defaultTranslateLang
+  const nextReplyTone = typeof input.defaultReplyTone === 'string' && input.defaultReplyTone.trim()
+    ? input.defaultReplyTone.trim().slice(0, 80)
+    : current.defaultReplyTone
+  const nextPersonalContext = typeof input.personalContext === 'string'
+    ? input.personalContext.trim().slice(0, 1200)
+    : current.personalContext
+  const nextDailyAutoLimit = typeof input.dailyAutoLimit === 'number' && Number.isFinite(input.dailyAutoLimit) && input.dailyAutoLimit >= 0
+    ? Math.min(1000, Math.floor(input.dailyAutoLimit))
+    : current.dailyAutoLimit
 
   const updates: Array<{ key: string; value: string }> = [
     { key: keys.enabled, value: nextEnabled ? 'true' : 'false' },
     { key: keys.baseUrl, value: nextBaseUrl },
     { key: keys.model, value: nextModel },
+    { key: keys.defaultTranslateLang, value: nextTranslateLang },
+    { key: keys.defaultReplyTone, value: nextReplyTone },
+    { key: keys.personalContext, value: nextPersonalContext },
+    { key: keys.dailyAutoLimit, value: String(nextDailyAutoLimit) },
   ]
 
   if (input.clearApiKey) {
@@ -219,6 +315,62 @@ export async function fetchAvailableAiModels(
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
       throw new Error('获取模型列表超时（15 秒），请检查 Base URL 是否可达')
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function testAiConnection(
+  override: { baseUrl?: string; apiKey?: string; model?: string },
+  userId?: string,
+  options?: { fallbackLegacy?: boolean },
+): Promise<{ ok: boolean; latencyMs: number; model: string; preview: string }> {
+  const stored = await getAiConfigStored(userId, options)
+  const baseUrl = override.baseUrl?.trim() ? normalizeBaseUrl(override.baseUrl) : stored.baseUrl
+  const apiKey = override.apiKey?.trim() || stored.apiKey
+  const model = override.model?.trim() || stored.model
+  if (!baseUrl) throw new Error('请先填写 API Base URL')
+  if (!model) throw new Error('请先选择或输入模型名称')
+
+  const endpoint = resolveOpenAiEndpoint(baseUrl, '/chat/completions')
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    accept: 'application/json',
+  }
+  if (apiKey) headers.authorization = `Bearer ${apiKey}`
+
+  const startedAt = Date.now()
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 20_000)
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'user', content: 'Reply with OK only.' }],
+        max_tokens: 16,
+        temperature: 0,
+      }),
+      signal: controller.signal,
+    })
+    const text = await response.text()
+    if (!response.ok) {
+      throw new Error(`测试连接失败（HTTP ${response.status}）：${text.slice(0, 200)}`)
+    }
+    const parsed = JSON.parse(text) as { choices?: Array<{ message?: { content?: string } }> }
+    const preview = (parsed.choices?.[0]?.message?.content || 'OK').trim().slice(0, 60)
+    return {
+      ok: true,
+      latencyMs: Date.now() - startedAt,
+      model,
+      preview,
+    }
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error('测试连接超时（20 秒），请检查网络或 Base URL')
     }
     throw error
   } finally {

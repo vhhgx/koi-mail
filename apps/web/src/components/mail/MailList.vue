@@ -4,9 +4,11 @@ import {
   Archive,
   Check,
   CheckCheck,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Inbox,
+  Layers,
   List,
   Loader2,
   MailOpen,
@@ -14,6 +16,7 @@ import {
   PanelLeftOpen,
   Paperclip,
   PenLine,
+  Plus,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -24,8 +27,17 @@ import {
   X,
 } from 'lucide-vue-next'
 import { formatEmailDate } from '~/composables/useMailFormatters'
+import { showToast } from '~/composables/useToast'
 import { detectAccountProvider, getAccountCardLabel, getAccountSidebarLabel, resolveAccountColor } from '~/lib/account-appearance'
 import type { AccountSummary, EmailListItem, FolderItem } from '~/types/mail'
+
+type RollupRule = {
+  id: string
+  name: string
+  enabled: boolean
+  fromContains?: string
+  subjectContains?: string
+}
 
 type AdvancedFilters = {
   accountId: string
@@ -318,6 +330,21 @@ function folderLabel(folder: FolderItem) {
   return roleMap[folder.role ?? ''] ?? folder.name ?? folder.path
 }
 
+const SYSTEM_LIST_LABELS = new Set([
+  'inbox', 'archive', 'sent', 'drafts', 'trash', 'spam', 'junk', 'starred', 'agent assigned', 'important',
+  '收件箱', '归档', '已发送', '草稿箱', '草稿', '已删除', '垃圾邮件', '垃圾箱', '星标', '重要',
+])
+
+function visibleEmailLabels(labels?: string[]) {
+  if (!Array.isArray(labels) || !labels.length) return []
+  return labels.filter((label) => {
+    const trimmed = label.trim()
+    if (!trimmed) return false
+    const lower = trimmed.toLowerCase()
+    return !SYSTEM_LIST_LABELS.has(lower) && !lower.startsWith('assigned-source:') && !lower.startsWith('folder:')
+  })
+}
+
 function ticketStatusLabel(status?: string | null) {
   const statusMap: Record<string, string> = {
     open: '待处理',
@@ -340,6 +367,259 @@ function submitBatchTicketOperation() {
 
 const hasVisibleContent = computed(() => props.visibleEmails.length > 0)
 const isLoadingWithoutContent = computed(() => (props.accountsPending || props.emailsPending) && !hasVisibleContent.value)
+
+const rollupRules = ref<RollupRule[]>([])
+const expandedRollupIds = ref<Set<string>>(new Set())
+const showRollupModal = ref(false)
+const savingRollupRules = ref(false)
+const newRollupName = ref('')
+const newRollupFrom = ref('')
+const newRollupSubject = ref('')
+
+// Right-click context menu for email items
+const contextMenu = ref<{ x: number; y: number; email: EmailListItem } | null>(null)
+const contextNewRuleName = ref('')
+
+function getZoomScale(): number {
+  if (typeof window === 'undefined') return 1
+  const raw = getComputedStyle(document.documentElement).getPropertyValue('--lumina-font-scale').trim()
+  const parsed = Number.parseFloat(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1
+}
+
+function openEmailContextMenu(event: MouseEvent, email: EmailListItem) {
+  const scale = getZoomScale()
+  const menuW = 248
+  const menuH = 340
+  const vw = window.innerWidth / scale
+  const vh = window.innerHeight / scale
+  let x = event.clientX / scale
+  let y = event.clientY / scale
+  if (x + menuW > vw - 8) x = Math.max(8, vw - menuW - 8)
+  if (y + menuH > vh - 8) y = Math.max(8, vh - menuH - 8)
+  contextNewRuleName.value = ''
+  contextMenu.value = { x, y, email }
+}
+
+function closeContextMenu() {
+  contextMenu.value = null
+}
+
+function isEmailInRollupRule(email: EmailListItem, rule: RollupRule): boolean {
+  const addr = (email.fromAddress || '').toLowerCase()
+  if (!addr) return false
+  const tokens = (rule.fromContains || '').split(/[,，]/).map((s) => s.trim().toLowerCase()).filter(Boolean)
+  return tokens.includes(addr)
+}
+
+async function toggleEmailInRollupRule(email: EmailListItem, rule: RollupRule) {
+  const addr = (email.fromAddress || '').toLowerCase()
+  if (!addr) return
+  const tokens = (rule.fromContains || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean)
+  const exists = tokens.some((t) => t.toLowerCase() === addr)
+  const nextTokens = exists ? tokens.filter((t) => t.toLowerCase() !== addr) : [...tokens, addr]
+  const nextRules = rollupRules.value.map((r) =>
+    r.id === rule.id ? { ...r, enabled: true, fromContains: nextTokens.join(', ') || undefined } : r,
+  )
+  await saveRollupRules(nextRules)
+  closeContextMenu()
+}
+
+async function createRollupRuleForEmail(email: EmailListItem) {
+  const name = contextNewRuleName.value.trim()
+  const addr = (email.fromAddress || '').toLowerCase()
+  if (!name || !addr) {
+    showToast('请输入新聚合规则名称', { type: 'error' })
+    return
+  }
+  const next: RollupRule[] = [
+    ...rollupRules.value,
+    {
+      id: `rollup-${Date.now().toString(36)}`,
+      name,
+      enabled: true,
+      fromContains: addr,
+    },
+  ]
+  await saveRollupRules(next)
+  contextNewRuleName.value = ''
+  closeContextMenu()
+}
+
+async function loadRollupRules() {
+  try {
+    const res = await $fetch<{ rules: RollupRule[] }>('/api/rollup-rules')
+    rollupRules.value = res.rules || []
+  } catch {
+    // non-fatal
+  }
+}
+
+function handleExternalRollupSync() {
+  void loadRollupRules()
+}
+
+function handleGlobalKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && contextMenu.value) {
+    closeContextMenu()
+  }
+}
+
+onMounted(() => {
+  void loadRollupRules()
+  window.addEventListener('lumina:rollup-rules-updated', handleExternalRollupSync)
+  window.addEventListener('keydown', handleGlobalKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('lumina:rollup-rules-updated', handleExternalRollupSync)
+  window.removeEventListener('keydown', handleGlobalKeydown)
+})
+
+function matchesRollupRule(email: EmailListItem, rule: RollupRule): boolean {
+  const fromTokens = (rule.fromContains || '').split(/[,，]/).map((s) => s.trim().toLowerCase()).filter(Boolean)
+  const subjectTokens = (rule.subjectContains || '').split(/[,，]/).map((s) => s.trim().toLowerCase()).filter(Boolean)
+  if (!fromTokens.length && !subjectTokens.length) return false
+  const fromHaystack = `${email.fromAddress || ''} ${email.fromName || ''}`.toLowerCase()
+  const subjectHaystack = `${email.subject || ''}`.toLowerCase()
+  const fromHit = fromTokens.some((token) => fromHaystack.includes(token))
+  const subjectHit = subjectTokens.some((token) => subjectHaystack.includes(token))
+  return fromHit || subjectHit
+}
+
+type TimelineItem =
+  | { kind: 'bucket'; key: string; sortTime: number; latestDate: string; rule: RollupRule; emails: EmailListItem[]; unreadCount: number }
+  | { kind: 'email'; key: string; sortTime: number; email: EmailListItem }
+
+const rollupPartition = computed(() => {
+  const enabledRules = rollupRules.value.filter((r) => r.enabled)
+  if (props.groupBySender || props.mailboxView === 'sent' || !enabledRules.length) {
+    const timeline: TimelineItem[] = props.visibleEmails.map((email) => ({
+      kind: 'email',
+      key: email.id,
+      sortTime: new Date(email.date).getTime() || 0,
+      email,
+    }))
+    return {
+      buckets: [] as Array<{ rule: RollupRule; emails: EmailListItem[]; unreadCount: number; latestDate: string }>,
+      unbundled: props.visibleEmails,
+      timeline,
+    }
+  }
+  const bucketMap = new Map<string, EmailListItem[]>()
+  const unbundled: EmailListItem[] = []
+  for (const email of props.visibleEmails) {
+    const matched = enabledRules.find((rule) => matchesRollupRule(email, rule))
+    if (matched) {
+      const list = bucketMap.get(matched.id) ?? []
+      list.push(email)
+      bucketMap.set(matched.id, list)
+    } else {
+      unbundled.push(email)
+    }
+  }
+  const buckets = enabledRules
+    .map((rule) => {
+      const emails = (bucketMap.get(rule.id) ?? []).slice().sort(
+        (a, b) => (new Date(b.date).getTime() || 0) - (new Date(a.date).getTime() || 0),
+      )
+      const latestDate = emails[0]?.date ?? ''
+      return {
+        rule,
+        emails,
+        unreadCount: emails.filter((e) => !e.isRead).length,
+        latestDate,
+      }
+    })
+    .filter((b) => b.emails.length > 0)
+
+  const timeline: TimelineItem[] = [
+    ...buckets.map((b) => ({
+      kind: 'bucket' as const,
+      key: `bucket:${b.rule.id}`,
+      sortTime: new Date(b.latestDate).getTime() || 0,
+      latestDate: b.latestDate,
+      rule: b.rule,
+      emails: b.emails,
+      unreadCount: b.unreadCount,
+    })),
+    ...unbundled.map((email) => ({
+      kind: 'email' as const,
+      key: email.id,
+      sortTime: new Date(email.date).getTime() || 0,
+      email,
+    })),
+  ].sort((a, b) => b.sortTime - a.sortTime)
+
+  return { buckets, unbundled, timeline }
+})
+
+function toggleRollupExpand(ruleId: string) {
+  const next = new Set(expandedRollupIds.value)
+  if (next.has(ruleId)) next.delete(ruleId)
+  else next.add(ruleId)
+  expandedRollupIds.value = next
+}
+
+function markRollupBucketRead(emails: EmailListItem[]) {
+  const unread = emails.filter((e) => !e.isRead)
+  for (const email of unread) {
+    emit('emailOperation', email, 'mark-read')
+  }
+  if (unread.length) {
+    showToast(`已将 ${unread.length} 封聚合邮件标为已读`, { type: 'success' })
+  }
+}
+
+async function saveRollupRules(nextRules: RollupRule[]) {
+  savingRollupRules.value = true
+  try {
+    const res = await $fetch<{ rules: RollupRule[] }>('/api/rollup-rules', {
+      method: 'PUT',
+      body: { rules: nextRules },
+    })
+    rollupRules.value = res.rules || nextRules
+    showToast('低密度邮件聚合规则已保存', { type: 'success' })
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '保存聚合规则失败', { type: 'error' })
+  } finally {
+    savingRollupRules.value = false
+  }
+}
+
+async function toggleRollupRuleEnabled(ruleId: string, enabled: boolean) {
+  const next = rollupRules.value.map((r) => (r.id === ruleId ? { ...r, enabled } : r))
+  await saveRollupRules(next)
+}
+
+async function addRollupRule() {
+  const name = newRollupName.value.trim()
+  const fromContains = newRollupFrom.value.trim()
+  const subjectContains = newRollupSubject.value.trim()
+  if (!name || (!fromContains && !subjectContains)) {
+    showToast('请填写规则名称及至少一项匹配关键词', { type: 'error' })
+    return
+  }
+  const next: RollupRule[] = [
+    ...rollupRules.value,
+    {
+      id: `rollup-${Date.now().toString(36)}`,
+      name,
+      enabled: true,
+      fromContains: fromContains || undefined,
+      subjectContains: subjectContains || undefined,
+    },
+  ]
+  await saveRollupRules(next)
+  newRollupName.value = ''
+  newRollupFrom.value = ''
+  newRollupSubject.value = ''
+}
+
+async function deleteRollupRule(ruleId: string) {
+  const next = rollupRules.value.filter((r) => r.id !== ruleId)
+  await saveRollupRules(next)
+}
 
 const senderAvatarTones = [
   'bg-blue-500/12 text-blue-700 dark:bg-blue-400/15 dark:text-blue-300',
@@ -438,6 +718,23 @@ function cleanSenderSnippet(snippet?: string | null) {
               <Users class="size-3.5" />
             </button>
           </AppTooltip>
+          <AppTooltip content="低密度邮件聚合规则">
+            <button
+              type="button"
+              class="relative inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+              :class="rollupPartition.buckets.length ? 'text-foreground' : ''"
+              aria-label="低密度邮件聚合规则"
+              @click="showRollupModal = true"
+            >
+              <Layers class="size-3.5" />
+              <span
+                v-if="rollupPartition.buckets.length"
+                class="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-zinc-900 text-[9px] font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900"
+              >
+                {{ rollupPartition.buckets.length }}
+              </span>
+            </button>
+          </AppTooltip>
           <AppTooltip content="高级筛选">
             <button
               type="button"
@@ -482,7 +779,8 @@ function cleanSenderSnippet(snippet?: string | null) {
       <!-- Subtle Underline Folder Tabs -->
       <div
         v-if="mailboxView !== 'sent' && mailboxView !== 'archive'"
-        class="flex items-end gap-4 overflow-x-auto border-b border-border/70 px-0.5"
+        class="no-scrollbar flex items-end gap-4 overflow-x-auto border-b border-border/70 px-0.5"
+        @wheel="(e) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { (e.currentTarget as HTMLElement).scrollLeft += e.deltaY; e.preventDefault() } }"
       >
         <button
           type="button"
@@ -828,107 +1126,187 @@ function cleanSenderSnippet(snippet?: string | null) {
             </p>
           </div>
 
-          <div
-            v-for="email in visibleEmails"
-            :key="email.id"
-            class="mail-card group relative cursor-pointer rounded-xl text-left outline-none transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
-            :class="[
-              selectedEmailId === email.id ? 'lumina-row-selected' : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]',
-              listDensity === 'compact' ? 'px-3.5 py-2.5' : 'px-3.5 py-3',
-            ]"
-            role="button"
-            tabindex="0"
-            @mousedown.prevent
-            @click="$emit('selectEmail', email)"
-            @keydown.enter="$emit('selectEmail', email)"
-          >
+          <!-- Timeline-interleaved Rollup Bundles + Regular Emails -->
+          <template v-for="entry in rollupPartition.timeline" :key="entry.key">
+            <div
+              v-if="entry.kind === 'bucket'"
+              class="mb-1.5 overflow-hidden rounded-xl border border-border/75 bg-black/[0.025] dark:bg-white/[0.03]"
+            >
+              <div
+                class="flex cursor-pointer items-center gap-2 px-3 py-2.5 transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.05]"
+                @click="toggleRollupExpand(entry.rule.id)"
+              >
+                <Layers class="size-3.5 shrink-0 text-muted-foreground" />
+                <span class="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
+                  {{ entry.rule.name }}
+                </span>
+                <span class="shrink-0 text-[10.5px] tabular-nums text-muted-foreground/80">
+                  {{ formatEmailDate(entry.latestDate) }}
+                </span>
+                <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                  {{ entry.emails.length }} 封
+                </span>
+                <span
+                  v-if="entry.unreadCount"
+                  class="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-zinc-900 px-1 text-[10px] font-semibold leading-none text-white tabular-nums dark:bg-zinc-100 dark:text-zinc-900"
+                >
+                  {{ entry.unreadCount }}
+                </span>
+                <button
+                  v-if="entry.unreadCount"
+                  type="button"
+                  class="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.1]"
+                  @click.stop="markRollupBucketRead(entry.emails)"
+                >
+                  已读
+                </button>
+                <ChevronDown
+                  class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
+                  :class="expandedRollupIds.has(entry.rule.id) ? 'rotate-180' : ''"
+                />
+              </div>
+
+              <div v-if="expandedRollupIds.has(entry.rule.id)" class="border-t border-border/60 bg-[var(--lumina-sheet)]/70 p-1">
+                <button
+                  v-for="email in entry.emails"
+                  :key="email.id"
+                  type="button"
+                  class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors"
+                  :class="selectedEmailId === email.id ? 'lumina-row-selected' : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'"
+                  @click="$emit('selectEmail', email)"
+                  @contextmenu.prevent="openEmailContextMenu($event, email)"
+                >
+                  <span
+                    v-if="!email.isRead"
+                    class="size-1.5 shrink-0 rounded-full bg-blue-600 dark:bg-blue-400"
+                  />
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="truncate text-[12px]" :class="email.isRead ? 'text-muted-foreground' : 'font-semibold text-foreground'">
+                        {{ correspondent(email) }}
+                      </span>
+                      <span class="shrink-0 text-[10.5px] tabular-nums text-muted-foreground">
+                        {{ formatEmailDate(email.date) }}
+                      </span>
+                    </div>
+                    <div class="truncate text-[12px]" :class="email.isRead ? 'text-muted-foreground/85' : 'font-medium text-foreground'">
+                      {{ email.subject || '(无主题)' }}
+                    </div>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-else
+              class="mail-card group relative cursor-pointer rounded-xl text-left outline-none transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
+              :class="[
+                selectedEmailId === entry.email.id ? 'lumina-row-selected' : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]',
+                listDensity === 'compact' ? 'px-3.5 py-2.5' : 'px-3.5 py-3',
+              ]"
+              role="button"
+              tabindex="0"
+              @mousedown.prevent
+              @click="$emit('selectEmail', entry.email)"
+              @keydown.enter="$emit('selectEmail', entry.email)"
+              @contextmenu.prevent="openEmailContextMenu($event, entry.email)"
+            >
             <!-- Line 1: Unread dot / Hover Checkbox + Sender + Date -->
             <div class="mb-1 flex items-center gap-2">
               <button
                 type="button"
                 class="flex size-4 shrink-0 items-center justify-center rounded-[5px] border transition-all"
                 :class="[
-                  props.selectedBatchEmailIds.has(email.id)
+                  props.selectedBatchEmailIds.has(entry.email.id)
                     ? 'border-primary bg-primary text-primary-foreground'
                     : 'hidden border-border/90 bg-[var(--lumina-sheet)] text-transparent group-hover:flex',
                 ]"
                 aria-label="选择邮件"
-                @click.stop="$emit('toggleBatchEmail', email)"
+                @click.stop="$emit('toggleBatchEmail', entry.email)"
               >
                 <Check class="size-2.5 stroke-[3]" />
               </button>
 
               <span
-                v-if="!email.isRead && !props.selectedBatchEmailIds.has(email.id)"
+                v-if="!entry.email.isRead && !props.selectedBatchEmailIds.has(entry.email.id)"
                 class="size-1.5 shrink-0 rounded-full bg-blue-600 group-hover:hidden dark:bg-blue-400"
               />
 
               <span
                 class="min-w-0 flex-1 truncate text-[13px]"
-                :class="email.isRead ? 'text-muted-foreground' : 'font-semibold text-foreground'"
+                :class="entry.email.isRead ? 'text-muted-foreground' : 'font-semibold text-foreground'"
               >
-                {{ mailboxView === 'sent' ? `发给 ${correspondent(email)}` : correspondent(email) }}
+                {{ mailboxView === 'sent' ? `发给 ${correspondent(entry.email)}` : correspondent(entry.email) }}
               </span>
 
               <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                {{ formatEmailDate(email.date) }}
+                {{ formatEmailDate(entry.email.date) }}
               </span>
             </div>
 
             <!-- Line 2: Subject -->
             <h3
               class="mb-0.5 truncate text-[13px]"
-              :class="email.isRead ? 'text-muted-foreground' : 'font-medium text-foreground'"
+              :class="entry.email.isRead ? 'text-muted-foreground' : 'font-medium text-foreground'"
             >
-              {{ email.subject || '(无主题)' }}
+              {{ entry.email.subject || '(无主题)' }}
             </h3>
 
             <!-- Line 3: Snippet Preview (only in comfortable mode) -->
-            <p v-if="listDensity === 'comfortable' && email.snippet" class="line-clamp-2 text-[12px] leading-[1.48] text-muted-foreground/85">
-              {{ email.snippet }}
+            <p v-if="listDensity === 'comfortable' && entry.email.snippet" class="line-clamp-2 text-[12px] leading-[1.48] text-muted-foreground/85">
+              {{ entry.email.snippet }}
             </p>
 
             <!-- Footer Metadata -->
-            <div class="mt-2 flex items-center justify-between gap-2">
-              <AppTooltip :content="email.account.email">
-                <div class="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground/80">
-                  <span
-                    class="size-1.5 shrink-0 rounded-full"
-                    :style="accountDotStyle(email.account)"
-                  />
-                  <span class="truncate">{{ getAccountCardLabel(email.account) }}</span>
-                  <span
-                    v-if="email.agentTicketStatus"
-                    class="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] font-medium text-foreground/80 dark:bg-white/[0.08]"
-                  >
-                    {{ ticketStatusLabel(email.agentTicketStatus) }}
+            <div class="mt-2 flex items-start justify-between gap-2">
+              <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground/80">
+                <AppTooltip :content="entry.email.account.email">
+                  <span class="inline-flex max-w-[140px] items-center gap-1.5">
+                    <span
+                      class="size-1.5 shrink-0 rounded-full"
+                      :style="accountDotStyle(entry.email.account)"
+                    />
+                    <span class="truncate">{{ getAccountCardLabel(entry.email.account) }}</span>
                   </span>
-                </div>
-              </AppTooltip>
-              <div class="flex shrink-0 items-center gap-1.5 text-muted-foreground">
-                <Paperclip v-if="email.hasAttachment" class="size-3" />
-                <Star v-if="email.isFlagged" class="size-3 fill-amber-500 text-amber-500" />
+                </AppTooltip>
+                <span
+                  v-if="entry.email.agentTicketStatus"
+                  class="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] font-medium text-foreground/80 dark:bg-white/[0.08]"
+                >
+                  {{ ticketStatusLabel(entry.email.agentTicketStatus) }}
+                </span>
+                <span
+                  v-for="tag in visibleEmailLabels(entry.email.labels)"
+                  :key="tag"
+                  class="max-w-[96px] truncate rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] font-medium text-foreground/80 dark:bg-white/[0.08]"
+                >
+                  #{{ tag }}
+                </span>
+              </div>
+              <div class="flex shrink-0 items-center gap-1.5 pt-0.5 text-muted-foreground">
+                <Paperclip v-if="entry.email.hasAttachment" class="size-3" />
+                <Star v-if="entry.email.isFlagged" class="size-3 fill-amber-500 text-amber-500" />
               </div>
             </div>
 
             <!-- Frosted Glass Hover Quick Actions -->
             <div class="lumina-glass-pill absolute right-2.5 top-2 hidden items-center gap-0.5 rounded-[9px] p-0.5 group-hover:flex">
-              <AppTooltip :content="email.isFlagged ? '取消星标' : '标为星标'">
+              <AppTooltip :content="entry.email.isFlagged ? '取消星标' : '标为星标'">
                 <button
                   type="button"
                   class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.06] hover:text-amber-600 dark:hover:bg-white/[0.08]"
-                  :aria-label="email.isFlagged ? '取消星标' : '标为星标'"
-                  @click.stop="$emit('emailOperation', email, email.isFlagged ? 'unflag' : 'flag')"
+                  :aria-label="entry.email.isFlagged ? '取消星标' : '标为星标'"
+                  @click.stop="$emit('emailOperation', entry.email, entry.email.isFlagged ? 'unflag' : 'flag')"
                 >
-                  <Star class="size-3.5" :class="email.isFlagged ? 'fill-amber-500 text-amber-500' : ''" />
+                  <Star class="size-3.5" :class="entry.email.isFlagged ? 'fill-amber-500 text-amber-500' : ''" />
                 </button>
               </AppTooltip>
-              <AppTooltip :content="email.isRead ? '标为未读' : '标为已读'">
+              <AppTooltip :content="entry.email.isRead ? '标为未读' : '标为已读'">
                 <button
                   type="button"
                   class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]"
-                  :aria-label="email.isRead ? '标为未读' : '标为已读'"
-                  @click.stop="$emit('emailOperation', email, email.isRead ? 'mark-unread' : 'mark-read')"
+                  :aria-label="entry.email.isRead ? '标为未读' : '标为已读'"
+                  @click.stop="$emit('emailOperation', entry.email, entry.email.isRead ? 'mark-unread' : 'mark-read')"
                 >
                   <MailOpen class="size-3.5" />
                 </button>
@@ -938,7 +1316,7 @@ function cleanSenderSnippet(snippet?: string | null) {
                   type="button"
                   class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]"
                   aria-label="归档"
-                  @click.stop="$emit('emailOperation', email, 'archive')"
+                  @click.stop="$emit('emailOperation', entry.email, 'archive')"
                 >
                   <Archive class="size-3.5" />
                 </button>
@@ -948,13 +1326,14 @@ function cleanSenderSnippet(snippet?: string | null) {
                   type="button"
                   class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-red-500/10 hover:text-red-600"
                   aria-label="删除"
-                  @click.stop="$emit('emailOperation', email, 'delete')"
+                  @click.stop="$emit('emailOperation', entry.email, 'delete')"
                 >
                   <Trash2 class="size-3.5" />
                 </button>
               </AppTooltip>
             </div>
-          </div>
+            </div>
+          </template>
 
           <!-- Infinite Scroll Sentinel & Footer -->
           <div
@@ -1063,5 +1442,160 @@ function cleanSenderSnippet(snippet?: string | null) {
         </button>
       </div>
     </div>
+
+    <!-- Email Right-Click Context Menu -->
+    <Teleport to="body">
+      <div
+        v-if="contextMenu"
+        class="fixed inset-0 z-50"
+        @click="closeContextMenu"
+        @contextmenu.prevent="closeContextMenu"
+      >
+        <div
+          class="fixed w-[248px] rounded-2xl border border-border bg-[var(--lumina-sheet)] p-2 shadow-[var(--lumina-shadow-float)]"
+          :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+          @click.stop
+        >
+          <div class="truncate border-b border-border/60 px-2 py-1.5 text-[11px] font-medium text-muted-foreground">
+            {{ contextMenu.email.fromName || contextMenu.email.fromAddress }}
+          </div>
+
+          <div class="grid gap-0.5 py-1">
+            <button
+              type="button"
+              class="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
+              @click="$emit('emailOperation', contextMenu.email, contextMenu.email.isRead ? 'mark-unread' : 'mark-read'); closeContextMenu()"
+            >
+              <MailOpen class="size-3.5 text-muted-foreground" />
+              <span>{{ contextMenu.email.isRead ? '标为未读' : '标为已读' }}</span>
+            </button>
+            <button
+              type="button"
+              class="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
+              @click="$emit('emailOperation', contextMenu.email, contextMenu.email.isFlagged ? 'unflag' : 'flag'); closeContextMenu()"
+            >
+              <Star class="size-3.5 text-muted-foreground" />
+              <span>{{ contextMenu.email.isFlagged ? '取消星标' : '标为星标' }}</span>
+            </button>
+            <button
+              type="button"
+              class="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
+              @click="$emit('emailOperation', contextMenu.email, 'archive'); closeContextMenu()"
+            >
+              <Archive class="size-3.5 text-muted-foreground" />
+              <span>归档</span>
+            </button>
+            <button
+              type="button"
+              class="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-destructive hover:bg-red-500/10"
+              @click="$emit('emailOperation', contextMenu.email, 'delete'); closeContextMenu()"
+            >
+              <Trash2 class="size-3.5" />
+              <span>删除</span>
+            </button>
+          </div>
+
+          <div class="border-t border-border/60 pt-2">
+            <div class="mb-1.5 flex items-center gap-1 px-2 text-[11px] font-medium text-muted-foreground">
+              <Layers class="size-3" />
+              <span>收纳到折叠规则</span>
+            </div>
+            <div v-if="rollupRules.length" class="mb-1.5 max-h-32 space-y-0.5 overflow-y-auto">
+              <button
+                v-for="rule in rollupRules"
+                :key="rule.id"
+                type="button"
+                class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
+                :disabled="savingRollupRules"
+                @click="toggleEmailInRollupRule(contextMenu.email, rule)"
+              >
+                <span class="truncate text-foreground">{{ rule.name }}</span>
+                <Check v-if="isEmailInRollupRule(contextMenu.email, rule)" class="size-3 shrink-0 text-foreground" />
+              </button>
+            </div>
+            <div class="flex items-center gap-1 px-1">
+              <input
+                v-model="contextNewRuleName"
+                type="text"
+                placeholder="新建规则名..."
+                class="h-7 min-w-0 flex-1 rounded-lg border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2 text-[11px] text-foreground outline-none focus:border-foreground/40"
+                @keydown.enter.prevent="createRollupRuleForEmail(contextMenu.email)"
+              >
+              <button
+                type="button"
+                class="inline-flex h-7 shrink-0 items-center rounded-lg bg-zinc-900 px-2 text-[11px] font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
+                :disabled="savingRollupRules || !contextNewRuleName.trim()"
+                @click="createRollupRuleForEmail(contextMenu.email)"
+              >
+                新建
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- Rollup Rules Dialog -->
+    <Dialog v-model:open="showRollupModal">
+      <DialogContent class="max-w-lg rounded-2xl p-6">
+        <DialogHeader>
+          <DialogTitle>低密度邮件聚合规则</DialogTitle>
+          <DialogDescription>
+            将订阅周报、促销通知、系统告警等低密度邮件自动折叠为顶部聚合卡片，不影响按发件人聚合视图。
+          </DialogDescription>
+        </DialogHeader>
+
+        <div class="mt-3 max-h-[44vh] space-y-2 overflow-y-auto pr-1">
+          <div
+            v-for="rule in rollupRules"
+            :key="rule.id"
+            class="flex items-center justify-between gap-3 rounded-xl border border-border/75 bg-black/[0.02] px-3.5 py-2.5 dark:bg-white/[0.03]"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="text-[13px] font-medium text-foreground">{{ rule.name }}</div>
+              <div class="mt-0.5 truncate text-[11.5px] text-muted-foreground">
+                <span v-if="rule.fromContains">发件人：{{ rule.fromContains }}</span>
+                <span v-if="rule.fromContains && rule.subjectContains"> · </span>
+                <span v-if="rule.subjectContains">主题：{{ rule.subjectContains }}</span>
+              </div>
+            </div>
+            <div class="flex shrink-0 items-center gap-2">
+              <Switch
+                :model-value="rule.enabled"
+                :disabled="savingRollupRules"
+                @update:model-value="(val: boolean) => toggleRollupRuleEnabled(rule.id, val)"
+              />
+              <button
+                type="button"
+                class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-black/[0.06] hover:text-destructive dark:hover:bg-white/[0.08]"
+                aria-label="删除规则"
+                :disabled="savingRollupRules"
+                @click="deleteRollupRule(rule.id)"
+              >
+                <Trash2 class="size-3.5" />
+              </button>
+            </div>
+          </div>
+          <div v-if="!rollupRules.length" class="py-6 text-center text-xs text-muted-foreground">
+            暂无聚合规则，可在下方添加。
+          </div>
+        </div>
+
+        <div class="mt-4 space-y-2.5 border-t border-border/70 pt-4">
+          <div class="text-xs font-medium text-foreground">新增聚合规则</div>
+          <Input v-model="newRollupName" placeholder="规则名称（如：监控告警、快递账单）" class="h-9 rounded-lg text-xs" />
+          <div class="grid grid-cols-2 gap-2">
+            <Input v-model="newRollupFrom" placeholder="发件人关键词（逗号分隔）" class="h-9 rounded-lg text-xs" />
+            <Input v-model="newRollupSubject" placeholder="主题关键词（逗号分隔）" class="h-9 rounded-lg text-xs" />
+          </div>
+          <div class="flex justify-end">
+            <Button size="sm" class="rounded-lg text-xs" :disabled="savingRollupRules" @click="addRollupRule">
+              <Plus class="mr-1 size-3.5" />
+              添加规则
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
   </section>
 </template>

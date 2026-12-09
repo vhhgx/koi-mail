@@ -1,25 +1,39 @@
 <script setup lang="ts">
+import { onClickOutside } from '@vueuse/core'
 import {
   Archive,
+  BellOff,
+  CalendarPlus,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronUp,
+  Clock,
+  Copy,
   Download,
   Eye,
+  GripHorizontal,
+  KeyRound,
   Languages,
+  Layers,
   Loader2,
   Mail,
   MailOpen,
   Paperclip,
+  Plus,
   Reply,
+  Search,
   ShieldAlert,
   Sparkles,
   Star,
+  Tag,
   Trash2,
   X,
 } from 'lucide-vue-next'
+import type { UserLabelItem } from '~/composables/useMailbox'
 import { formatAttachmentSize, formatEmailDate, getErrorMessage } from '~/composables/useMailFormatters'
 import { useReadingPreferences } from '~/composables/useReadingPreferences'
+import { showToast } from '~/composables/useToast'
 import type { AccountSummary, EmailDetail, EmailListItem, TicketHistoryItem } from '~/types/mail'
 import {
   attachmentDownloadConfirmationReasons,
@@ -46,6 +60,7 @@ const props = defineProps<{
   hasRemoteImages: boolean
   loadsRemoteImages: boolean
   onQuickReply?: (bodyText: string) => Promise<boolean>
+  userLabels?: UserLabelItem[]
 }>()
 
 const emit = defineEmits<{
@@ -67,7 +82,228 @@ const emit = defineEmits<{
   backToList: []
   stepPrev: []
   stepNext: []
+  toggleLabel: [name: string]
+  createLabel: [payload: { name: string; color?: string }]
+  filterBySender: [email: string]
 }>()
+
+const SYSTEM_LABEL_SET = new Set([
+  'inbox', 'archive', 'sent', 'drafts', 'trash', 'spam', 'junk', 'starred', 'agent assigned', 'important',
+  '收件箱', '归档', '已发送', '草稿箱', '草稿', '已删除', '垃圾邮件', '垃圾箱', '星标', '重要',
+])
+
+const SENDER_LANGUAGE_OPTIONS = [
+  { value: '', label: '自动识别' },
+  { value: '简体中文', label: '简体中文' },
+  { value: '繁體中文', label: '繁體中文' },
+  { value: 'English', label: 'English' },
+  { value: '日本語', label: '日本語' },
+  { value: '한국어', label: '한국어' },
+  { value: 'Français', label: 'Français' },
+  { value: 'Deutsch', label: 'Deutsch' },
+  { value: 'Español', label: 'Español' },
+]
+
+type QuickRollupRule = {
+  id: string
+  name: string
+  enabled: boolean
+  fromContains?: string
+  subjectContains?: string
+}
+
+const senderPopoverHostRef = ref<HTMLElement | null>(null)
+const showSenderPopover = ref(false)
+const showSenderLangDropdown = ref(false)
+const senderPopoverLoading = ref(false)
+const senderPolicySaving = ref(false)
+const senderPolicyForm = reactive({
+  preferredLanguage: '',
+  autoTranslateIncoming: false,
+  autoTranslateReply: false,
+  autoExtractTasks: false,
+  preSendGuard: false,
+})
+const senderRollupRules = ref<QuickRollupRule[]>([])
+const newSenderRollupName = ref('')
+const savingSenderRollup = ref(false)
+
+onClickOutside(senderPopoverHostRef, () => {
+  showSenderPopover.value = false
+  showSenderLangDropdown.value = false
+})
+
+watch(() => props.selectedEmail?.id, () => {
+  showSenderPopover.value = false
+  showSenderLangDropdown.value = false
+})
+
+async function toggleSenderPopover() {
+  if (!props.selectedEmail?.fromAddress) return
+  if (showSenderPopover.value) {
+    showSenderPopover.value = false
+    showSenderLangDropdown.value = false
+    return
+  }
+  showSenderPopover.value = true
+  senderPopoverLoading.value = true
+  const fromAddr = props.selectedEmail.fromAddress.toLowerCase()
+  try {
+    const [policyRes, rollupRes] = await Promise.all([
+      $fetch<{
+        policies: Record<string, {
+          preferredLanguage?: string | null
+          autoTranslateIncoming?: boolean
+          autoTranslateReply?: boolean
+          autoExtractTasks?: boolean
+          preSendGuard?: boolean
+        }>
+      }>('/api/contacts/policy-lookup', {
+        method: 'POST',
+        body: { emails: [fromAddr] },
+      }).catch(() => ({ policies: {} as Record<string, any> })),
+      $fetch<{ rules: QuickRollupRule[] }>('/api/rollup-rules').catch(() => ({ rules: [] })),
+    ])
+    const p = policyRes.policies?.[fromAddr]
+    senderPolicyForm.preferredLanguage = p?.preferredLanguage ?? ''
+    senderPolicyForm.autoTranslateIncoming = Boolean(p?.autoTranslateIncoming)
+    senderPolicyForm.autoTranslateReply = Boolean(p?.autoTranslateReply)
+    senderPolicyForm.autoExtractTasks = Boolean(p?.autoExtractTasks)
+    senderPolicyForm.preSendGuard = Boolean(p?.preSendGuard)
+    senderRollupRules.value = rollupRes.rules || []
+  } finally {
+    senderPopoverLoading.value = false
+  }
+}
+
+async function saveSenderPolicy() {
+  if (!props.selectedEmail?.fromAddress) return
+  senderPolicySaving.value = true
+  try {
+    await $fetch('/api/contacts/hub/save', {
+      method: 'POST',
+      body: {
+        email: props.selectedEmail.fromAddress,
+        displayName: props.selectedEmail.fromName || undefined,
+        preferredLanguage: senderPolicyForm.preferredLanguage || null,
+        autoTranslateIncoming: senderPolicyForm.autoTranslateIncoming,
+        autoTranslateReply: senderPolicyForm.autoTranslateReply,
+        autoExtractTasks: senderPolicyForm.autoExtractTasks,
+        preSendGuard: senderPolicyForm.preSendGuard,
+      },
+    })
+    showToast('发件人 AI 协作策略已保存', { type: 'success' })
+  } catch (error) {
+    showToast(getErrorMessage(error) || '保存策略失败', { type: 'error' })
+  } finally {
+    senderPolicySaving.value = false
+  }
+}
+
+function selectSenderLanguage(lang: string) {
+  senderPolicyForm.preferredLanguage = lang
+  showSenderLangDropdown.value = false
+  void saveSenderPolicy()
+}
+
+function isSenderInRollupRule(rule: QuickRollupRule): boolean {
+  const addr = props.selectedEmail?.fromAddress?.toLowerCase()
+  if (!addr) return false
+  const tokens = (rule.fromContains || '').split(/[,，]/).map((s) => s.trim().toLowerCase()).filter(Boolean)
+  return tokens.includes(addr)
+}
+
+async function toggleSenderInRollupRule(rule: QuickRollupRule) {
+  const addr = props.selectedEmail?.fromAddress?.toLowerCase()
+  if (!addr) return
+  savingSenderRollup.value = true
+  try {
+    const tokens = (rule.fromContains || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean)
+    const exists = tokens.some((t) => t.toLowerCase() === addr)
+    const nextTokens = exists ? tokens.filter((t) => t.toLowerCase() !== addr) : [...tokens, addr]
+    const nextRules = senderRollupRules.value.map((r) =>
+      r.id === rule.id ? { ...r, enabled: true, fromContains: nextTokens.join(', ') || undefined } : r,
+    )
+    const res = await $fetch<{ rules: QuickRollupRule[] }>('/api/rollup-rules', {
+      method: 'PUT',
+      body: { rules: nextRules },
+    })
+    senderRollupRules.value = res.rules || nextRules
+    window.dispatchEvent(new CustomEvent('lumina:rollup-rules-updated'))
+    showToast(exists ? `已从「${rule.name}」移出` : `已收纳到「${rule.name}」`, { type: 'success' })
+  } catch (error) {
+    showToast(getErrorMessage(error) || '更新聚合规则失败', { type: 'error' })
+  } finally {
+    savingSenderRollup.value = false
+  }
+}
+
+async function createAndAddSenderRollupRule() {
+  const name = newSenderRollupName.value.trim()
+  const addr = props.selectedEmail?.fromAddress?.toLowerCase()
+  if (!name || !addr) {
+    showToast('请输入新聚合规则名称', { type: 'error' })
+    return
+  }
+  savingSenderRollup.value = true
+  try {
+    const nextRules: QuickRollupRule[] = [
+      ...senderRollupRules.value,
+      {
+        id: `rollup-${Date.now().toString(36)}`,
+        name,
+        enabled: true,
+        fromContains: addr,
+      },
+    ]
+    const res = await $fetch<{ rules: QuickRollupRule[] }>('/api/rollup-rules', {
+      method: 'PUT',
+      body: { rules: nextRules },
+    })
+    senderRollupRules.value = res.rules || nextRules
+    newSenderRollupName.value = ''
+    window.dispatchEvent(new CustomEvent('lumina:rollup-rules-updated'))
+    showToast(`已创建规则「${name}」并加入该发件人`, { type: 'success' })
+  } catch (error) {
+    showToast(getErrorMessage(error) || '创建聚合规则失败', { type: 'error' })
+  } finally {
+    savingSenderRollup.value = false
+  }
+}
+
+function viewAllEmailsFromSender() {
+  if (!props.selectedEmail?.fromAddress) return
+  showSenderPopover.value = false
+  emit('filterBySender', props.selectedEmail.fromAddress)
+}
+
+const emailVisibleLabels = computed(() => {
+  const raw = props.selectedEmail?.labels ?? []
+  return raw.filter((label) => {
+    const trimmed = label.trim()
+    if (!trimmed) return false
+    const lower = trimmed.toLowerCase()
+    return !SYSTEM_LABEL_SET.has(lower) && !lower.startsWith('assigned-source:') && !lower.startsWith('folder:')
+  })
+})
+
+const labelPickerOpen = ref(false)
+const labelPickerRef = ref<HTMLElement | null>(null)
+const newInlineLabel = ref('')
+
+onClickOutside(labelPickerRef, () => {
+  labelPickerOpen.value = false
+})
+
+function addAndApplyNewLabel() {
+  const name = newInlineLabel.value.trim()
+  if (!name) return
+  emit('createLabel', { name })
+  if (!emailVisibleLabels.value.includes(name)) {
+    emit('toggleLabel', name)
+  }
+  newInlineLabel.value = ''
+}
 
 const replyExpanded = ref(false)
 const quickReplyText = ref('')
@@ -472,10 +708,194 @@ async function downloadBlob(url: string, fallbackFilename: string) {
 const aiSummaryLoading = ref(false)
 const aiSummaryError = ref('')
 const aiSummary = ref<{ summary: string; actionItems: string[]; keyInfo: string[] } | null>(null)
+const aiSummaryCollapsed = ref(false)
 
 const aiTranslateLoading = ref(false)
 const aiTranslateError = ref('')
 const aiTranslation = ref<{ targetLanguage: string; translatedSubject: string; translatedText: string } | null>(null)
+const showSavedTranslation = ref(true)
+const autoTranslatedEmailIds = new Set<string>()
+const autoExtractedEmailIds = new Set<string>()
+const isExtractingTasks = ref(false)
+const snoozeMenuOpen = ref(false)
+const snoozeMenuRef = ref<HTMLElement | null>(null)
+onClickOutside(snoozeMenuRef, () => { snoozeMenuOpen.value = false })
+
+const unsubscribeModalOpen = ref(false)
+const unsubscribeBlockSender = ref(true)
+const unsubscribeArchiveHistory = ref(true)
+const isUnsubscribing = ref(false)
+const isBackTranslatingQuickReply = ref(false)
+
+const detailMeta = computed(() => props.selectedEmail as EmailDetail | null)
+
+async function runExtractTasksEvents(auto = false) {
+  const email = props.selectedEmail
+  if (!email?.id) return
+  if (!auto) isExtractingTasks.value = true
+  try {
+    const res = await $fetch<{ tasks: unknown[]; events: unknown[]; skipped?: boolean }>(`/api/ai/email/${email.id}/extract`, {
+      method: 'POST',
+      body: { auto },
+    })
+    if (!res.skipped) {
+      const tCount = res.tasks?.length || 0
+      const eCount = res.events?.length || 0
+      if (tCount || eCount) {
+        showToast(`已提取 ${tCount} 条待办、${eCount} 条日程到「事项与日程」`, { type: 'success' })
+      } else if (!auto) {
+        showToast('未在当前邮件中检测到明确的待办或日程')
+      }
+    }
+  } catch (error) {
+    if (!auto) showToast(getErrorMessage(error) || '提取失败', { type: 'error' })
+  } finally {
+    if (!auto) isExtractingTasks.value = false
+  }
+}
+
+async function applySnoozePreset(preset: '3h' | 'tomorrow' | 'nextWeek' | 'clear') {
+  const email = props.selectedEmail
+  if (!email?.id) return
+  snoozeMenuOpen.value = false
+  let target: Date | null = null
+  const now = new Date()
+  if (preset === '3h') {
+    target = new Date(now.getTime() + 3 * 60 * 60 * 1000)
+  } else if (preset === 'tomorrow') {
+    target = new Date(now)
+    target.setDate(target.getDate() + 1)
+    target.setHours(9, 0, 0, 0)
+  } else if (preset === 'nextWeek') {
+    target = new Date(now)
+    const daysToMonday = (8 - target.getDay()) % 7 || 7
+    target.setDate(target.getDate() + daysToMonday)
+    target.setHours(9, 0, 0, 0)
+  }
+  try {
+    await $fetch(`/api/emails/${email.id}/snooze`, {
+      method: 'POST',
+      body: { snoozedUntil: target ? target.toISOString() : null },
+    })
+    showToast(target ? '已设置稍后提醒，到点将浮现至「此刻」' : '已取消稍后提醒', { type: 'success' })
+  } catch (error) {
+    showToast(getErrorMessage(error) || '设置提醒失败', { type: 'error' })
+  }
+}
+
+async function executeUnsubscribe() {
+  const email = detailMeta.value
+  if (!email?.id) return
+  isUnsubscribing.value = true
+  try {
+    const res = await $fetch<{ ok: boolean; unsubscribedRemotely: boolean; unsubscribeUrl?: string | null; archivedCount: number }>(`/api/emails/${email.id}/unsubscribe`, {
+      method: 'POST',
+      body: {
+        url: email.unsubscribeUrl,
+        blockSender: unsubscribeBlockSender.value,
+        archiveHistory: unsubscribeArchiveHistory.value,
+      },
+    })
+    unsubscribeModalOpen.value = false
+    if (!res.unsubscribedRemotely && res.unsubscribeUrl) {
+      window.open(res.unsubscribeUrl, '_blank', 'noopener,noreferrer')
+    }
+    const parts = [res.unsubscribedRemotely ? '已发送退订请求' : '已打开退订链接']
+    if (unsubscribeBlockSender.value) parts.push('已屏蔽发件人')
+    if (res.archivedCount > 0) parts.push(`已归档 ${res.archivedCount} 封历史邮件`)
+    showToast(parts.join(' · '), { type: 'success' })
+  } catch (error) {
+    showToast(getErrorMessage(error) || '退订失败', { type: 'error' })
+  } finally {
+    isUnsubscribing.value = false
+  }
+}
+
+async function backTranslateQuickReply() {
+  const lang = detailMeta.value?.contactPolicy?.preferredLanguage || 'English'
+  if (!quickReplyText.value.trim()) {
+    showToast('请先输入回复内容', { type: 'error' })
+    return
+  }
+  isBackTranslatingQuickReply.value = true
+  try {
+    const res = await $fetch<{ result: { translatedText: string; targetLanguage: string } }>('/api/ai/translate-reply', {
+      method: 'POST',
+      body: { text: quickReplyText.value.trim(), targetLanguage: lang },
+    })
+    quickReplyText.value = res.result.translatedText
+    showToast(`已回译为 ${res.result.targetLanguage}`, { type: 'success' })
+  } catch (error) {
+    showToast(getErrorMessage(error) || '回译失败', { type: 'error' })
+  } finally {
+    isBackTranslatingQuickReply.value = false
+  }
+}
+
+// OTP Verification Code Extraction for Detail View
+const detectedOtpCode = computed(() => {
+  const email = props.selectedEmail as EmailDetail | null
+  if (!email) return null
+  const combined = `${email.subject || ''}\n${email.bodyText || email.snippet || ''}`
+  if (!/(验证码|动态码|校验码|安全码|登录码|确认码|一次性密码|verification\s*code|security\s*code|login\s*code|one[- ]time|passcode|\botp\b)/i.test(combined)) {
+    return null
+  }
+  const nearKeyword = combined.match(/(?:验证码|动态码|校验码|安全码|登录码|确认码|verification\s*code|security\s*code|login\s*code|passcode|otp)[^\w\u4e00-\u9fa5]{0,12}(?:is|为|是|:|：)?\s*([0-9]{4,8}|[A-Z0-9]{6})\b/i)
+  if (nearKeyword?.[1]) {
+    const candidate = nearKeyword[1].trim()
+    if (!/^(19|20)\d{2}$/.test(candidate)) return candidate
+  }
+  const standaloneDigits = combined.match(/(?<![\d-])\b(\d{4,8})\b(?![\d-])/g) || []
+  for (const digits of standaloneDigits) {
+    if (/^(19|20)\d{2}$/.test(digits)) continue
+    return digits
+  }
+  return null
+})
+const otpCopied = ref(false)
+
+async function copyDetectedOtp(deleteAfter = false) {
+  if (!detectedOtpCode.value) return
+  const code = detectedOtpCode.value
+  try {
+    await navigator.clipboard.writeText(code)
+    otpCopied.value = true
+    setTimeout(() => { otpCopied.value = false }, 1800)
+    if (deleteAfter) {
+      showToast(`已复制验证码 ${code}`, { type: 'success' })
+      emit('delete')
+    } else {
+      showToast(`已复制验证码 ${code}`, { type: 'success' })
+    }
+  } catch {
+    showToast('复制失败，请检查剪贴板权限', { type: 'error' })
+  }
+}
+
+// Draggable Floating Cards State (Summary & Translation)
+const summaryPos = reactive({ x: 0, y: 0 })
+const translatePos = reactive({ x: 0, y: 0 })
+
+function startFloatDrag(target: 'summary' | 'translate', event: PointerEvent) {
+  if ((event.target as HTMLElement | null)?.closest('button')) return
+  const pos = target === 'summary' ? summaryPos : translatePos
+  const startClientX = event.clientX
+  const startClientY = event.clientY
+  const startX = pos.x
+  const startY = pos.y
+  const rawZoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--lumina-font-scale')) || 1
+
+  const onMove = (e: PointerEvent) => {
+    pos.x = startX + (e.clientX - startClientX) / rawZoom
+    pos.y = startY + (e.clientY - startClientY) / rawZoom
+  }
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+  }
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+}
 
 const aiReplyLoading = ref(false)
 const aiReplyError = ref('')
@@ -489,18 +909,65 @@ const aiAttachmentNote = ref('')
 const aiAttachmentQuestion = ref('')
 const aiAttachmentHistory = ref<Array<{ role: 'user' | 'assistant'; content: string }>>([])
 
-watch(() => props.selectedEmail?.id, () => {
-  aiSummary.value = null
-  aiSummaryError.value = ''
-  aiTranslation.value = null
-  aiTranslateError.value = ''
-  aiReplyError.value = ''
-})
+watch(
+  () => props.selectedEmail,
+  (email, prev) => {
+    const emailChanged = email?.id !== prev?.id
+    if (emailChanged) {
+      aiSummary.value = null
+      aiSummaryError.value = ''
+      aiSummaryCollapsed.value = false
+      aiTranslateError.value = ''
+      aiReplyError.value = ''
+      showSavedTranslation.value = true
+      summaryPos.x = 0
+      summaryPos.y = 0
+      translatePos.x = 0
+      translatePos.y = 0
+      otpCopied.value = false
+    }
+
+    if (!email) {
+      aiTranslation.value = null
+      return
+    }
+
+    const detail = email as EmailDetail
+    if (detail.translatedText) {
+      aiTranslation.value = {
+        targetLanguage: detail.translatedLang || '简体中文',
+        translatedSubject: detail.translatedSubject || detail.subject,
+        translatedText: detail.translatedText,
+      }
+      return
+    }
+
+    if (emailChanged) {
+      aiTranslation.value = null
+    }
+
+    const targetAutoLang = detail.autoTranslateLang
+      || (detail.contactPolicy?.autoTranslateIncoming ? (detail.defaultTranslateLang || '简体中文') : null)
+    if (targetAutoLang && !autoTranslatedEmailIds.has(detail.id) && !aiTranslateLoading.value) {
+      autoTranslatedEmailIds.add(detail.id)
+      void runAiTranslate(targetAutoLang)
+    }
+    if (detail.contactPolicy?.autoExtractTasks && !autoExtractedEmailIds.has(detail.id)) {
+      const ageMs = Date.now() - new Date(detail.date).getTime()
+      if (ageMs <= 7 * 24 * 60 * 60 * 1000) {
+        autoExtractedEmailIds.add(detail.id)
+        void runExtractTasksEvents(true)
+      }
+    }
+  },
+  { immediate: true },
+)
 
 async function runAiSummarize() {
   if (!props.selectedEmail?.id) return
   aiSummaryLoading.value = true
   aiSummaryError.value = ''
+  aiSummaryCollapsed.value = false
   try {
     const res = await $fetch<{ result: { summary: string; actionItems: string[]; keyInfo: string[] } }>(
       `/api/ai/email/${props.selectedEmail.id}/summarize`,
@@ -518,6 +985,7 @@ async function runAiTranslate(targetLanguage = '简体中文') {
   if (!props.selectedEmail?.id) return
   aiTranslateLoading.value = true
   aiTranslateError.value = ''
+  showSavedTranslation.value = true
   try {
     const res = await $fetch<{ result: { targetLanguage: string; translatedSubject: string; translatedText: string } }>(
       `/api/ai/email/${props.selectedEmail.id}/translate`,
@@ -706,14 +1174,49 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <button
           type="button"
           class="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
-          title="AI 翻译邮件"
           :disabled="!props.selectedEmail || aiTranslateLoading"
-          @click="runAiTranslate('简体中文')"
+          @click="runAiTranslate(detailMeta?.defaultTranslateLang || '简体中文')"
         >
           <Loader2 v-if="aiTranslateLoading" class="size-3.5 animate-spin" />
           <Languages v-else class="size-3.5" />
           <span class="hidden sm:inline">翻译</span>
         </button>
+
+        <AppTooltip content="提取待办与日程">
+          <button
+            type="button"
+            class="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+            :disabled="!props.selectedEmail || isExtractingTasks"
+            @click="runExtractTasksEvents(false)"
+          >
+            <Loader2 v-if="isExtractingTasks" class="size-3.5 animate-spin" />
+            <CalendarPlus v-else class="size-3.5" />
+            <span class="hidden md:inline">提取事项</span>
+          </button>
+        </AppTooltip>
+
+        <div ref="snoozeMenuRef" class="relative">
+          <AppTooltip content="稍后提醒">
+            <button
+              type="button"
+              class="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+              :disabled="!props.selectedEmail"
+              @click="snoozeMenuOpen = !snoozeMenuOpen"
+            >
+              <Clock class="size-3.5" />
+              <span class="hidden xl:inline">稍后</span>
+            </button>
+          </AppTooltip>
+          <div
+            v-if="snoozeMenuOpen"
+            class="absolute left-0 top-full z-30 mt-1 w-40 rounded-xl border border-border/80 bg-popover p-1 text-xs text-popover-foreground shadow-[0_12px_32px_rgba(24,24,27,0.16)]"
+          >
+            <button type="button" class="flex w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-accent" @click="applySnoozePreset('3h')">3 小时后</button>
+            <button type="button" class="flex w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-accent" @click="applySnoozePreset('tomorrow')">明天上午 9:00</button>
+            <button type="button" class="flex w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-accent" @click="applySnoozePreset('nextWeek')">下周一 9:00</button>
+            <button v-if="detailMeta?.snoozedUntil" type="button" class="flex w-full rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-red-500/10" @click="applySnoozePreset('clear')">取消稍后提醒</button>
+          </div>
+        </div>
       </div>
 
       <div class="flex items-center gap-1">
@@ -740,6 +1243,146 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         </AppTooltip>
       </div>
     </header>
+
+    <!-- Floating AI Summary Card (Draggable, Out of Document Flow) -->
+    <Transition
+      enter-active-class="transition duration-200 ease-out"
+      enter-from-class="-translate-y-2 opacity-0 scale-95"
+      enter-to-class="translate-y-0 opacity-100 scale-100"
+      leave-active-class="transition duration-150 ease-in"
+      leave-from-class="translate-y-0 opacity-100 scale-100"
+      leave-to-class="-translate-y-2 opacity-0 scale-95"
+    >
+      <div
+        v-if="aiSummary || aiSummaryError"
+        class="pointer-events-auto absolute right-3 top-[60px] z-30 max-w-[calc(100%-1.5rem)] lg:right-5"
+        :style="{ transform: `translate3d(${summaryPos.x}px, ${summaryPos.y}px, 0)` }"
+      >
+        <button
+          v-if="aiSummaryCollapsed"
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-[var(--lumina-sheet)]/95 px-3 py-1.5 text-xs font-medium text-amber-800 shadow-[0_8px_24px_rgba(24,24,27,0.14)] backdrop-blur-md transition-colors hover:bg-amber-500/10 dark:text-amber-200"
+          @click="aiSummaryCollapsed = false"
+        >
+          <Sparkles class="size-3.5" />
+          <span>查看 AI 摘要</span>
+        </button>
+
+        <div
+          v-else
+          class="w-[min(380px,calc(100vw-1.5rem))] max-h-[60vh] overflow-y-auto rounded-2xl border border-amber-500/25 bg-[var(--lumina-sheet)]/95 p-3.5 text-xs shadow-[0_14px_36px_rgba(24,24,27,0.16)] backdrop-blur-md"
+        >
+          <div
+            class="flex cursor-grab items-center justify-between gap-2 select-none active:cursor-grabbing"
+            @pointerdown="startFloatDrag('summary', $event)"
+          >
+            <div class="flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-200">
+              <GripHorizontal class="size-3.5 shrink-0 opacity-50" />
+              <Sparkles class="size-3.5 shrink-0" />
+              <span>AI 邮件总结</span>
+            </div>
+            <div class="flex items-center gap-1">
+              <button
+                v-if="aiSummary"
+                type="button"
+                class="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+                @click="aiSummaryCollapsed = true"
+              >
+                收起
+              </button>
+              <button
+                type="button"
+                class="rounded-md p-0.5 text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+                aria-label="关闭总结"
+                @click="aiSummary = null; aiSummaryError = ''; aiSummaryCollapsed = false"
+              >
+                <X class="size-3.5" />
+              </button>
+            </div>
+          </div>
+          <div v-if="aiSummaryError" class="mt-2 text-destructive">{{ aiSummaryError }}</div>
+          <div v-else-if="aiSummary" class="mt-2.5 grid gap-2.5 text-foreground/90">
+            <p class="leading-relaxed">{{ aiSummary.summary }}</p>
+            <div v-if="aiSummary.actionItems.length" class="rounded-xl bg-amber-500/[0.07] p-2.5">
+              <div class="font-medium text-foreground">待办事项</div>
+              <ul class="mt-1 grid gap-1 text-muted-foreground">
+                <li v-for="(item, idx) in aiSummary.actionItems" :key="idx">· {{ item }}</li>
+              </ul>
+            </div>
+            <div v-if="aiSummary.keyInfo.length" class="flex flex-wrap gap-1.5">
+              <span v-for="(info, idx) in aiSummary.keyInfo" :key="idx" class="rounded-md border border-border/70 bg-[var(--lumina-sheet-subtle)] px-2 py-0.5 text-[11px] text-foreground">
+                {{ info }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- Floating AI Translation Card (Draggable, Out of Document Flow) -->
+    <Transition
+      enter-active-class="transition duration-200 ease-out"
+      enter-from-class="-translate-y-2 opacity-0 scale-95"
+      enter-to-class="translate-y-0 opacity-100 scale-100"
+      leave-active-class="transition duration-150 ease-in"
+      leave-from-class="translate-y-0 opacity-100 scale-100"
+      leave-to-class="-translate-y-2 opacity-0 scale-95"
+    >
+      <div
+        v-if="aiTranslation || aiTranslateError"
+        class="pointer-events-auto absolute right-3 z-30 max-w-[calc(100%-1.5rem)] lg:right-5"
+        :class="(aiSummary || aiSummaryError) ? 'top-[108px]' : 'top-[60px]'"
+        :style="{ transform: `translate3d(${translatePos.x}px, ${translatePos.y}px, 0)` }"
+      >
+        <button
+          v-if="aiTranslation && !showSavedTranslation"
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-[var(--lumina-sheet)]/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-[0_8px_24px_rgba(24,24,27,0.14)] backdrop-blur-md transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+          @click="showSavedTranslation = true"
+        >
+          <Languages class="size-3.5" />
+          <span>显示译文（{{ aiTranslation.targetLanguage }}）</span>
+        </button>
+
+        <div
+          v-else
+          class="w-[min(420px,calc(100vw-1.5rem))] max-h-[62vh] overflow-y-auto rounded-2xl border border-border/80 bg-[var(--lumina-sheet)]/95 p-3.5 text-xs shadow-[0_14px_36px_rgba(24,24,27,0.16)] backdrop-blur-md"
+        >
+          <div
+            class="flex cursor-grab items-center justify-between gap-2 select-none active:cursor-grabbing"
+            @pointerdown="startFloatDrag('translate', $event)"
+          >
+            <div class="flex items-center gap-1.5 font-semibold text-foreground">
+              <GripHorizontal class="size-3.5 shrink-0 opacity-50" />
+              <Languages class="size-3.5 shrink-0" />
+              <span>AI 译文（{{ aiTranslation?.targetLanguage || '简体中文' }}）</span>
+              <span class="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground dark:bg-white/[0.08]">已记忆</span>
+            </div>
+            <div class="flex items-center gap-1">
+              <button
+                type="button"
+                class="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+                @click="runAiTranslate('English')"
+              >
+                译为英文
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+                @click="showSavedTranslation = false; aiTranslateError = ''"
+              >
+                收起
+              </button>
+            </div>
+          </div>
+          <div v-if="aiTranslateError" class="mt-2 text-destructive">{{ aiTranslateError }}</div>
+          <div v-else-if="aiTranslation" class="mt-2.5 grid gap-1.5">
+            <div class="font-semibold text-foreground">{{ aiTranslation.translatedSubject }}</div>
+            <div class="whitespace-pre-wrap leading-relaxed text-foreground/90">{{ aiTranslation.translatedText }}</div>
+          </div>
+        </div>
+      </div>
+    </Transition>
 
     <!-- Editorial Reading Canvas (with Mobile Vertical Swipe Prev/Next) -->
     <div
@@ -778,23 +1421,296 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 
         <!-- Clean Sender Metadata Row -->
         <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
-          <div class="flex min-w-0 items-center gap-3">
-            <div class="flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white" :class="senderAvatarClass()">
-              {{ avatarLabel() }}
-            </div>
-            <div class="min-w-0">
-              <div class="truncate text-[13.5px] font-semibold text-foreground">
-                {{ props.selectedEmail.fromName ?? props.selectedEmail.fromAddress }}
+          <div ref="senderPopoverHostRef" class="relative flex min-w-0 items-center">
+            <button
+              type="button"
+              class="-ml-1.5 flex min-w-0 items-center gap-3 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
+              @click="toggleSenderPopover"
+            >
+              <div class="flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white" :class="senderAvatarClass()">
+                {{ avatarLabel() }}
               </div>
-              <div class="mt-0.5 truncate text-xs text-muted-foreground">
-                {{ props.selectedEmail.fromAddress }}
-                <span class="opacity-70"> · 发至 {{ props.selectedEmail.account?.email ?? props.selectedAccount?.email }}</span>
+              <div class="min-w-0">
+                <div class="truncate text-[13.5px] font-semibold text-foreground">
+                  {{ props.selectedEmail.fromName ?? props.selectedEmail.fromAddress }}
+                </div>
+                <div class="mt-0.5 truncate text-xs text-muted-foreground">
+                  {{ props.selectedEmail.fromAddress }}
+                  <span class="opacity-70"> · 发至 {{ props.selectedEmail.account?.email ?? props.selectedAccount?.email }}</span>
+                </div>
+              </div>
+            </button>
+
+            <!-- Sender Quick Action & AI Policy Popover -->
+            <div
+              v-if="showSenderPopover"
+              class="absolute left-0 top-full z-40 mt-2 w-[330px] max-w-[88vw] rounded-2xl border border-border bg-[var(--lumina-sheet)] p-3.5 shadow-[var(--lumina-shadow-float)]"
+              @click.stop
+            >
+              <div class="flex items-start justify-between gap-2 border-b border-border/65 pb-2.5">
+                <div class="min-w-0">
+                  <div class="truncate text-[13px] font-semibold text-foreground">
+                    {{ props.selectedEmail.fromName || props.selectedEmail.fromAddress }}
+                  </div>
+                  <div class="truncate text-[11px] text-muted-foreground">
+                    {{ props.selectedEmail.fromAddress }}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                  @click="viewAllEmailsFromSender"
+                >
+                  <Search class="size-3" />
+                  <span>查看 TA 的邮件</span>
+                </button>
+              </div>
+
+              <div v-if="senderPopoverLoading" class="flex items-center justify-center py-6 text-xs text-muted-foreground">
+                <Loader2 class="mr-1.5 size-3.5 animate-spin" />
+                正在加载联系人策略...
+              </div>
+
+              <div v-else class="mt-3 space-y-3">
+                <!-- Preferred Language Dropdown -->
+                <div class="relative">
+                  <div class="mb-1 text-[11px] font-medium text-muted-foreground">客户常用语言</div>
+                  <button
+                    type="button"
+                    class="flex h-8 w-full items-center justify-between rounded-lg border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2.5 text-xs text-foreground"
+                    @click="showSenderLangDropdown = !showSenderLangDropdown"
+                  >
+                    <span class="truncate">{{ SENDER_LANGUAGE_OPTIONS.find((o) => o.value === senderPolicyForm.preferredLanguage)?.label || senderPolicyForm.preferredLanguage || '自动识别' }}</span>
+                    <ChevronDown class="size-3.5 text-muted-foreground" />
+                  </button>
+                  <div
+                    v-if="showSenderLangDropdown"
+                    class="absolute left-0 top-full z-50 mt-1 max-h-44 w-full overflow-y-auto rounded-xl border border-border bg-[var(--lumina-sheet)] p-1 shadow-[var(--lumina-shadow-float)]"
+                  >
+                    <button
+                      v-for="opt in SENDER_LANGUAGE_OPTIONS"
+                      :key="opt.value || '__auto'"
+                      type="button"
+                      class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
+                      @click="selectSenderLanguage(opt.value)"
+                    >
+                      <span>{{ opt.label }}</span>
+                      <Check v-if="senderPolicyForm.preferredLanguage === opt.value" class="size-3" />
+                    </button>
+                  </div>
+                </div>
+
+                <!-- AI Automation Switches -->
+                <div class="space-y-1.5">
+                  <div class="text-[11px] font-medium text-muted-foreground">AI 协作策略</div>
+                  <div class="grid grid-cols-2 gap-1.5">
+                    <label class="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-[var(--lumina-sheet-subtle)] px-2 py-1.5 text-[11.5px]">
+                      <span class="truncate">自动翻译</span>
+                      <input v-model="senderPolicyForm.autoTranslateIncoming" type="checkbox" class="size-3.5 accent-zinc-900 dark:accent-zinc-100" :disabled="senderPolicySaving" @change="saveSenderPolicy">
+                    </label>
+                    <label class="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-[var(--lumina-sheet-subtle)] px-2 py-1.5 text-[11.5px]">
+                      <span class="truncate">回复回译</span>
+                      <input v-model="senderPolicyForm.autoTranslateReply" type="checkbox" class="size-3.5 accent-zinc-900 dark:accent-zinc-100" :disabled="senderPolicySaving" @change="saveSenderPolicy">
+                    </label>
+                    <label class="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-[var(--lumina-sheet-subtle)] px-2 py-1.5 text-[11.5px]">
+                      <span class="truncate">提取事项</span>
+                      <input v-model="senderPolicyForm.autoExtractTasks" type="checkbox" class="size-3.5 accent-zinc-900 dark:accent-zinc-100" :disabled="senderPolicySaving" @change="saveSenderPolicy">
+                    </label>
+                    <label class="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-[var(--lumina-sheet-subtle)] px-2 py-1.5 text-[11.5px]">
+                      <span class="truncate">发前检查</span>
+                      <input v-model="senderPolicyForm.preSendGuard" type="checkbox" class="size-3.5 accent-zinc-900 dark:accent-zinc-100" :disabled="senderPolicySaving" @change="saveSenderPolicy">
+                    </label>
+                  </div>
+                </div>
+
+                <!-- Add to Rollup Rule -->
+                <div class="border-t border-border/65 pt-2.5">
+                  <div class="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                    <Layers class="size-3" />
+                    <span>收纳到低密度聚合规则</span>
+                  </div>
+                  <div v-if="senderRollupRules.length" class="mb-2 flex flex-wrap gap-1.5">
+                    <button
+                      v-for="rule in senderRollupRules"
+                      :key="rule.id"
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors"
+                      :class="isSenderInRollupRule(rule) ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900' : 'border-border/75 bg-[var(--lumina-sheet-subtle)] text-foreground hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'"
+                      :disabled="savingSenderRollup"
+                      @click="toggleSenderInRollupRule(rule)"
+                    >
+                      <Check v-if="isSenderInRollupRule(rule)" class="size-2.5" />
+                      <span>{{ rule.name }}</span>
+                    </button>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <input
+                      v-model="newSenderRollupName"
+                      type="text"
+                      placeholder="新建规则名并加入..."
+                      class="h-7 min-w-0 flex-1 rounded-lg border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2 text-[11.5px] text-foreground outline-none focus:border-foreground/40"
+                      @keydown.enter.prevent="createAndAddSenderRollupRule"
+                    >
+                    <button
+                      type="button"
+                      class="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-zinc-900 px-2 text-[11px] font-medium text-white hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+                      :disabled="savingSenderRollup || !newSenderRollupName.trim()"
+                      @click="createAndAddSenderRollupRule"
+                    >
+                      <Plus class="size-3" />
+                      <span>创建</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
           <div class="shrink-0 text-xs tabular-nums text-muted-foreground">
             {{ formatEmailDate(props.selectedEmail.date) }}
           </div>
+        </div>
+
+        <!-- Email Labels Bar -->
+        <div class="mb-5 flex flex-wrap items-center gap-1.5">
+          <span
+            v-for="labelName in emailVisibleLabels"
+            :key="labelName"
+            class="inline-flex items-center gap-1 rounded-full border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2.5 py-0.5 text-[11.5px] text-foreground"
+          >
+            <Tag class="size-3 text-muted-foreground" />
+            <span>{{ labelName }}</span>
+            <button
+              type="button"
+              class="ml-0.5 rounded-full text-muted-foreground transition-colors hover:text-foreground"
+              aria-label="移除标签"
+              @click="emit('toggleLabel', labelName)"
+            >
+              <X class="size-3" />
+            </button>
+          </span>
+
+          <div ref="labelPickerRef" class="relative">
+            <button
+              type="button"
+              class="inline-flex h-6 items-center gap-1 rounded-full border border-dashed border-border/80 px-2.5 text-[11.5px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+              @click="labelPickerOpen = !labelPickerOpen"
+            >
+              <Plus class="size-3" />
+              <span>标签</span>
+            </button>
+
+            <div
+              v-if="labelPickerOpen"
+              class="absolute left-0 top-full z-30 mt-1.5 w-56 rounded-xl border border-border/80 bg-popover p-2 text-popover-foreground shadow-[0_12px_32px_rgba(24,24,27,0.16)]"
+            >
+              <form class="mb-1.5 flex items-center gap-1" @submit.prevent="addAndApplyNewLabel">
+                <input
+                  v-model="newInlineLabel"
+                  type="text"
+                  maxlength="32"
+                  class="h-7 min-w-0 flex-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
+                  placeholder="新建并打上标签..."
+                >
+                <button
+                  type="submit"
+                  class="inline-flex h-7 shrink-0 items-center rounded-lg bg-primary px-2 text-[11px] font-medium text-primary-foreground"
+                >
+                  添加
+                </button>
+              </form>
+
+              <div v-if="props.userLabels?.length" class="max-h-48 overflow-y-auto">
+                <button
+                  v-for="label in props.userLabels"
+                  :key="label.name"
+                  type="button"
+                  class="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent hover:text-accent-foreground"
+                  @click="emit('toggleLabel', label.name)"
+                >
+                  <span class="inline-flex min-w-0 items-center gap-2">
+                    <Tag class="size-3.5 shrink-0 text-muted-foreground" :style="label.color ? { color: label.color } : undefined" />
+                    <span class="truncate">{{ label.name }}</span>
+                  </span>
+                  <Check v-if="emailVisibleLabels.includes(label.name)" class="size-3.5 shrink-0 text-foreground" />
+                </button>
+              </div>
+              <div v-else class="px-2 py-1.5 text-[11px] text-muted-foreground">
+                输入标签名称后按回车创建
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- OTP Verification Code Quick-Copy Banner -->
+        <div
+          v-if="detectedOtpCode"
+          class="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/25 bg-amber-500/[0.07] px-3.5 py-2.5"
+        >
+          <div class="flex items-center gap-2.5">
+            <KeyRound class="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span class="text-xs text-muted-foreground">检测到验证码</span>
+            <span class="font-mono text-lg font-bold tracking-[0.16em] text-foreground select-all">
+              {{ detectedOtpCode }}
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              class="inline-flex h-7 items-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+              @click="copyDetectedOtp(false)"
+            >
+              <Check v-if="otpCopied" class="size-3.5" />
+              <Copy v-else class="size-3.5" />
+              <span>{{ otpCopied ? '已复制' : '快速复制' }}</span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-xs text-muted-foreground transition-colors hover:text-destructive"
+              @click="copyDetectedOtp(true)"
+            >
+              <Trash2 class="size-3.5" />
+              <span class="hidden sm:inline">复制并删除</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Security Warnings (Phishing / Spoof Detection) -->
+        <div
+          v-for="(warn, idx) in (detailMeta?.securityWarnings || [])"
+          :key="idx"
+          class="mb-4 flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs"
+          :class="warn.level === 'danger'
+            ? 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
+            : 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200'"
+        >
+          <ShieldAlert class="mt-0.5 size-4 shrink-0" />
+          <div class="min-w-0">
+            <div class="font-semibold">{{ warn.title }}</div>
+            <div class="mt-0.5 opacity-90">{{ warn.detail }}</div>
+          </div>
+        </div>
+
+        <!-- Privacy / Tracker Blocker & One-Click Unsubscribe Strip -->
+        <div
+          v-if="(detailMeta?.trackerCount && detailMeta.trackerCount > 0) || detailMeta?.unsubscribeUrl"
+          class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border/60 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2 text-xs text-muted-foreground"
+        >
+          <span v-if="detailMeta?.trackerCount && detailMeta.trackerCount > 0" class="inline-flex items-center gap-1.5">
+            <ShieldAlert class="size-3.5 text-emerald-600 dark:text-emerald-400" />
+            已拦截 {{ detailMeta.trackerCount }} 个疑似已读追踪像素
+          </span>
+          <span v-else class="inline-flex items-center gap-1.5">
+            <BellOff class="size-3.5" />
+            检测到订阅/营销邮件退订入口
+          </span>
+          <button
+            v-if="detailMeta?.unsubscribeUrl"
+            type="button"
+            class="font-medium text-foreground hover:underline"
+            @click="unsubscribeModalOpen = true"
+          >
+            一键退订
+          </button>
         </div>
 
         <!-- Quiet Remote Image Privacy Banner -->
@@ -810,55 +1726,6 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             <button type="button" class="font-medium text-blue-600 hover:underline dark:text-blue-400" @click="emit('alwaysLoadRemoteImages', 'sender')">
               始终信任
             </button>
-          </div>
-        </div>
-
-        <!-- AI Summary Card -->
-        <div v-if="aiSummary || aiSummaryError" class="mb-4 rounded-xl border border-amber-500/25 bg-amber-500/[0.06] p-3.5 text-xs">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-200">
-              <Sparkles class="size-3.5" />
-              <span>AI 邮件总结</span>
-            </div>
-            <button type="button" class="rounded p-0.5 text-muted-foreground hover:text-foreground" @click="aiSummary = null; aiSummaryError = ''">
-              <X class="size-3.5" />
-            </button>
-          </div>
-          <div v-if="aiSummaryError" class="mt-1.5 text-destructive">{{ aiSummaryError }}</div>
-          <div v-else-if="aiSummary" class="mt-2 grid gap-2 text-foreground/90">
-            <p class="leading-relaxed">{{ aiSummary.summary }}</p>
-            <div v-if="aiSummary.actionItems.length">
-              <div class="font-medium text-foreground">待办事项</div>
-              <ul class="mt-1 grid gap-0.5 text-muted-foreground">
-                <li v-for="(item, idx) in aiSummary.actionItems" :key="idx">· {{ item }}</li>
-              </ul>
-            </div>
-            <div v-if="aiSummary.keyInfo.length" class="flex flex-wrap gap-1.5">
-              <span v-for="(info, idx) in aiSummary.keyInfo" :key="idx" class="rounded-md bg-[var(--lumina-sheet)] px-2 py-0.5 text-[11px] text-foreground">
-                {{ info }}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <!-- AI Translation Card -->
-        <div v-if="aiTranslation || aiTranslateError" class="mb-4 rounded-xl border border-border/70 bg-[var(--lumina-sheet-subtle)] p-3.5 text-xs">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-1.5 font-semibold text-foreground">
-              <Languages class="size-3.5" />
-              <span>AI 译文（{{ aiTranslation?.targetLanguage || '简体中文' }}）</span>
-            </div>
-            <div class="flex items-center gap-1">
-              <button type="button" class="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground" @click="runAiTranslate('English')">译为英文</button>
-              <button type="button" class="rounded p-0.5 text-muted-foreground hover:text-foreground" @click="aiTranslation = null; aiTranslateError = ''">
-                <X class="size-3.5" />
-              </button>
-            </div>
-          </div>
-          <div v-if="aiTranslateError" class="mt-1.5 text-destructive">{{ aiTranslateError }}</div>
-          <div v-else-if="aiTranslation" class="mt-2 grid gap-1.5">
-            <div class="font-semibold text-foreground">{{ aiTranslation.translatedSubject }}</div>
-            <div class="whitespace-pre-wrap leading-relaxed text-foreground/90">{{ aiTranslation.translatedText }}</div>
           </div>
         </div>
 
@@ -1255,6 +2122,17 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             </button>
             <div class="flex items-center gap-2">
               <button
+                v-if="detailMeta?.contactPolicy?.autoTranslateReply && detailMeta?.contactPolicy?.preferredLanguage"
+                type="button"
+                class="inline-flex h-8 items-center gap-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs text-foreground transition-colors hover:bg-black/[0.04] disabled:opacity-50 dark:hover:bg-white/[0.06]"
+                :disabled="!quickReplyText.trim() || isBackTranslatingQuickReply"
+                @click="backTranslateQuickReply"
+              >
+                <Loader2 v-if="isBackTranslatingQuickReply" class="size-3.5 animate-spin" />
+                <Languages v-else class="size-3.5" />
+                <span>回译为 {{ detailMeta.contactPolicy.preferredLanguage }}</span>
+              </button>
+              <button
                 type="button"
                 class="hidden h-8 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:inline-flex lg:items-center"
                 @click="emit('reply', quickReplyText)"
@@ -1275,6 +2153,33 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         </div>
       </div>
     </div>
+
+    <!-- One-Click Unsubscribe Modal -->
+    <Dialog v-model:open="unsubscribeModalOpen">
+      <DialogContent class="max-w-md rounded-2xl">
+        <DialogHeader>
+          <DialogTitle class="text-base">一键退订此邮件</DialogTitle>
+          <DialogDescription>将向退订接口发送请求（或打开退订页），你也可以顺手屏蔽该发件人。</DialogDescription>
+        </DialogHeader>
+        <div class="grid gap-2.5 py-2 text-xs">
+          <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-border/70 bg-[var(--lumina-sheet-subtle)] px-3 py-2.5">
+            <input v-model="unsubscribeBlockSender" type="checkbox" class="size-4 accent-zinc-900 dark:accent-zinc-100">
+            <span>同时在联系人中屏蔽该发件人</span>
+          </label>
+          <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-border/70 bg-[var(--lumina-sheet-subtle)] px-3 py-2.5">
+            <input v-model="unsubscribeArchiveHistory" type="checkbox" class="size-4 accent-zinc-900 dark:accent-zinc-100">
+            <span>同时将历史同类邮件全部归档并标为已读</span>
+          </label>
+        </div>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="h-8 rounded-lg border border-border/80 px-3 text-xs text-muted-foreground hover:text-foreground" @click="unsubscribeModalOpen = false">取消</button>
+          <button type="button" class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground disabled:opacity-50" :disabled="isUnsubscribing" @click="executeUnsubscribe">
+            <Loader2 v-if="isUnsubscribing" class="size-3.5 animate-spin" />
+            <span>确认退订</span>
+          </button>
+        </div>
+      </DialogContent>
+    </Dialog>
 
     <!-- AI Attachment Summary / Q&A / Check Dialog -->
     <Dialog :open="Boolean(aiAttachmentTarget)" @update:open="(open) => { if (!open) aiAttachmentTarget = null }">

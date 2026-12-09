@@ -132,6 +132,25 @@ export type EmailDetail = EmailListItem & {
   } | null
   relatedEmails?: EmailListItem[]
   remoteImagesAutoLoaded?: boolean
+  translatedSubject?: string | null
+  translatedText?: string | null
+  translatedLang?: string | null
+  translatedAt?: string | null
+  autoTranslateLang?: string | null
+  snoozedUntil?: string | null
+  unsubscribeUrl?: string | null
+  unsubscribeMailto?: string | null
+  trackerCount?: number
+  securityWarnings?: Array<{ level: 'warning' | 'danger'; title: string; detail: string }>
+  contactPolicy?: {
+    id: string
+    preferredLanguage?: string | null
+    autoTranslateIncoming: boolean
+    autoTranslateReply: boolean
+    autoExtractTasks: boolean
+    preSendGuard: boolean
+  } | null
+  defaultTranslateLang?: string
 }
 
 export type AccountsResponse = {
@@ -344,6 +363,8 @@ export type ComposeState = {
   subject: string
   bodyText: string
   bodyHtml: string
+  scheduledAt?: string
+  followUpAt?: string
 	  attachments: Array<{
 	    clientId?: string
 	    id?: string

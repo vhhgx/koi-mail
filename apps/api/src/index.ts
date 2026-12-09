@@ -35,13 +35,16 @@ import {
   normalizeRequestedModules,
 } from '../../../server/utils/data-transfer.js'
 import {
+  consumeAutoAiQuota,
   extractAttachmentTextForAi,
   extractJsonFromAiText,
   fetchAvailableAiModels,
   getAiConfigPublic,
+  getAiConfigStored,
   runAiChat,
   saveAiConfig,
   stripHtmlToText,
+  testAiConnection,
   truncateText,
 } from '../../../server/utils/ai-service.js'
 import {
@@ -3341,7 +3344,47 @@ router.post('/api/send', async (ctx) => {
     }
     assertOutgoingAttachmentLimitsLocal(outgoingMessage.attachments)
 
+    const scheduledAtRaw = typeof body.scheduledAt === 'string' && body.scheduledAt.trim() ? new Date(body.scheduledAt) : null
+    const scheduledAt = scheduledAtRaw && Number.isFinite(scheduledAtRaw.getTime()) && scheduledAtRaw.getTime() > Date.now() + 10_000
+      ? scheduledAtRaw
+      : null
+    const followUpAtRaw = typeof body.followUpAt === 'string' && body.followUpAt.trim() ? new Date(body.followUpAt) : null
+    const followUpAt = followUpAtRaw && Number.isFinite(followUpAtRaw.getTime()) ? followUpAtRaw : null
+
+    if (scheduledAt) {
+      const scheduled = await prisma.sentMessage.create({
+        data: {
+          accountId: message.accountId,
+          to: message.to ?? '',
+          cc: message.cc || null,
+          bcc: message.bcc || null,
+          subject: message.subject,
+          bodyText: message.bodyText || null,
+          bodyHtml: message.bodyHtml || null,
+          status: 'scheduled',
+          scheduledAt,
+          followUpAt,
+          followUpStatus: followUpAt ? 'pending' : null,
+        },
+      })
+      ctx.body = { ok: true, scheduled: true, sentMessage: scheduled }
+      return
+    }
+
     const result = await runSendBridge(outgoingMessage)
+    if (followUpAt) {
+      const latestSent = await prisma.sentMessage.findFirst({
+        where: { accountId: message.accountId, to: message.to ?? '', subject: message.subject },
+        orderBy: { sentAt: 'desc' },
+        select: { id: true },
+      })
+      if (latestSent) {
+        await prisma.sentMessage.update({
+          where: { id: latestSent.id },
+          data: { followUpAt, followUpStatus: 'pending' },
+        })
+      }
+    }
     await writeAuditLog(ctx, {
       actorType: 'user',
       actorId: user.id,
@@ -4514,6 +4557,1316 @@ router.post('/api/attachments/:id/scan', async (ctx) => {
   }
 })
 
+function classifyAttachmentCategory(contentType: string, filename: string): 'pdf' | 'image' | 'doc' | 'archive' | 'other' {
+  const mime = (contentType || '').toLowerCase()
+  const ext = (filename || '').toLowerCase()
+  if (mime === 'application/pdf' || ext.endsWith('.pdf')) return 'pdf'
+  if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp|heic|ico)$/i.test(ext)) return 'image'
+  if (
+    mime.includes('zip') || mime.includes('tar') || mime.includes('gzip') || mime.includes('rar') || mime.includes('7z')
+    || /\.(zip|rar|7z|tar|gz|bz2|xz)$/i.test(ext)
+  ) return 'archive'
+  if (
+    mime.includes('word') || mime.includes('excel') || mime.includes('spreadsheet') || mime.includes('powerpoint') || mime.includes('presentation')
+    || mime.startsWith('text/') || mime === 'application/rtf' || mime === 'application/json'
+    || /\.(docx?|xlsx?|pptx?|csv|txt|md|rtf|pages|numbers|key)$/i.test(ext)
+  ) return 'doc'
+  return 'other'
+}
+
+const SYSTEM_INTERNAL_LABELS = new Set([
+  'inbox', 'archive', 'sent', 'drafts', 'trash', 'spam', 'junk', 'starred', 'agent assigned', 'important',
+  '收件箱', '归档', '已发送', '草稿箱', '草稿', '已删除', '垃圾邮件', '垃圾箱', '星标', '重要',
+])
+
+function isUserVisibleLabel(label: string) {
+  const trimmed = label.trim()
+  if (!trimmed) return false
+  const lower = trimmed.toLowerCase()
+  if (SYSTEM_INTERNAL_LABELS.has(lower)) return false
+  if (lower.startsWith('assigned-source:') || lower.startsWith('folder:')) return false
+  return true
+}
+
+type StoredUserLabel = { name: string; color?: string }
+
+async function readUserLabels(userId: string): Promise<StoredUserLabel[]> {
+  const row = await prisma.systemSetting.findUnique({ where: { key: `labels.user.${userId}` } })
+  if (!row?.value) return []
+  try {
+    const parsed = JSON.parse(row.value)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((item): item is StoredUserLabel => Boolean(item && typeof item.name === 'string' && item.name.trim()))
+      .map((item) => ({ name: item.name.trim(), ...(typeof item.color === 'string' && item.color ? { color: item.color } : {}) }))
+  } catch {
+    return []
+  }
+}
+
+async function writeUserLabels(userId: string, labels: StoredUserLabel[]) {
+  await prisma.systemSetting.upsert({
+    where: { key: `labels.user.${userId}` },
+    create: { key: `labels.user.${userId}`, value: JSON.stringify(labels) },
+    update: { value: JSON.stringify(labels) },
+  })
+}
+
+function normalizeThreadTranslateKey(subject: string) {
+  return (subject || '')
+    .replace(/^((\s*(re|fwd?|回复|转发)\s*[:：]\s*)+)/gi, '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 160)
+}
+
+async function readAutoTranslateThreads(userId: string): Promise<Record<string, string>> {
+  const row = await prisma.systemSetting.findUnique({ where: { key: `ai.autotranslate.user.${userId}` } })
+  if (!row?.value) return {}
+  try {
+    const parsed = JSON.parse(row.value)
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, string> : {}
+  } catch {
+    return {}
+  }
+}
+
+async function rememberAutoTranslateThread(userId: string, threadKey: string, targetLanguage: string) {
+  if (!threadKey) return
+  const current = await readAutoTranslateThreads(userId)
+  current[threadKey] = targetLanguage
+  const entries = Object.entries(current)
+  const trimmed = entries.length > 300 ? Object.fromEntries(entries.slice(-300)) : current
+  await prisma.systemSetting.upsert({
+    where: { key: `ai.autotranslate.user.${userId}` },
+    create: { key: `ai.autotranslate.user.${userId}`, value: JSON.stringify(trimmed) },
+    update: { value: JSON.stringify(trimmed) },
+  })
+}
+
+function extractVerificationCode(subject: string, text: string): string | null {
+  const combined = `${subject}\n${text}`
+  if (!/(验证码|动态码|校验码|安全码|登录码|确认码|一次性密码|verification\s*code|security\s*code|login\s*code|one[- ]time|passcode|\botp\b)/i.test(combined)) {
+    return null
+  }
+  const nearKeyword = combined.match(/(?:验证码|动态码|校验码|安全码|登录码|确认码|verification\s*code|security\s*code|login\s*code|passcode|otp)[^\w\u4e00-\u9fa5]{0,12}(?:is|为|是|:|：)?\s*([0-9]{4,8}|[A-Z0-9]{6})\b/i)
+  if (nearKeyword?.[1]) {
+    const candidate = nearKeyword[1].trim()
+    if (!/^(19|20)\d{2}$/.test(candidate)) return candidate
+  }
+  const standaloneDigits = combined.match(/(?<![\d-])\b(\d{4,8})\b(?![\d-])/g) || []
+  for (const digits of standaloneDigits) {
+    if (/^(19|20)\d{2}$/.test(digits)) continue
+    return digits
+  }
+  return null
+}
+
+function isInvoiceAttachment(filename: string, subject: string) {
+  return /(发票|账单|收据|报销|水单|对账|invoice|receipt|billing|statement|tax)/i.test(`${filename} ${subject}`)
+}
+
+function detectEmailSecurityAndTrackers(email: {
+  fromAddress: string
+  fromName?: string | null
+  subject?: string | null
+  bodyHtml?: string | null
+  bodyText?: string | null
+  unsubscribeUrl?: string | null
+  unsubscribeMailto?: string | null
+}) {
+  const html = email.bodyHtml || ''
+  const trackerRegex = /<img[^>]*(?:width\s*=\s*["']?1["']?[^>]*height\s*=\s*["']?1["']?|height\s*=\s*["']?1["']?[^>]*width\s*=\s*["']?1["']?|open\.(?:substack|mailchimp|hubspot|sendgrid|klaviyo|mailgun)|pixel|track(?:er|ing)?\.(?:gif|png)|\/t\/o\/)/gi
+  const trackerMatches = html.match(trackerRegex) || []
+
+  let unsubscribeUrl = email.unsubscribeUrl || null
+  let unsubscribeMailto = email.unsubscribeMailto || null
+  if (!unsubscribeUrl && html) {
+    const unsubMatch = html.match(/<a[^>]+href=["'](https?:\/\/[^"']+)["'][^>]*>[^<]*(?:unsubscribe|退订|取消订阅|管理订阅)[^<]*<\/a>/i)
+    if (unsubMatch?.[1]) unsubscribeUrl = unsubMatch[1]
+  }
+
+  const securityWarnings: Array<{ level: 'warning' | 'danger'; title: string; detail: string }> = []
+  const fromLower = (email.fromAddress || '').toLowerCase()
+  const fromNameLower = (email.fromName || '').toLowerCase()
+  const domain = fromLower.split('@')[1] || ''
+  const brandSpoofChecks = [
+    { brand: 'paypal', official: ['paypal.com'] },
+    { brand: 'apple', official: ['apple.com', 'icloud.com'] },
+    { brand: 'microsoft', official: ['microsoft.com', 'outlook.com', 'office365.com'] },
+    { brand: 'google', official: ['google.com', 'gmail.com', 'accounts.google.com'] },
+    { brand: 'github', official: ['github.com'] },
+    { brand: 'alipay', official: ['alipay.com', 'antgroup.com'] },
+  ]
+  for (const check of brandSpoofChecks) {
+    if (fromNameLower.includes(check.brand) && domain && !check.official.some((d) => domain === d || domain.endsWith(`.${d}`))) {
+      securityWarnings.push({
+        level: 'danger',
+        title: '疑似伪造发件人域名',
+        detail: `发件人显示名称包含「${check.brand}」，但实际发件域名为「${domain}」，请谨慎点击链接或输入密码。`,
+      })
+      break
+    }
+  }
+  if (/(urgent|suspend|verify immediately|账号异常|立即冻结|安全警告)/i.test(email.subject || '') && /(http:\/\/\d+\.\d+\.\d+\.\d+|bit\.ly|tinyurl)/i.test(`${html} ${email.bodyText || ''}`)) {
+    securityWarnings.push({
+      level: 'warning',
+      title: '包含可疑紧迫措辞与短链/IP 链接',
+      detail: '邮件同时包含紧急催促措辞与短链接/裸 IP 地址，请核实发件人身份。',
+    })
+  }
+
+  return {
+    trackerCount: trackerMatches.length,
+    unsubscribeUrl,
+    unsubscribeMailto,
+    securityWarnings,
+  }
+}
+
+type RollupRule = {
+  id: string
+  name: string
+  enabled: boolean
+  fromContains: string
+  subjectContains: string
+}
+
+const DEFAULT_ROLLUP_RULES: RollupRule[] = [
+  { id: 'github-ci', name: 'GitHub 与代码通知', enabled: true, fromContains: 'github.com', subjectContains: '' },
+  { id: 'billing-digest', name: '账单与周报通知', enabled: false, fromContains: '', subjectContains: '账单,周报,digest,newsletter' },
+]
+
+async function readRollupRules(userId: string): Promise<RollupRule[]> {
+  const row = await prisma.systemSetting.findUnique({ where: { key: `rollup.rules.user.${userId}` } })
+  if (!row?.value) return DEFAULT_ROLLUP_RULES
+  try {
+    const parsed = JSON.parse(row.value)
+    return Array.isArray(parsed) ? parsed as RollupRule[] : DEFAULT_ROLLUP_RULES
+  } catch {
+    return DEFAULT_ROLLUP_RULES
+  }
+}
+
+router.get('/api/rollup-rules', async (ctx) => {
+  const user = await requireUser(ctx)
+  ctx.body = { rules: await readRollupRules(user.id) }
+})
+
+router.put('/api/rollup-rules', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asRecord(ctx.request.body)
+  const rawRules = Array.isArray(body.rules) ? body.rules : []
+  const rules: RollupRule[] = rawRules
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => ({
+      id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `rule-${Date.now()}-${idx}`,
+      name: typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 40) : '未命名聚合组',
+      enabled: item.enabled !== false,
+      fromContains: typeof item.fromContains === 'string' ? item.fromContains.trim().slice(0, 200) : '',
+      subjectContains: typeof item.subjectContains === 'string' ? item.subjectContains.trim().slice(0, 200) : '',
+    }))
+    .slice(0, 30)
+
+  await prisma.systemSetting.upsert({
+    where: { key: `rollup.rules.user.${user.id}` },
+    create: { key: `rollup.rules.user.${user.id}`, value: JSON.stringify(rules) },
+    update: { value: JSON.stringify(rules) },
+  })
+  ctx.body = { rules }
+})
+
+router.post('/api/emails/:id/snooze', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  await requireEmailPermission(ctx, id, 'canWrite')
+  const body = asOptionalRecord(ctx.request.body)
+  const untilRaw = typeof body.snoozedUntil === 'string' && body.snoozedUntil.trim() ? new Date(body.snoozedUntil) : null
+  const snoozedUntil = untilRaw && Number.isFinite(untilRaw.getTime()) ? untilRaw : null
+  const updated = await prisma.email.update({
+    where: { id },
+    data: { snoozedUntil },
+    select: { id: true, snoozedUntil: true },
+  })
+  ctx.body = { email: updated }
+})
+
+router.post('/api/emails/:id/unsubscribe', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  const { user } = await requireEmailPermission(ctx, id, 'canWrite')
+  const email = await prisma.email.findUnique({ where: { id } })
+  if (!email) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+
+  const body = asOptionalRecord(ctx.request.body)
+  const blockSender = body.blockSender === true
+  const archiveHistory = body.archiveHistory === true
+  const detected = detectEmailSecurityAndTrackers(email)
+  const unsubUrl = (typeof body.url === 'string' && body.url.trim()) || detected.unsubscribeUrl
+
+  let unsubscribedRemotely = false
+  if (unsubUrl && /^https?:\/\//i.test(unsubUrl)) {
+    try {
+      const res = await fetch(unsubUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'List-Unsubscribe=One-Click',
+      })
+      unsubscribedRemotely = res.ok
+    } catch {
+      unsubscribedRemotely = false
+    }
+  }
+
+  const senderAddr = email.fromAddress.trim().toLowerCase()
+  if (blockSender && senderAddr) {
+    await prisma.contact.upsert({
+      where: {
+        ownerUserId_email_scope: {
+          ownerUserId: user.id,
+          email: senderAddr,
+          scope: 'personal',
+        },
+      },
+      create: {
+        ownerUserId: user.id,
+        scope: 'personal',
+        email: senderAddr,
+        displayName: email.fromName || null,
+        isBlocked: true,
+        source: 'manual',
+      },
+      update: { isBlocked: true },
+    })
+  }
+
+  let archivedCount = 0
+  if (archiveHistory && senderAddr) {
+    const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canWrite')
+    const res = await prisma.email.updateMany({
+      where: {
+        fromAddress: { equals: senderAddr },
+        isDeleted: false,
+        ...(authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {}),
+      },
+      data: { folder: 'Archive', isRead: true, isNew: false },
+    })
+    archivedCount = res.count
+  }
+
+  ctx.body = {
+    ok: true,
+    unsubscribedRemotely,
+    unsubscribeUrl: unsubUrl,
+    blocked: blockSender,
+    archivedCount,
+  }
+})
+
+router.post('/api/follow-ups/:id/dismiss', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  const sent = await prisma.sentMessage.findUnique({ where: { id }, select: { id: true, accountId: true } })
+  if (!sent) throw createHttpError(404, '发信记录不存在', 'SENT_MESSAGE_NOT_FOUND')
+  await requireAccountPermission(ctx, sent.accountId, 'canWrite')
+  await prisma.sentMessage.update({ where: { id }, data: { followUpStatus: 'dismissed' } })
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'followup.dismiss',
+    targetType: 'sentMessage',
+    targetId: id,
+  })
+  ctx.body = { ok: true }
+})
+
+router.post('/api/contacts/policy-lookup', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  const rawEmails = Array.isArray(body.emails)
+    ? body.emails.filter((item): item is string => typeof item === 'string' && item.includes('@')).map((e) => e.trim().toLowerCase())
+    : []
+  if (!rawEmails.length) {
+    ctx.body = { policies: [] }
+    return
+  }
+  const contacts = await prisma.contact.findMany({
+    where: {
+      OR: [
+        { scope: 'personal', ownerUserId: user.id },
+        { scope: 'shared' },
+      ],
+    },
+  })
+  const matched = contacts.filter((contact) => {
+    const all = [contact.email.toLowerCase(), ...deserializeStringArray(contact.aliasesJson).map((a) => a.toLowerCase())]
+    return rawEmails.some((e) => all.includes(e))
+  })
+  ctx.body = { policies: matched.map(serializeContact) }
+})
+
+router.get('/api/tasks-events', async (ctx) => {
+  const user = await requireUser(ctx)
+  const [tasks, events] = await Promise.all([
+    prisma.mailTask.findMany({
+      where: { userId: user.id },
+      orderBy: [{ status: 'asc' }, { dueAt: 'asc' }, { createdAt: 'desc' }],
+      take: 200,
+    }),
+    prisma.mailEvent.findMany({
+      where: { userId: user.id },
+      orderBy: [{ startAt: 'asc' }],
+      take: 200,
+    }),
+  ])
+  ctx.body = {
+    tasks,
+    events: events.map((ev) => ({ ...ev, attendees: deserializeStringArray(ev.attendeesJson) })),
+  }
+})
+
+router.post('/api/tasks', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asRecord(ctx.request.body)
+  const title = typeof body.title === 'string' ? body.title.trim() : ''
+  if (!title) throw createHttpError(400, '待办内容不能为空', 'TASK_TITLE_REQUIRED')
+  const dueAtRaw = typeof body.dueAt === 'string' && body.dueAt.trim() ? new Date(body.dueAt) : null
+  const dueAt = dueAtRaw && Number.isFinite(dueAtRaw.getTime()) ? dueAtRaw : null
+  const priority = body.priority === 'high' || body.priority === 'low' ? body.priority : 'normal'
+  const task = await prisma.mailTask.create({
+    data: {
+      userId: user.id,
+      title: title.slice(0, 300),
+      dueAt,
+      priority,
+      sourceEmailId: typeof body.sourceEmailId === 'string' ? body.sourceEmailId : null,
+      senderEmail: typeof body.senderEmail === 'string' ? body.senderEmail : null,
+      notes: typeof body.notes === 'string' ? body.notes.trim() || null : null,
+    },
+  })
+  ctx.body = { task }
+})
+
+router.patch('/api/tasks/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  const existing = await prisma.mailTask.findUnique({ where: { id } })
+  if (!existing || existing.userId !== user.id) throw createHttpError(404, '待办不存在', 'TASK_NOT_FOUND')
+  const body = asRecord(ctx.request.body)
+  const task = await prisma.mailTask.update({
+    where: { id },
+    data: {
+      ...(typeof body.title === 'string' && body.title.trim() ? { title: body.title.trim().slice(0, 300) } : {}),
+      ...(body.status === 'pending' || body.status === 'done' ? { status: body.status } : {}),
+      ...(body.priority === 'high' || body.priority === 'normal' || body.priority === 'low' ? { priority: body.priority } : {}),
+      ...(typeof body.dueAt !== 'undefined' ? { dueAt: typeof body.dueAt === 'string' && body.dueAt ? new Date(body.dueAt) : null } : {}),
+      ...(typeof body.notes === 'string' ? { notes: body.notes.trim() || null } : {}),
+    },
+  })
+  ctx.body = { task }
+})
+
+router.delete('/api/tasks/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  const existing = await prisma.mailTask.findUnique({ where: { id } })
+  if (!existing || existing.userId !== user.id) throw createHttpError(404, '待办不存在', 'TASK_NOT_FOUND')
+  await prisma.mailTask.delete({ where: { id } })
+  ctx.body = { ok: true }
+})
+
+router.post('/api/events', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asRecord(ctx.request.body)
+  const title = typeof body.title === 'string' ? body.title.trim() : ''
+  const startAt = typeof body.startAt === 'string' ? new Date(body.startAt) : null
+  if (!title || !startAt || !Number.isFinite(startAt.getTime())) {
+    throw createHttpError(400, '日程标题与开始时间不能为空', 'EVENT_INVALID')
+  }
+  const endAtRaw = typeof body.endAt === 'string' && body.endAt.trim() ? new Date(body.endAt) : null
+  const endAt = endAtRaw && Number.isFinite(endAtRaw.getTime()) ? endAtRaw : null
+  const attendees = Array.isArray(body.attendees) ? body.attendees.filter((a): a is string => typeof a === 'string') : []
+  const event = await prisma.mailEvent.create({
+    data: {
+      userId: user.id,
+      title: title.slice(0, 300),
+      startAt,
+      endAt,
+      location: typeof body.location === 'string' ? body.location.trim() || null : null,
+      meetingUrl: typeof body.meetingUrl === 'string' ? body.meetingUrl.trim() || null : null,
+      attendeesJson: JSON.stringify(attendees),
+      sourceEmailId: typeof body.sourceEmailId === 'string' ? body.sourceEmailId : null,
+      senderEmail: typeof body.senderEmail === 'string' ? body.senderEmail : null,
+      notes: typeof body.notes === 'string' ? body.notes.trim() || null : null,
+    },
+  })
+  ctx.body = { event: { ...event, attendees } }
+})
+
+router.patch('/api/events/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  const existing = await prisma.mailEvent.findUnique({ where: { id } })
+  if (!existing || existing.userId !== user.id) throw createHttpError(404, '日程不存在', 'EVENT_NOT_FOUND')
+  const body = asRecord(ctx.request.body)
+  const startAtRaw = typeof body.startAt === 'string' && body.startAt.trim() ? new Date(body.startAt) : null
+  const endAtRaw = typeof body.endAt === 'string' && body.endAt.trim() ? new Date(body.endAt) : null
+  const event = await prisma.mailEvent.update({
+    where: { id },
+    data: {
+      ...(typeof body.title === 'string' && body.title.trim() ? { title: body.title.trim().slice(0, 300) } : {}),
+      ...(startAtRaw && Number.isFinite(startAtRaw.getTime()) ? { startAt: startAtRaw } : {}),
+      ...(typeof body.endAt !== 'undefined' ? { endAt: endAtRaw && Number.isFinite(endAtRaw.getTime()) ? endAtRaw : null } : {}),
+      ...(typeof body.location === 'string' ? { location: body.location.trim() || null } : {}),
+      ...(typeof body.meetingUrl === 'string' ? { meetingUrl: body.meetingUrl.trim() || null } : {}),
+      ...(typeof body.notes === 'string' ? { notes: body.notes.trim() || null } : {}),
+    },
+  })
+  ctx.body = { event }
+})
+
+router.delete('/api/events/:id', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  const existing = await prisma.mailEvent.findUnique({ where: { id } })
+  if (!existing || existing.userId !== user.id) throw createHttpError(404, '日程不存在', 'EVENT_NOT_FOUND')
+  await prisma.mailEvent.delete({ where: { id } })
+  ctx.body = { ok: true }
+})
+
+router.get('/api/events/:id/ics', async (ctx) => {
+  const user = await requireUser(ctx)
+  const id = String(ctx.params.id || '')
+  const ev = await prisma.mailEvent.findUnique({ where: { id } })
+  if (!ev || ev.userId !== user.id) throw createHttpError(404, '日程不存在', 'EVENT_NOT_FOUND')
+  const fmtIcsDate = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')
+  const endDate = ev.endAt ?? new Date(ev.startAt.getTime() + 60 * 60 * 1000)
+  const desc = [ev.notes, ev.meetingUrl ? `会议链接：${ev.meetingUrl}` : ''].filter(Boolean).join('\\n')
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Lumina Mail//Calendar//CN',
+    'BEGIN:VEVENT',
+    `UID:${ev.id}@lumina-mail`,
+    `DTSTAMP:${fmtIcsDate(new Date())}`,
+    `DTSTART:${fmtIcsDate(ev.startAt)}`,
+    `DTEND:${fmtIcsDate(endDate)}`,
+    `SUMMARY:${ev.title.replace(/\r?\n/g, ' ')}`,
+    ...(ev.location ? [`LOCATION:${ev.location.replace(/\r?\n/g, ' ')}`] : []),
+    ...(desc ? [`DESCRIPTION:${desc.replace(/\r?\n/g, '\\n')}`] : []),
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n')
+  ctx.set('Content-Type', 'text/calendar; charset=utf-8')
+  ctx.set('Content-Disposition', `attachment; filename="event-${ev.id}.ics"`)
+  ctx.body = ics
+})
+
+router.get('/api/attachments/export-invoices', async (ctx) => {
+  const user = await requireUser(ctx)
+  const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canRead')
+  if (authorizedAccountIds && !authorizedAccountIds.length) {
+    throw createHttpError(404, '没有可导出的发票附件', 'INVOICE_EXPORT_EMPTY')
+  }
+  const rows = await prisma.mailAttachment.findMany({
+    where: {
+      emailId: { not: null },
+      email: { isDeleted: false },
+      ...(authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {}),
+    },
+    orderBy: [{ createdAt: 'desc' }],
+    take: 200,
+    include: { email: { select: { subject: true } } },
+  })
+  const invoiceRows = rows.filter((row) => isInvoiceAttachment(row.filename, row.email?.subject || '')).slice(0, 50)
+  if (!invoiceRows.length) {
+    throw createHttpError(404, '未找到发票或账单类附件', 'INVOICE_EXPORT_EMPTY')
+  }
+  const usedNames = new Set<string>()
+  const entries: StoredZipEntry[] = []
+  for (const row of invoiceRows) {
+    const content = await readStoredAttachmentContent(row)
+    if (!content) continue
+    entries.push({
+      name: uniqueZipEntryName(row.filename, usedNames),
+      content,
+    })
+  }
+  if (!entries.length) {
+    throw createHttpError(404, '发票附件内容暂不可用', 'INVOICE_EXPORT_EMPTY')
+  }
+  const zipBuffer = buildStoredZip(entries)
+  ctx.set('Content-Type', 'application/zip')
+  ctx.set('Content-Disposition', 'attachment; filename="lumina-invoices.zip"')
+  ctx.body = zipBuffer
+})
+
+router.get('/api/today', async (ctx) => {
+  const user = await requireUser(ctx)
+  const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canRead')
+  if (authorizedAccountIds && !authorizedAccountIds.length) {
+    ctx.body = {
+      verificationCodes: [],
+      todayEmails: [],
+      starredEmails: [],
+      stats: { todayCount: 0, unreadTodayCount: 0, starredCount: 0, codeCount: 0 },
+    }
+    return
+  }
+
+  const accountFilter = authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {}
+  const startOfToday = new Date()
+  startOfToday.setHours(0, 0, 0, 0)
+  const sixtyMinutesAgo = new Date(Date.now() - 60 * 60 * 1000)
+
+  const selectFields = {
+    id: true,
+    accountId: true,
+    subject: true,
+    fromName: true,
+    fromAddress: true,
+    date: true,
+    isRead: true,
+    isNew: true,
+    isFlagged: true,
+    hasAttachment: true,
+    snippet: true,
+    bodyText: true,
+    account: {
+      select: { id: true, email: true, alias: true, color: true, provider: true, host: true },
+    },
+  } as const
+
+  const [recentForCodes, newRows, todayRows, starredRows] = await Promise.all([
+    prisma.email.findMany({
+      where: { ...accountFilter, isDeleted: false, date: { gte: sixtyMinutesAgo } },
+      orderBy: [{ date: 'desc' }],
+      take: 40,
+      select: selectFields,
+    }),
+    prisma.email.findMany({
+      where: { ...accountFilter, isDeleted: false, isNew: true },
+      orderBy: [{ date: 'desc' }],
+      take: 80,
+      select: selectFields,
+    }),
+    prisma.email.findMany({
+      where: { ...accountFilter, isDeleted: false, date: { gte: startOfToday } },
+      orderBy: [{ date: 'desc' }],
+      take: 50,
+      select: selectFields,
+    }),
+    prisma.email.findMany({
+      where: { ...accountFilter, isDeleted: false, isFlagged: true },
+      orderBy: [{ date: 'desc' }],
+      take: 30,
+      select: selectFields,
+    }),
+  ])
+
+  const verificationCodes = recentForCodes
+    .map((email) => {
+      const code = extractVerificationCode(email.subject || '', email.bodyText || email.snippet || '')
+      if (!code) return null
+      return {
+        emailId: email.id,
+        accountId: email.accountId,
+        code,
+        subject: email.subject,
+        fromName: email.fromName,
+        fromAddress: email.fromAddress,
+        date: email.date,
+        isRead: email.isRead,
+        account: email.account,
+      }
+    })
+    .filter((item): item is NonNullable<typeof item> => Boolean(item))
+
+  const stripBody = <T extends { bodyText?: string | null }>(rows: T[]) =>
+    rows.map(({ bodyText: _bodyText, ...rest }) => rest)
+
+  const newEmails = stripBody(newRows)
+  const todayEmails = stripBody(todayRows)
+  const starredEmails = stripBody(starredRows)
+
+  const now = new Date()
+  const endOfToday = new Date()
+  endOfToday.setHours(23, 59, 59, 999)
+
+  const [dueSnoozedRows, pendingFollowUps, todayTasks, todayEvents] = await Promise.all([
+    prisma.email.findMany({
+      where: { ...accountFilter, isDeleted: false, snoozedUntil: { lte: now } },
+      orderBy: [{ snoozedUntil: 'desc' }],
+      take: 20,
+      select: selectFields,
+    }),
+    prisma.sentMessage.findMany({
+      where: {
+        ...accountFilter,
+        followUpStatus: 'pending',
+        followUpAt: { lte: now },
+      },
+      orderBy: [{ followUpAt: 'asc' }],
+      take: 20,
+      select: {
+        id: true,
+        accountId: true,
+        to: true,
+        subject: true,
+        sentAt: true,
+        followUpAt: true,
+        account: { select: { id: true, email: true, alias: true, color: true, provider: true } },
+      },
+    }),
+    prisma.mailTask.findMany({
+      where: { userId: user.id, status: 'pending' },
+      orderBy: [{ dueAt: 'asc' }, { createdAt: 'desc' }],
+      take: 10,
+    }),
+    prisma.mailEvent.findMany({
+      where: { userId: user.id, startAt: { gte: startOfToday, lte: new Date(endOfToday.getTime() + 7 * 24 * 60 * 60 * 1000) } },
+      orderBy: [{ startAt: 'asc' }],
+      take: 8,
+    }),
+  ])
+
+  const dueSnoozedEmails = stripBody(dueSnoozedRows)
+
+  ctx.body = {
+    verificationCodes,
+    newEmails,
+    todayEmails,
+    starredEmails,
+    dueSnoozedEmails,
+    pendingFollowUps,
+    todayTasks,
+    todayEvents: todayEvents.map((ev) => ({ ...ev, attendees: deserializeStringArray(ev.attendeesJson) })),
+    stats: {
+      newCount: newEmails.length,
+      todayCount: todayEmails.length,
+      unreadTodayCount: todayEmails.filter((item) => !item.isRead).length,
+      starredCount: starredEmails.length,
+      codeCount: verificationCodes.length,
+      taskCount: todayTasks.length,
+      eventCount: todayEvents.length,
+      followUpCount: pendingFollowUps.length,
+    },
+  }
+})
+
+router.get('/api/contacts/hub', async (ctx) => {
+  const user = await requireUser(ctx)
+  const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canRead')
+
+  const savedContacts = await prisma.contact.findMany({
+    where: {
+      OR: [
+        { scope: 'personal', ownerUserId: user.id },
+        { scope: 'shared' },
+      ],
+    },
+    orderBy: [{ updatedAt: 'desc' }],
+  })
+
+  const statsMap = new Map<string, {
+    email: string
+    fromName: string | null
+    receivedCount: number
+    sentCount: number
+    lastEmailAt: Date | null
+  }>()
+
+  if (!authorizedAccountIds || authorizedAccountIds.length > 0) {
+    const emails = await prisma.email.findMany({
+      where: {
+        isDeleted: false,
+        ...(authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {}),
+      },
+      orderBy: [{ date: 'desc' }],
+      take: 1500,
+      select: {
+        fromAddress: true,
+        fromName: true,
+        to: true,
+        folder: true,
+        date: true,
+      },
+    })
+
+    for (const email of emails) {
+      const isSent = inferFolderRole(email.folder) === 'sent'
+      if (!isSent && email.fromAddress) {
+        const addr = email.fromAddress.trim().toLowerCase()
+        if (addr && addr.includes('@')) {
+          const entry = statsMap.get(addr) ?? { email: addr, fromName: null, receivedCount: 0, sentCount: 0, lastEmailAt: null }
+          entry.receivedCount += 1
+          if (!entry.fromName && email.fromName?.trim()) entry.fromName = email.fromName.trim()
+          if (!entry.lastEmailAt || email.date > entry.lastEmailAt) entry.lastEmailAt = email.date
+          statsMap.set(addr, entry)
+        }
+      } else if (isSent && email.to) {
+        for (const parsed of parseAddressList(email.to)) {
+          const addr = parsed.email.toLowerCase()
+          const entry = statsMap.get(addr) ?? { email: addr, fromName: null, receivedCount: 0, sentCount: 0, lastEmailAt: null }
+          entry.sentCount += 1
+          if (!entry.fromName && parsed.displayName) entry.fromName = parsed.displayName
+          if (!entry.lastEmailAt || email.date > entry.lastEmailAt) entry.lastEmailAt = email.date
+          statsMap.set(addr, entry)
+        }
+      }
+    }
+  }
+
+  const coveredEmails = new Set<string>()
+  const hubItems: Array<Record<string, unknown>> = []
+
+  for (const contact of savedContacts) {
+    const primary = contact.email.toLowerCase()
+    const aliases = deserializeStringArray(contact.aliasesJson).map((item) => item.toLowerCase())
+    const allAddrs = [primary, ...aliases]
+    allAddrs.forEach((addr) => coveredEmails.add(addr))
+
+    let receivedCount = 0
+    let sentCount = 0
+    let lastEmailAt: Date | null = contact.lastSeenAt
+    for (const addr of allAddrs) {
+      const stat = statsMap.get(addr)
+      if (!stat) continue
+      receivedCount += stat.receivedCount
+      sentCount += stat.sentCount
+      if (stat.lastEmailAt && (!lastEmailAt || stat.lastEmailAt > lastEmailAt)) {
+        lastEmailAt = stat.lastEmailAt
+      }
+    }
+
+    hubItems.push({
+      ...serializeContact(contact),
+      saved: true,
+      receivedCount,
+      sentCount,
+      emailCount: receivedCount + sentCount,
+      lastEmailAt,
+    })
+  }
+
+  for (const [addr, stat] of statsMap.entries()) {
+    if (coveredEmails.has(addr)) continue
+    hubItems.push({
+      id: `discovered:${addr}`,
+      ownerUserId: user.id,
+      scope: 'personal',
+      email: addr,
+      displayName: stat.fromName,
+      alias: null,
+      avatar: null,
+      company: null,
+      notes: null,
+      labels: [],
+      aliases: [],
+      isBlocked: false,
+      source: 'history',
+      saved: false,
+      receivedCount: stat.receivedCount,
+      sentCount: stat.sentCount,
+      emailCount: stat.receivedCount + stat.sentCount,
+      lastEmailAt: stat.lastEmailAt,
+      lastSeenAt: stat.lastEmailAt,
+      createdAt: stat.lastEmailAt ?? new Date(),
+      updatedAt: stat.lastEmailAt ?? new Date(),
+    })
+  }
+
+  hubItems.sort((a, b) => {
+    const timeA = a.lastEmailAt ? new Date(String(a.lastEmailAt)).getTime() : 0
+    const timeB = b.lastEmailAt ? new Date(String(b.lastEmailAt)).getTime() : 0
+    return (Number(b.emailCount) - Number(a.emailCount)) || (timeB - timeA)
+  })
+
+  ctx.body = { contacts: hubItems }
+})
+
+router.post('/api/contacts/hub/save', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asRecord(ctx.request.body)
+  const id = typeof body.id === 'string' && !body.id.startsWith('discovered:') ? body.id.trim() : ''
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
+  if (!email || !email.includes('@')) throw createHttpError(400, '请输入有效的邮箱地址', 'CONTACT_EMAIL_INVALID')
+
+  const displayName = typeof body.displayName === 'string' ? body.displayName.trim() || null : null
+  const alias = typeof body.alias === 'string' ? body.alias.trim() || null : null
+  const avatar = typeof body.avatar === 'string' ? body.avatar.trim() || null : null
+  const company = typeof body.company === 'string' ? body.company.trim() || null : null
+  const notes = typeof body.notes === 'string' ? body.notes.trim() || null : null
+  const isBlocked = typeof body.isBlocked === 'boolean' ? body.isBlocked : false
+  const preferredLanguage = typeof body.preferredLanguage === 'string' ? body.preferredLanguage.trim().slice(0, 40) || null : null
+  const autoTranslateIncoming = typeof body.autoTranslateIncoming === 'boolean' ? body.autoTranslateIncoming : false
+  const autoTranslateReply = typeof body.autoTranslateReply === 'boolean' ? body.autoTranslateReply : false
+  const autoExtractTasks = typeof body.autoExtractTasks === 'boolean' ? body.autoExtractTasks : false
+  const preSendGuard = typeof body.preSendGuard === 'boolean' ? body.preSendGuard : false
+  const aliases = Array.isArray(body.aliases)
+    ? [...new Set(body.aliases.filter((item): item is string => typeof item === 'string' && item.includes('@')).map((item) => item.trim().toLowerCase()).filter((item) => item !== email))]
+    : []
+
+  let existing = id ? await prisma.contact.findUnique({ where: { id } }) : null
+  if (!existing) {
+    existing = await prisma.contact.findFirst({
+      where: { email, scope: 'personal', ownerUserId: user.id },
+    })
+  }
+
+  if (existing) {
+    assertContactPermission(existing, user)
+    const previous = serializeContact(existing)
+    const updated = await prisma.contact.update({
+      where: { id: existing.id },
+      data: {
+        displayName,
+        alias,
+        avatar,
+        company,
+        notes,
+        aliasesJson: JSON.stringify(aliases),
+        isBlocked,
+        preferredLanguage,
+        autoTranslateIncoming,
+        autoTranslateReply,
+        autoExtractTasks,
+        preSendGuard,
+      },
+    })
+    ctx.body = { contact: serializeContact(updated), previous, created: false }
+    return
+  }
+
+  const created = await prisma.contact.create({
+    data: {
+      ownerUserId: user.id,
+      scope: 'personal',
+      email,
+      displayName,
+      alias,
+      avatar,
+      company,
+      notes,
+      aliasesJson: JSON.stringify(aliases),
+      isBlocked,
+      preferredLanguage,
+      autoTranslateIncoming,
+      autoTranslateReply,
+      autoExtractTasks,
+      preSendGuard,
+      source: 'manual',
+    },
+  })
+  ctx.body = { contact: serializeContact(created), previous: null, created: true }
+})
+
+router.post('/api/contacts/hub/merge', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asRecord(ctx.request.body)
+  const targetId = typeof body.targetId === 'string' ? body.targetId.trim() : ''
+  const sourceId = typeof body.sourceId === 'string' ? body.sourceId.trim() : ''
+  const sourceEmail = typeof body.sourceEmail === 'string' ? body.sourceEmail.trim().toLowerCase() : ''
+
+  if (!targetId) throw createHttpError(400, '目标联系人不能为空', 'CONTACT_MERGE_TARGET_REQUIRED')
+  const target = await prisma.contact.findUnique({ where: { id: targetId } })
+  if (!target) throw createHttpError(404, '目标联系人不存在', 'CONTACT_NOT_FOUND')
+  assertContactPermission(target, user)
+
+  let sourceRecord = sourceId && !sourceId.startsWith('discovered:')
+    ? await prisma.contact.findUnique({ where: { id: sourceId } })
+    : null
+  if (sourceRecord) {
+    assertContactPermission(sourceRecord, user)
+    if (sourceRecord.id === target.id) {
+      throw createHttpError(400, '不能合并同一个联系人', 'CONTACT_MERGE_SELF')
+    }
+  }
+
+  const mergeEmail = sourceRecord?.email.toLowerCase() || sourceEmail
+  if (!mergeEmail || mergeEmail === target.email.toLowerCase()) {
+    throw createHttpError(400, '请选择不同的联系人进行合并', 'CONTACT_MERGE_INVALID')
+  }
+
+  const beforeTarget = serializeContact(target)
+  const beforeSource = sourceRecord ? serializeContact(sourceRecord) : null
+  const nextAliases = [...new Set([
+    ...deserializeStringArray(target.aliasesJson).map((item) => item.toLowerCase()),
+    mergeEmail,
+    ...(sourceRecord ? deserializeStringArray(sourceRecord.aliasesJson).map((item) => item.toLowerCase()) : []),
+  ].filter((item) => item && item !== target.email.toLowerCase()))]
+
+  const mergedNotes = [target.notes, sourceRecord?.notes].filter(Boolean).join('\n') || null
+  const updatedTarget = await prisma.contact.update({
+    where: { id: target.id },
+    data: {
+      aliasesJson: JSON.stringify(nextAliases),
+      notes: mergedNotes,
+      displayName: target.displayName || sourceRecord?.displayName || null,
+      company: target.company || sourceRecord?.company || null,
+    },
+  })
+
+  if (sourceRecord) {
+    await prisma.contact.delete({ where: { id: sourceRecord.id } })
+  }
+
+  ctx.body = {
+    contact: serializeContact(updatedTarget),
+    undoSnapshot: {
+      action: 'merge',
+      beforeTarget,
+      beforeSource,
+    },
+  }
+})
+
+router.post('/api/contacts/hub/restore', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asRecord(ctx.request.body)
+  const action = typeof body.action === 'string' ? body.action : ''
+
+  if (action === 'create' && typeof body.contactId === 'string') {
+    const record = await prisma.contact.findUnique({ where: { id: body.contactId } })
+    if (record) {
+      assertContactPermission(record, user)
+      await prisma.contact.delete({ where: { id: record.id } })
+    }
+    ctx.body = { ok: true }
+    return
+  }
+
+  if ((action === 'update' || action === 'delete') && body.before && typeof body.before === 'object') {
+    const prev = body.before as Record<string, unknown>
+    const email = String(prev.email || '').trim().toLowerCase()
+    const id = typeof prev.id === 'string' ? prev.id : ''
+    const data = {
+      displayName: typeof prev.displayName === 'string' ? prev.displayName : null,
+      alias: typeof prev.alias === 'string' ? prev.alias : null,
+      avatar: typeof prev.avatar === 'string' ? prev.avatar : null,
+      company: typeof prev.company === 'string' ? prev.company : null,
+      notes: typeof prev.notes === 'string' ? prev.notes : null,
+      aliasesJson: JSON.stringify(Array.isArray(prev.aliases) ? prev.aliases : []),
+      isBlocked: Boolean(prev.isBlocked),
+    }
+    const existing = id ? await prisma.contact.findUnique({ where: { id } }) : null
+    if (existing) {
+      assertContactPermission(existing, user)
+      await prisma.contact.update({ where: { id: existing.id }, data })
+    } else if (email) {
+      await prisma.contact.create({
+        data: {
+          ownerUserId: user.id,
+          scope: 'personal',
+          email,
+          ...data,
+          source: 'manual',
+        },
+      })
+    }
+    ctx.body = { ok: true }
+    return
+  }
+
+  if (action === 'merge' && body.beforeTarget && typeof body.beforeTarget === 'object') {
+    const prevTarget = body.beforeTarget as Record<string, unknown>
+    if (typeof prevTarget.id === 'string') {
+      const target = await prisma.contact.findUnique({ where: { id: prevTarget.id } })
+      if (target) {
+        assertContactPermission(target, user)
+        await prisma.contact.update({
+          where: { id: target.id },
+          data: {
+            displayName: typeof prevTarget.displayName === 'string' ? prevTarget.displayName : null,
+            alias: typeof prevTarget.alias === 'string' ? prevTarget.alias : null,
+            avatar: typeof prevTarget.avatar === 'string' ? prevTarget.avatar : null,
+            company: typeof prevTarget.company === 'string' ? prevTarget.company : null,
+            notes: typeof prevTarget.notes === 'string' ? prevTarget.notes : null,
+            aliasesJson: JSON.stringify(Array.isArray(prevTarget.aliases) ? prevTarget.aliases : []),
+            isBlocked: Boolean(prevTarget.isBlocked),
+          },
+        })
+      }
+    }
+    if (body.beforeSource && typeof body.beforeSource === 'object') {
+      const prevSource = body.beforeSource as Record<string, unknown>
+      const sourceEmail = String(prevSource.email || '').trim().toLowerCase()
+      if (sourceEmail) {
+        await prisma.contact.upsert({
+          where: {
+            ownerUserId_email_scope: {
+              ownerUserId: user.id,
+              email: sourceEmail,
+              scope: 'personal',
+            },
+          },
+          create: {
+            ownerUserId: user.id,
+            scope: 'personal',
+            email: sourceEmail,
+            displayName: typeof prevSource.displayName === 'string' ? prevSource.displayName : null,
+            alias: typeof prevSource.alias === 'string' ? prevSource.alias : null,
+            avatar: typeof prevSource.avatar === 'string' ? prevSource.avatar : null,
+            company: typeof prevSource.company === 'string' ? prevSource.company : null,
+            notes: typeof prevSource.notes === 'string' ? prevSource.notes : null,
+            aliasesJson: JSON.stringify(Array.isArray(prevSource.aliases) ? prevSource.aliases : []),
+            isBlocked: Boolean(prevSource.isBlocked),
+            source: 'manual',
+          },
+          update: {},
+        })
+      }
+    }
+    ctx.body = { ok: true }
+    return
+  }
+
+  throw createHttpError(400, '无效的撤销快照', 'CONTACT_RESTORE_INVALID')
+})
+
+router.get('/api/contacts/export', async (ctx) => {
+  const user = await requireUser(ctx)
+  const format = ctx.query.format === 'vcf' ? 'vcf' : 'csv'
+  const contacts = await prisma.contact.findMany({
+    where: {
+      OR: [
+        { scope: 'personal', ownerUserId: user.id },
+        { scope: 'shared' },
+      ],
+    },
+    orderBy: [{ updatedAt: 'desc' }],
+  })
+
+  if (format === 'vcf') {
+    const vcf = contacts.map((contact) => {
+      const name = contact.alias || contact.displayName || contact.email
+      const aliases = deserializeStringArray(contact.aliasesJson)
+      return [
+        'BEGIN:VCARD',
+        'VERSION:3.0',
+        `FN:${name}`,
+        `EMAIL:${contact.email}`,
+        ...aliases.map((item) => `EMAIL:${item}`),
+        ...(contact.company ? [`ORG:${contact.company}`] : []),
+        ...(contact.notes ? [`NOTE:${contact.notes.replace(/\r?\n/g, '\\n')}`] : []),
+        'END:VCARD',
+      ].join('\r\n')
+    }).join('\r\n')
+    ctx.set('Content-Type', 'text/vcard; charset=utf-8')
+    ctx.set('Content-Disposition', 'attachment; filename="lumina-contacts.vcf"')
+    ctx.body = vcf
+    return
+  }
+
+  const escapeCsv = (val: string | null | undefined) => `"${String(val || '').replace(/"/g, '""')}"`
+  const header = ['Email', 'DisplayName', 'Alias', 'Company', 'Notes', 'Aliases', 'Blocked'].join(',')
+  const lines = contacts.map((contact) => [
+    escapeCsv(contact.email),
+    escapeCsv(contact.displayName),
+    escapeCsv(contact.alias),
+    escapeCsv(contact.company),
+    escapeCsv(contact.notes),
+    escapeCsv(deserializeStringArray(contact.aliasesJson).join('; ')),
+    contact.isBlocked ? 'true' : 'false',
+  ].join(','))
+  ctx.set('Content-Type', 'text/csv; charset=utf-8')
+  ctx.set('Content-Disposition', 'attachment; filename="lumina-contacts.csv"')
+  ctx.body = `\uFEFF${[header, ...lines].join('\r\n')}`
+})
+
+router.get('/api/attachments', async (ctx) => {
+  const user = await requireUser(ctx)
+  const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canRead')
+  if (authorizedAccountIds && !authorizedAccountIds.length) {
+    ctx.body = { attachments: [], total: 0, hasMore: false, nextOffset: 0 }
+    return
+  }
+
+  const q = typeof ctx.query.q === 'string' ? ctx.query.q.trim().toLowerCase() : ''
+  const category = typeof ctx.query.category === 'string' ? ctx.query.category.trim().toLowerCase() : 'all'
+  const accountId = typeof ctx.query.accountId === 'string' && ctx.query.accountId !== 'all' ? ctx.query.accountId.trim() : ''
+  const sort = ctx.query.sort === 'asc' ? 'asc' : 'desc'
+  const limit = Math.min(100, Math.max(1, Number(ctx.query.limit) || 50))
+  const offset = Math.max(0, Number(ctx.query.offset) || 0)
+
+  if (accountId) {
+    await requireAccountPermission(ctx, accountId, 'canRead')
+  }
+
+  const where: Record<string, unknown> = {
+    emailId: { not: null },
+    OR: [
+      { disposition: null },
+      { disposition: { not: 'inline' } },
+      { contentId: null },
+    ],
+    email: { isDeleted: false },
+    ...(accountId
+      ? { accountId }
+      : authorizedAccountIds
+        ? { accountId: { in: authorizedAccountIds } }
+        : {}),
+  }
+
+  const rows = await prisma.mailAttachment.findMany({
+    where,
+    orderBy: [{ createdAt: sort }],
+    select: {
+      id: true,
+      accountId: true,
+      emailId: true,
+      source: true,
+      filename: true,
+      contentType: true,
+      size: true,
+      scanStatus: true,
+      scanVerdict: true,
+      pdfPageCount: true,
+      previewStatus: true,
+      createdAt: true,
+      email: {
+        select: {
+          id: true,
+          subject: true,
+          fromName: true,
+          fromAddress: true,
+          date: true,
+        },
+      },
+      account: {
+        select: {
+          id: true,
+          email: true,
+          alias: true,
+          color: true,
+          provider: true,
+          host: true,
+        },
+      },
+    },
+  })
+
+  const filtered = rows
+    .map((row) => ({
+      ...row,
+      category: classifyAttachmentCategory(row.contentType, row.filename),
+      sortTime: (row.email?.date ?? row.createdAt).getTime(),
+    }))
+    .filter((row) => {
+      if (category === 'invoice') {
+        if (!isInvoiceAttachment(row.filename, row.email?.subject || '')) return false
+      } else if (category && category !== 'all' && row.category !== category) {
+        return false
+      }
+      if (q) {
+        const hay = `${row.filename} ${row.email?.subject || ''} ${row.email?.fromName || ''} ${row.email?.fromAddress || ''}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+    .sort((a, b) => (sort === 'asc' ? a.sortTime - b.sortTime : b.sortTime - a.sortTime))
+
+  const total = filtered.length
+  const page = filtered.slice(offset, offset + limit).map(({ sortTime: _sortTime, ...item }) => item)
+  const nextOffset = offset + page.length
+  ctx.body = {
+    attachments: page,
+    total,
+    hasMore: nextOffset < total,
+    nextOffset,
+  }
+})
+
+router.get('/api/labels', async (ctx) => {
+  const user = await requireUser(ctx)
+  const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canRead')
+  const storedLabels = await readUserLabels(user.id)
+  const labelMap = new Map<string, { name: string; color?: string; count: number; unreadCount: number }>()
+
+  for (const item of storedLabels) {
+    if (isUserVisibleLabel(item.name)) {
+      labelMap.set(item.name, { name: item.name, color: item.color, count: 0, unreadCount: 0 })
+    }
+  }
+
+  if (!authorizedAccountIds || authorizedAccountIds.length > 0) {
+    const emails = await prisma.email.findMany({
+      where: {
+        isDeleted: false,
+        labelsJson: { not: '[]' },
+        ...(authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {}),
+      },
+      select: {
+        labelsJson: true,
+        isRead: true,
+      },
+    })
+    for (const email of emails) {
+      const labels = deserializeStringArray(email.labelsJson)
+      for (const raw of labels) {
+        const name = raw.trim()
+        if (!isUserVisibleLabel(name)) continue
+        const existing = labelMap.get(name) ?? { name, count: 0, unreadCount: 0 }
+        existing.count += 1
+        if (!email.isRead) existing.unreadCount += 1
+        labelMap.set(name, existing)
+      }
+    }
+  }
+
+  const labels = [...labelMap.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'))
+  ctx.body = { labels }
+})
+
+router.post('/api/labels', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  const name = typeof body.name === 'string' ? body.name.trim() : ''
+  const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color.trim()) ? body.color.trim().toLowerCase() : undefined
+  if (!name) throw createHttpError(400, '标签名称不能为空', 'LABEL_NAME_REQUIRED')
+  if (name.length > 32) throw createHttpError(400, '标签名称不能超过 32 个字符', 'LABEL_NAME_TOO_LONG')
+  if (!isUserVisibleLabel(name)) throw createHttpError(400, '不能使用系统保留标签名', 'LABEL_NAME_RESERVED')
+
+  const stored = await readUserLabels(user.id)
+  const existingIdx = stored.findIndex((item) => item.name === name)
+  if (existingIdx >= 0) {
+    stored[existingIdx] = { name, ...(color ? { color } : stored[existingIdx].color ? { color: stored[existingIdx].color } : {}) }
+  } else {
+    stored.push({ name, ...(color ? { color } : {}) })
+  }
+  await writeUserLabels(user.id, stored)
+  ctx.body = { label: stored.find((item) => item.name === name) }
+})
+
+router.delete('/api/labels/:name', async (ctx) => {
+  const user = await requireUser(ctx)
+  const name = decodeURIComponent(String(ctx.params.name || '')).trim()
+  if (!name) throw createHttpError(400, '标签名称不能为空', 'LABEL_NAME_REQUIRED')
+
+  const stored = await readUserLabels(user.id)
+  await writeUserLabels(user.id, stored.filter((item) => item.name !== name))
+
+  const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canWrite')
+  if (!authorizedAccountIds || authorizedAccountIds.length > 0) {
+    const taggedEmails = await prisma.email.findMany({
+      where: {
+        isDeleted: false,
+        labelsJson: { contains: JSON.stringify(name) },
+        ...(authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {}),
+      },
+      select: { id: true, labelsJson: true },
+    })
+    for (const email of taggedEmails) {
+      const nextLabels = deserializeStringArray(email.labelsJson).filter((item) => item !== name)
+      await prisma.email.update({
+        where: { id: email.id },
+        data: { labelsJson: JSON.stringify(nextLabels) },
+      })
+    }
+  }
+
+  ctx.body = { ok: true }
+})
+
 router.get('/api/attachments/:id', async (ctx) => {
   const id = String(ctx.params.id || '')
   if (!id) {
@@ -4751,6 +6104,10 @@ router.get('/api/emails', async (ctx) => {
   if (fromExact) {
     filters.push({ fromAddress: { equals: fromExact } })
   }
+  const labelFilter = typeof ctx.query.label === 'string' ? ctx.query.label.trim() : ''
+  if (labelFilter) {
+    filters.push({ labelsJson: { contains: JSON.stringify(labelFilter) } })
+  }
   if (query.to) filters.push({ to: { contains: query.to } })
   if (query.subject) filters.push({ subject: { contains: query.subject } })
   if (query.agentTicketStatus) filters.push({ agentTicketStatus: query.agentTicketStatus })
@@ -4759,7 +6116,13 @@ router.get('/api/emails', async (ctx) => {
   if (query.search) {
     const searchIds = await searchEmailIdsLocal(query.search, Math.max(query.take * 10, 500))
     filters.push(searchIds
-      ? { id: { in: searchIds } }
+      ? {
+          OR: [
+            { id: { in: searchIds } },
+            { translatedSubject: { contains: query.search } },
+            { translatedText: { contains: query.search } },
+          ],
+        }
       : {
           OR: [
             { subject: { contains: query.search } },
@@ -4768,6 +6131,8 @@ router.get('/api/emails', async (ctx) => {
             { to: { contains: query.search } },
             { cc: { contains: query.search } },
             { snippet: { contains: query.search } },
+            { translatedSubject: { contains: query.search } },
+            { translatedText: { contains: query.search } },
           ],
         })
   }
@@ -5027,6 +6392,10 @@ router.put('/api/admin/ai/config', async (ctx) => {
       apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
       clearApiKey: body.clearApiKey === true,
       model: typeof body.model === 'string' ? body.model : undefined,
+      defaultTranslateLang: typeof body.defaultTranslateLang === 'string' ? body.defaultTranslateLang : undefined,
+      defaultReplyTone: typeof body.defaultReplyTone === 'string' ? body.defaultReplyTone : undefined,
+      personalContext: typeof body.personalContext === 'string' ? body.personalContext : undefined,
+      dailyAutoLimit: typeof body.dailyAutoLimit === 'number' ? body.dailyAutoLimit : undefined,
     }, user.id, { fallbackLegacy: user.role === 'admin' })
     await writeAuditLog(ctx, {
       actorType: 'user',
@@ -5038,6 +6407,191 @@ router.put('/api/admin/ai/config', async (ctx) => {
     ctx.body = { config }
   } catch (error) {
     throw createHttpError(400, getUnknownErrorMessage(error), 'AI_CONFIG_INVALID')
+  }
+})
+
+router.post('/api/admin/ai/test', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  try {
+    const result = await testAiConnection({
+      baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
+      apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+      model: typeof body.model === 'string' ? body.model : undefined,
+    }, user.id, { fallbackLegacy: user.role === 'admin' })
+    ctx.body = { result }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'AI_TEST_FAILED')
+  }
+})
+
+router.post('/api/ai/pre-send-check', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  const to = typeof body.to === 'string' ? body.to.trim() : ''
+  const subject = typeof body.subject === 'string' ? body.subject.trim() : ''
+  const bodyText = typeof body.bodyText === 'string' ? body.bodyText.trim() : ''
+  const attachmentCount = Number(body.attachmentCount) || 0
+
+  if (!bodyText) throw createHttpError(400, '请先输入邮件正文后再进行发前检查', 'AI_BODY_REQUIRED')
+
+  const missingAttachmentLocal = attachmentCount === 0 && /(见附件|附上|附件中|请查收附件|attached|attachment|see attached)/i.test(`${subject}\n${bodyText}`)
+  const userCfg = await getAiConfigStored(user.id, { fallbackLegacy: user.role === 'admin' })
+  const personalNote = userCfg.personalContext ? `\n发件人背景信息：${userCfg.personalContext}` : ''
+
+  try {
+    const raw = await runAiChat([
+      {
+        role: 'system',
+        content: '你是严谨的商务邮件发前审核与润色助手。请从 4 个维度检查邮件：1) 敏感信息泄密风险（密钥/密码/手机号/身份证/未脱敏底价）；2) 附件遗漏；3) 语气是否生硬、逻辑矛盾或称呼错误；4) 给出更得体的完整润色版本。严格返回 JSON：{"riskLevel":"safe|warning|danger","issues":[{"type":"leak|attachment|tone|typo","severity":"high|medium|low","message":"问题描述"}],"polishedText":"润色后的完整邮件正文","summary":"一句话总评"}',
+      },
+      {
+        role: 'user',
+        content: `收件人：${to || '（未填）'}\n主题：${subject || '（无主题）'}\n附件数量：${attachmentCount}${personalNote}\n偏好语气：${userCfg.defaultReplyTone}\n正文：\n${truncateText(bodyText, 8000)}`,
+      },
+    ], { jsonMode: true, temperature: 0.2, userId: user.id, fallbackLegacy: user.role === 'admin' })
+
+    const parsed = extractJsonFromAiText<{
+      riskLevel?: 'safe' | 'warning' | 'danger'
+      issues?: Array<{ type?: string; severity?: string; message?: string }>
+      polishedText?: string
+      summary?: string
+    }>(raw)
+
+    const issues = Array.isArray(parsed?.issues) ? parsed.issues.filter((item) => item?.message) : []
+    if (missingAttachmentLocal && !issues.some((i) => i.type === 'attachment')) {
+      issues.unshift({ type: 'attachment', severity: 'high', message: '正文中提到了“附件”，但当前未添加任何附件，请确认是否遗漏。' })
+    }
+    const riskLevel = parsed?.riskLevel || (issues.some((i) => i.severity === 'high') ? 'danger' : issues.length ? 'warning' : 'safe')
+    ctx.body = {
+      result: {
+        riskLevel,
+        issues,
+        polishedText: parsed?.polishedText?.trim() || bodyText,
+        summary: parsed?.summary?.trim() || (issues.length ? `发现 ${issues.length} 处建议关注项` : '邮件内容清晰得体，未发现明显风险'),
+      },
+    }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'AI_PRESEND_CHECK_FAILED')
+  }
+})
+
+router.post('/api/ai/translate-reply', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asOptionalRecord(ctx.request.body)
+  const text = typeof body.text === 'string' ? body.text.trim() : ''
+  const targetLanguage = typeof body.targetLanguage === 'string' && body.targetLanguage.trim() ? body.targetLanguage.trim() : 'English'
+  if (!text) throw createHttpError(400, '请先输入回复内容', 'AI_BODY_REQUIRED')
+
+  const userCfg = await getAiConfigStored(user.id, { fallbackLegacy: user.role === 'admin' })
+  try {
+    const raw = await runAiChat([
+      {
+        role: 'system',
+        content: `你是专业商务邮件翻译助手。将用户的回复自然、地道、礼貌地翻译为「${targetLanguage}」，保持段落结构。语气偏好：${userCfg.defaultReplyTone}。${userCfg.personalContext ? `发件人背景：${userCfg.personalContext}` : ''} 严格返回 JSON：{"translatedText":"译文","backTranslation":"简要中文意思核对"}`,
+      },
+      {
+        role: 'user',
+        content: truncateText(text, 8000),
+      },
+    ], { jsonMode: true, temperature: 0.3, userId: user.id, fallbackLegacy: user.role === 'admin' })
+    const parsed = extractJsonFromAiText<{ translatedText?: string; backTranslation?: string }>(raw)
+    ctx.body = {
+      result: {
+        targetLanguage,
+        translatedText: parsed?.translatedText?.trim() || raw.trim(),
+        backTranslation: parsed?.backTranslation?.trim() || '',
+      },
+    }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'AI_TRANSLATE_REPLY_FAILED')
+  }
+})
+
+router.post('/api/ai/email/:id/extract', async (ctx) => {
+  const id = String(ctx.params.id || '')
+  const { user } = await requireEmailPermission(ctx, id, 'canRead')
+  const email = await prisma.email.findUnique({ where: { id } })
+  if (!email) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+
+  const body = asOptionalRecord(ctx.request.body)
+  const isAuto = body.auto === true
+  if (isAuto) {
+    const existingCount = await prisma.mailTask.count({ where: { userId: user.id, sourceEmailId: email.id } })
+      + await prisma.mailEvent.count({ where: { userId: user.id, sourceEmailId: email.id } })
+    if (existingCount > 0) {
+      ctx.body = { tasks: [], events: [], skipped: true, reason: 'already-extracted' }
+      return
+    }
+    const quota = await consumeAutoAiQuota(user.id, { fallbackLegacy: user.role === 'admin' })
+    if (!quota.allowed) {
+      ctx.body = { tasks: [], events: [], skipped: true, reason: 'daily-quota-exceeded' }
+      return
+    }
+  }
+
+  const plainBody = email.bodyText?.trim() || stripHtmlToText(email.bodyHtml) || email.snippet || ''
+  try {
+    const raw = await runAiChat([
+      {
+        role: 'system',
+        content: `你是邮件待办与日程提取助手。从邮件中提取明确需要用户跟进的待办事项（tasks）和具体会议/日程（events）。当前参考时间：${new Date().toISOString()}。严格返回 JSON：{"tasks":[{"title":"待办内容","dueAt":"ISO时间或null","priority":"high|normal|low"}],"events":[{"title":"会议或日程标题","startAt":"ISO时间","endAt":"ISO时间或null","location":"地点或null","meetingUrl":"会议链接或null","attendees":["参与人"]}]}。若没有明确项则返回空数组。`,
+      },
+      {
+        role: 'user',
+        content: `主题：${email.subject}\n发件人：${email.fromName || ''} <${email.fromAddress}>\n发件时间：${email.date.toISOString()}\n正文：\n${truncateText(plainBody, 9000)}`,
+      },
+    ], { jsonMode: true, temperature: 0.2, userId: user.id, fallbackLegacy: user.role === 'admin' })
+
+    const parsed = extractJsonFromAiText<{
+      tasks?: Array<{ title?: string; dueAt?: string | null; priority?: string }>
+      events?: Array<{ title?: string; startAt?: string; endAt?: string | null; location?: string | null; meetingUrl?: string | null; attendees?: string[] }>
+    }>(raw)
+
+    const existingTasks = await prisma.mailTask.findMany({ where: { userId: user.id, sourceEmailId: email.id }, select: { title: true } })
+    const existingTaskTitles = new Set(existingTasks.map((t) => t.title.trim().toLowerCase()))
+    const createdTasks = []
+    for (const t of (parsed?.tasks ?? []).slice(0, 8)) {
+      const title = t?.title?.trim()
+      if (!title || existingTaskTitles.has(title.toLowerCase())) continue
+      const dueRaw = t.dueAt ? new Date(t.dueAt) : null
+      const dueAt = dueRaw && Number.isFinite(dueRaw.getTime()) ? dueRaw : null
+      const priority = t.priority === 'high' || t.priority === 'low' ? t.priority : 'normal'
+      createdTasks.push(await prisma.mailTask.create({
+        data: { userId: user.id, title: title.slice(0, 300), dueAt, priority, sourceEmailId: email.id, senderEmail: email.fromAddress },
+      }))
+      existingTaskTitles.add(title.toLowerCase())
+    }
+
+    const existingEvents = await prisma.mailEvent.findMany({ where: { userId: user.id, sourceEmailId: email.id }, select: { title: true } })
+    const existingEventTitles = new Set(existingEvents.map((e) => e.title.trim().toLowerCase()))
+    const createdEvents = []
+    for (const ev of (parsed?.events ?? []).slice(0, 5)) {
+      const title = ev?.title?.trim()
+      const startRaw = ev?.startAt ? new Date(ev.startAt) : null
+      if (!title || !startRaw || !Number.isFinite(startRaw.getTime()) || existingEventTitles.has(title.toLowerCase())) continue
+      const endRaw = ev.endAt ? new Date(ev.endAt) : null
+      const endAt = endRaw && Number.isFinite(endRaw.getTime()) ? endRaw : null
+      const attendees = Array.isArray(ev.attendees) ? ev.attendees.filter((a): a is string => typeof a === 'string') : []
+      createdEvents.push(await prisma.mailEvent.create({
+        data: {
+          userId: user.id,
+          title: title.slice(0, 300),
+          startAt: startRaw,
+          endAt,
+          location: ev.location?.trim() || null,
+          meetingUrl: ev.meetingUrl?.trim() || null,
+          attendeesJson: JSON.stringify(attendees),
+          sourceEmailId: email.id,
+          senderEmail: email.fromAddress,
+        },
+      }))
+      existingEventTitles.add(title.toLowerCase())
+    }
+
+    ctx.body = { tasks: createdTasks, events: createdEvents }
+  } catch (error) {
+    throw createHttpError(400, getUnknownErrorMessage(error), 'AI_EXTRACT_FAILED')
   }
 })
 
@@ -5060,12 +6614,13 @@ router.post('/api/ai/compose', async (ctx) => {
   const body = asOptionalRecord(ctx.request.body)
   const mode = typeof body.mode === 'string' ? body.mode : 'compose'
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
-  const tone = typeof body.tone === 'string' ? body.tone.trim() : '专业简洁'
+  const userCfg = await getAiConfigStored(user.id, { fallbackLegacy: user.role === 'admin' })
+  const tone = typeof body.tone === 'string' && body.tone.trim() ? body.tone.trim() : userCfg.defaultReplyTone
   const targetLanguage = typeof body.targetLanguage === 'string' ? body.targetLanguage.trim() : '英文'
   const currentSubject = typeof body.subject === 'string' ? body.subject.trim() : ''
   const currentBody = typeof body.bodyText === 'string' ? body.bodyText.trim() : ''
 
-  let systemPrompt = '你是专业邮件写作助手。严格返回 JSON 对象，不要包含额外解释。'
+  let systemPrompt = `你是专业邮件写作助手。严格返回 JSON 对象，不要包含额外解释。${userCfg.personalContext ? `\n发件人背景与偏好（起草时可自然代入）：${userCfg.personalContext}` : ''}`
   let userPrompt = ''
 
   if (mode === 'compose') {
@@ -5167,7 +6722,7 @@ router.post('/api/ai/email/:id/translate', async (ctx) => {
     const raw = await runAiChat([
       {
         role: 'system',
-        content: `你是专业邮件翻译助手。将邮件准确自然地翻译成${targetLanguage}，保留段落结构。严格返回 JSON：{"translatedSubject":"翻译后主题","translatedText":"翻译后正文"}`,
+        content: `你是专业邮件翻译助手。将邮件准确自然地翻译成${targetLanguage}，保留段落结构，并识别原邮件的主要语言名称（如 English / 日本語 / 简体中文）。严格返回 JSON：{"detectedSourceLanguage":"原语言名称","translatedSubject":"翻译后主题","translatedText":"翻译后正文"}`,
       },
       {
         role: 'user',
@@ -5175,7 +6730,29 @@ router.post('/api/ai/email/:id/translate', async (ctx) => {
       },
     ], { jsonMode: true, temperature: 0.2, userId: user.id, fallbackLegacy: user.role === 'admin' })
 
-    const parsed = extractJsonFromAiText<{ translatedSubject?: string; translatedText?: string }>(raw)
+    const parsed = extractJsonFromAiText<{ detectedSourceLanguage?: string; translatedSubject?: string; translatedText?: string }>(raw)
+    const translatedSubject = parsed?.translatedSubject?.trim() || email.subject
+    const translatedText = parsed?.translatedText?.trim() || raw.trim()
+    const detectedSourceLanguage = parsed?.detectedSourceLanguage?.trim() || null
+
+    await prisma.email.update({
+      where: { id: email.id },
+      data: {
+        translatedSubject,
+        translatedText,
+        translatedLang: targetLanguage,
+        translatedAt: new Date(),
+      },
+    })
+    if (detectedSourceLanguage && email.fromAddress) {
+      const senderEmail = email.fromAddress.trim().toLowerCase()
+      await prisma.contact.updateMany({
+        where: { ownerUserId: user.id, scope: 'personal', email: senderEmail, preferredLanguage: null },
+        data: { preferredLanguage: detectedSourceLanguage },
+      })
+    }
+    await rememberAutoTranslateThread(user.id, normalizeThreadTranslateKey(email.subject), targetLanguage)
+
     await writeAuditLog(ctx, {
       actorType: 'user',
       actorId: user.id,
@@ -5183,13 +6760,14 @@ router.post('/api/ai/email/:id/translate', async (ctx) => {
       action: 'ai.email.translate',
       targetType: 'email',
       targetId: email.id,
-      metadata: { targetLanguage },
+      metadata: { targetLanguage, detectedSourceLanguage },
     })
     ctx.body = {
       result: {
         targetLanguage,
-        translatedSubject: parsed?.translatedSubject?.trim() || email.subject,
-        translatedText: parsed?.translatedText?.trim() || raw.trim(),
+        detectedSourceLanguage,
+        translatedSubject,
+        translatedText,
       },
     }
   } catch (error) {
@@ -5204,15 +6782,16 @@ router.post('/api/ai/email/:id/reply', async (ctx) => {
   if (!email) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
 
   const body = asOptionalRecord(ctx.request.body)
+  const userCfg = await getAiConfigStored(user.id, { fallbackLegacy: user.role === 'admin' })
   const intent = typeof body.intent === 'string' && body.intent.trim() ? body.intent.trim() : '礼貌确认收到并回复'
-  const tone = typeof body.tone === 'string' && body.tone.trim() ? body.tone.trim() : '专业简洁'
+  const tone = typeof body.tone === 'string' && body.tone.trim() ? body.tone.trim() : userCfg.defaultReplyTone
   const plainBody = email.bodyText?.trim() || stripHtmlToText(email.bodyHtml) || email.snippet || ''
 
   try {
     const replyText = await runAiChat([
       {
         role: 'system',
-        content: '你是专业邮件回复助手。根据原邮件内容和用户的回复意图，直接输出可直接发送的回复正文（不要带多余的前后缀解释，保持与原邮件匹配的语言，除非用户意图明确指定其他语言）。',
+        content: `你是专业邮件回复助手。根据原邮件内容和用户的回复意图，直接输出可直接发送的回复正文（不要带多余的前后缀解释，保持与原邮件匹配的语言，除非用户意图明确指定其他语言）。${userCfg.personalContext ? `\n发件人背景信息：${userCfg.personalContext}` : ''}`,
       },
       {
         role: 'user',
@@ -5629,6 +7208,32 @@ router.get('/api/emails/:id', async (ctx) => {
         },
       }),
       remoteImagesAutoLoaded,
+      translatedSubject: email.translatedSubject ?? null,
+      translatedText: email.translatedText ?? null,
+      translatedLang: email.translatedLang ?? null,
+      translatedAt: email.translatedAt ?? null,
+      autoTranslateLang: (await readAutoTranslateThreads(user.id))[normalizeThreadTranslateKey(email.subject)] ?? null,
+      snoozedUntil: email.snoozedUntil ?? null,
+      ...detectEmailSecurityAndTrackers(email),
+      contactPolicy: await (async () => {
+        const sender = email.fromAddress.trim().toLowerCase()
+        const c = await prisma.contact.findFirst({
+          where: {
+            email: sender,
+            OR: [{ scope: 'personal', ownerUserId: user.id }, { scope: 'shared' }],
+          },
+        })
+        if (!c) return null
+        return {
+          id: c.id,
+          preferredLanguage: c.preferredLanguage ?? null,
+          autoTranslateIncoming: c.autoTranslateIncoming,
+          autoTranslateReply: c.autoTranslateReply,
+          autoExtractTasks: c.autoExtractTasks,
+          preSendGuard: c.preSendGuard,
+        }
+      })(),
+      defaultTranslateLang: (await getAiConfigStored(user.id, { fallbackLegacy: user.role === 'admin' })).defaultTranslateLang,
       account: email.account,
       assignmentSource,
       relatedEmails: [],
@@ -6156,12 +7761,53 @@ process.on('unhandledRejection', (reason) => {
   console.error('[lumina-mail-api] Unhandled promise rejection:', reason)
 })
 
+let scheduledSendRunning = false
+const scheduledSendTimer = setInterval(async () => {
+  if (scheduledSendRunning) return
+  scheduledSendRunning = true
+  try {
+    const due = await prisma.sentMessage.findMany({
+      where: { status: 'scheduled', scheduledAt: { lte: new Date() } },
+      take: 10,
+      orderBy: { scheduledAt: 'asc' },
+    })
+    for (const item of due) {
+      try {
+        await runSendBridge({
+          accountId: item.accountId,
+          to: item.to,
+          cc: item.cc || undefined,
+          bcc: item.bcc || undefined,
+          subject: item.subject,
+          bodyText: item.bodyText || '',
+          bodyHtml: item.bodyHtml || undefined,
+          attachments: [],
+        })
+        await prisma.sentMessage.update({
+          where: { id: item.id },
+          data: { status: 'sent', sentAt: new Date(), error: null },
+        })
+      } catch (err) {
+        await prisma.sentMessage.update({
+          where: { id: item.id },
+          data: { status: 'failed', error: getUnknownErrorMessage(err) },
+        })
+      }
+    }
+  } catch {
+    // ignore transient poll errors
+  } finally {
+    scheduledSendRunning = false
+  }
+}, 30_000)
+
 const httpServer = app.listen(port, host, () => {
   console.log(`Lumina Mail Koa API listening on http://${host}:${port}`)
 })
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
+    clearInterval(scheduledSendTimer)
     stopMailScheduler()
     stopDatabaseMaintenance()
     stopAllIdleWatchers().finally(() => httpServer.close())
@@ -6461,9 +8107,18 @@ function serializeContact(contact: {
   scope: string
   email: string
   displayName: string | null
+  alias?: string | null
+  avatar?: string | null
   company: string | null
   notes: string | null
   labelsJson: string
+  aliasesJson?: string
+  isBlocked?: boolean
+  preferredLanguage?: string | null
+  autoTranslateIncoming?: boolean
+  autoTranslateReply?: boolean
+  autoExtractTasks?: boolean
+  preSendGuard?: boolean
   source: string
   lastSeenAt: Date | null
   createdAt: Date
@@ -6475,9 +8130,18 @@ function serializeContact(contact: {
     scope: contact.scope,
     email: contact.email,
     displayName: contact.displayName,
+    alias: contact.alias ?? null,
+    avatar: contact.avatar ?? null,
     company: contact.company,
     notes: contact.notes,
     labels: deserializeStringArray(contact.labelsJson),
+    aliases: deserializeStringArray(contact.aliasesJson ?? '[]'),
+    isBlocked: Boolean(contact.isBlocked),
+    preferredLanguage: contact.preferredLanguage ?? null,
+    autoTranslateIncoming: Boolean(contact.autoTranslateIncoming),
+    autoTranslateReply: Boolean(contact.autoTranslateReply),
+    autoExtractTasks: Boolean(contact.autoExtractTasks),
+    preSendGuard: Boolean(contact.preSendGuard),
     source: contact.source,
     lastSeenAt: contact.lastSeenAt,
     createdAt: contact.createdAt,

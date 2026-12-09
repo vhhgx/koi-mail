@@ -1,5 +1,12 @@
 {
-  "name": "email",
+  "name": "lumina-mail",
+  "version": "0.1.0",
+  "description": "Self-hosted multi-account email client with AI assistant, mobile-first reading UX, and Agent/MCP platform.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vhhgx/email.git"
+  },
   "type": "module",
   "private": true,
   "scripts": {
@@ -21,7 +28,7 @@
     "db:studio": "prisma studio",
     "db:seed": "tsx prisma/seed.ts",
     "dev": "concurrently -n api,web -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
-    "dev:api": "mkdir -p prisma && touch prisma/dev.db && npm run db:migrate:deploy && PORT=4000 tsx watch apps/api/src/index.ts",
+    "dev:api": "node scripts/dev-api.mjs",
     "dev:web": "vite --config apps/web/vite.config.ts --host 0.0.0.0",
     "forward:gateway": "tsx scripts/lumina-forward-gateway.ts",
     "inbound:smtp": "tsx scripts/lumina-inbound-smtp.ts",

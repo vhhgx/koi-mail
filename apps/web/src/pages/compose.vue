@@ -113,7 +113,7 @@ function draftStatusClass(status: string) {
 </script>
 
 <template>
-  <div class="lumina-canvas flex min-h-dvh flex-col text-foreground xl:h-dvh xl:overflow-hidden">
+  <div class="lumina-canvas flex h-dvh min-h-[680px] flex-col overflow-hidden text-foreground">
     <!-- Minimalist Top Navigation Bar -->
     <header class="sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-[var(--lumina-canvas-elevated)]/90 px-4 backdrop-blur-md lg:px-6">
       <div class="flex min-w-0 items-center gap-3">
@@ -169,7 +169,7 @@ function draftStatusClass(status: string) {
     </header>
 
     <!-- Main Workspace -->
-    <div class="mx-auto flex w-full max-w-[1320px] flex-1 flex-col gap-3 p-3 sm:p-5 xl:min-h-0 xl:overflow-hidden">
+    <div class="mx-auto flex min-h-0 w-full max-w-[1320px] flex-1 flex-col gap-3 overflow-hidden p-3 sm:p-4">
       <div v-if="recoveryConflict" class="shrink-0 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3.5 text-amber-900 dark:text-amber-200">
         <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div class="min-w-0">
@@ -200,7 +200,7 @@ function draftStatusClass(status: string) {
         </div>
       </div>
 
-      <div class="grid min-w-0 flex-1 gap-4 xl:min-h-0 xl:overflow-hidden" :class="showDesktopSidePane ? 'xl:grid-cols-[minmax(0,1fr)_348px]' : 'mx-auto w-full max-w-[860px]'">
+      <div class="grid min-h-0 min-w-0 flex-1 gap-4 overflow-hidden" :class="showDesktopSidePane ? 'xl:grid-cols-[minmax(0,1fr)_348px]' : 'mx-auto w-full max-w-[920px]'">
         <ComposeForm
           v-model:compose-account-id="composeAccountId"
           v-model:compose="compose"

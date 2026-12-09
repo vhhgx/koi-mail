@@ -2,12 +2,15 @@
 import {
   AlertCircle,
   Archive,
+  Calendar,
+  Contact,
   Inbox,
   LogOut,
   Mail,
   MailOpen,
   Moon,
   PanelLeftClose,
+  Paperclip,
   PenLine,
   Plus,
   RefreshCw,
@@ -16,8 +19,11 @@ import {
   Sparkles,
   Star,
   Sun,
+  Sunrise,
+  Tag,
   X,
 } from 'lucide-vue-next'
+import type { UserLabelItem } from '~/composables/useMailbox'
 import type { AccountSummary } from '~/types/mail'
 import {
   detectAccountProvider,
@@ -38,6 +44,9 @@ const props = defineProps<{
   isDark: boolean
   collapsed?: boolean
   mobileOpen?: boolean
+  userLabels?: UserLabelItem[]
+  selectedLabel?: string | null
+  activeWorkspace?: 'mail' | 'today' | 'attachments' | 'contacts'
 }>()
 
 const emit = defineEmits<{
@@ -51,7 +60,24 @@ const emit = defineEmits<{
   closeNavigation: []
   selectView: []
   openAiReview: []
+  openToday: []
+  openAttachments: []
+  openContacts: []
+  selectLabel: [name: string]
+  createLabel: [payload: { name: string; color?: string }]
+  deleteLabel: [name: string]
 }>()
+
+const showNewLabelInput = ref(false)
+const newLabelName = ref('')
+
+function submitNewLabel() {
+  const trimmed = newLabelName.value.trim()
+  if (!trimmed) return
+  emit('createLabel', { name: trimmed })
+  newLabelName.value = ''
+  showNewLabelInput.value = false
+}
 
 const { data: authData } = useFetch<{ user: { role?: string } | null, setupRequired: boolean }>('/api/auth/me', {
   key: 'mail-sidebar-auth',
@@ -180,26 +206,25 @@ async function logout() {
     </button>
 
     <!-- Primary Navigation -->
-    <nav class="mb-5 flex w-full flex-col gap-0.5">
+    <nav class="mb-4 flex w-full shrink-0 flex-col gap-0.5">
       <button
         type="button"
         class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
         :class="[
-          mailboxView === 'new'
+          props.activeWorkspace === 'today'
             ? 'lumina-row-selected font-medium text-foreground'
             : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
           props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
         ]"
-        title="收件箱 / 新邮件"
-        @click="selectMailboxView('new')"
+        @click="emit('openToday'); emit('closeNavigation')"
       >
-        <MailOpen class="size-[15px] shrink-0" />
-        <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">新邮件</span>
+        <Sunrise class="size-[15px] shrink-0 text-amber-600 dark:text-amber-400" />
+        <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">工作台</span>
         <span
           v-if="props.totalUnread"
           class="ml-auto text-[11.5px] tabular-nums"
           :class="[
-            mailboxView === 'new' ? 'font-semibold text-foreground' : 'text-muted-foreground',
+            props.activeWorkspace === 'today' ? 'font-semibold text-foreground' : 'text-muted-foreground',
             props.collapsed ? 'lg:hidden' : '',
           ]"
         >
@@ -266,7 +291,7 @@ async function logout() {
         type="button"
         class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
         :class="[
-          mailboxView === 'all'
+          props.activeWorkspace === 'mail' && !props.selectedLabel && mailboxView === 'all'
             ? 'lumina-row-selected font-medium text-foreground'
             : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
           props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
@@ -276,6 +301,36 @@ async function logout() {
       >
         <Inbox class="size-[15px] shrink-0" />
         <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">全部邮件</span>
+      </button>
+
+      <button
+        type="button"
+        class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
+        :class="[
+          props.activeWorkspace === 'attachments'
+            ? 'lumina-row-selected font-medium text-foreground'
+            : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
+          props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
+        ]"
+        @click="emit('openAttachments'); emit('closeNavigation')"
+      >
+        <Paperclip class="size-[15px] shrink-0" />
+        <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">全部附件</span>
+      </button>
+
+      <button
+        type="button"
+        class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
+        :class="[
+          props.activeWorkspace === 'contacts'
+            ? 'lumina-row-selected font-medium text-foreground'
+            : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
+          props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
+        ]"
+        @click="emit('openContacts'); emit('closeNavigation')"
+      >
+        <Contact class="size-[15px] shrink-0" />
+        <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">联系人</span>
       </button>
 
       <button
@@ -290,15 +345,16 @@ async function logout() {
       </button>
     </nav>
 
-    <!-- Mailboxes List -->
-    <div class="min-h-0 w-full flex-1 overflow-y-auto">
-      <div
-        class="px-2.5 pb-1.5 text-[11px] font-medium text-muted-foreground"
-        :class="props.collapsed ? 'lg:hidden' : ''"
-      >
-        邮箱
-      </div>
-      <div class="flex flex-col gap-0.5">
+    <!-- Fixed Mailboxes List + Independently Scrollable Labels -->
+    <div class="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
+      <div class="shrink-0">
+        <div
+          class="px-2.5 pb-1.5 text-[11px] font-medium text-muted-foreground"
+          :class="props.collapsed ? 'lg:hidden' : ''"
+        >
+          邮箱
+        </div>
+        <div class="flex max-h-[38vh] flex-col gap-0.5 overflow-y-auto">
         <AppTooltip
           v-for="account in props.accounts"
           :key="account.id"
@@ -377,6 +433,73 @@ async function logout() {
             <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">添加邮箱</span>
           </button>
         </AppTooltip>
+        </div>
+      </div>
+
+      <!-- Labels Section (Independently Scrollable) -->
+      <div class="mt-4 flex min-h-0 flex-1 flex-col overflow-hidden" :class="props.collapsed ? 'lg:hidden' : ''">
+        <div class="flex shrink-0 items-center justify-between px-2.5 pb-1.5">
+          <span class="text-[11px] font-medium text-muted-foreground">标签</span>
+          <button
+            type="button"
+            class="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+            aria-label="新建标签"
+            @click="showNewLabelInput = !showNewLabelInput"
+          >
+            <Plus class="size-3.5" />
+          </button>
+        </div>
+
+        <form v-if="showNewLabelInput" class="mb-1.5 flex shrink-0 items-center gap-1 px-1" @submit.prevent="submitNewLabel">
+          <input
+            v-model="newLabelName"
+            type="text"
+            maxlength="32"
+            class="h-7 min-w-0 flex-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
+            placeholder="输入标签名回车"
+            @keydown.esc.stop="showNewLabelInput = false"
+          >
+          <button
+            type="submit"
+            class="inline-flex h-7 shrink-0 items-center rounded-lg bg-primary px-2 text-[11px] font-medium text-primary-foreground"
+          >
+            添加
+          </button>
+        </form>
+
+        <div v-if="props.userLabels?.length" class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto py-0.5 pr-1">
+          <div
+            v-for="label in props.userLabels"
+            :key="label.name"
+            class="group flex h-9 shrink-0 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-[13px] transition-all"
+            :class="props.activeWorkspace === 'mail' && props.selectedLabel === label.name
+              ? 'lumina-row-selected font-medium text-foreground'
+              : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]'"
+          >
+            <button
+              type="button"
+              class="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+              @click="emit('selectLabel', label.name); emit('closeNavigation')"
+            >
+              <Tag class="size-3.5 shrink-0 opacity-75" :style="label.color ? { color: label.color } : undefined" />
+              <span class="truncate">{{ label.name }}</span>
+            </button>
+            <span class="rounded-full bg-black/[0.045] px-1.5 py-0.5 text-[10.5px] tabular-nums text-muted-foreground group-hover:hidden dark:bg-white/[0.07]">
+              {{ label.count }}
+            </span>
+            <button
+              type="button"
+              class="hidden size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.06] hover:text-destructive group-hover:inline-flex dark:hover:bg-white/[0.08]"
+              aria-label="删除标签"
+              @click.stop="emit('deleteLabel', label.name)"
+            >
+              <X class="size-3" />
+            </button>
+          </div>
+        </div>
+        <div v-else-if="!showNewLabelInput" class="px-2.5 py-1 text-[11.5px] text-muted-foreground/70">
+          暂无标签，点击右上角 + 创建
+        </div>
       </div>
     </div>
 

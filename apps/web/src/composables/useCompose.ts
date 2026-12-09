@@ -430,6 +430,8 @@ export function useCompose() {
           bodyHtml: compose.value.bodyHtml,
           inReplyTo: compose.value.inReplyTo || undefined,
           references: compose.value.references?.length ? compose.value.references : undefined,
+          scheduledAt: compose.value.scheduledAt ? new Date(compose.value.scheduledAt).toISOString() : undefined,
+          followUpAt: compose.value.followUpAt ? new Date(compose.value.followUpAt).toISOString() : undefined,
           draftId: compose.value.draftId || undefined,
           draftAttachmentIds: compose.value.attachments
             .filter((attachment) => attachment.id && !attachment.contentBase64 && attachment.status === 'saved')
@@ -444,9 +446,11 @@ export function useCompose() {
             })),
         },
       })
-      operationNotice.value = response.remoteAppend?.ok
-        ? `邮件已发送并保存到 ${response.remoteAppend.folder ?? '已发送'}`
-        : `邮件已发送；本地已保存发送记录${response.remoteAppend?.error ? `（${response.remoteAppend.error}）` : ''}`
+      operationNotice.value = (response as { scheduled?: boolean }).scheduled
+        ? '定时邮件已加入发送计划'
+        : response.remoteAppend?.ok
+          ? `邮件已发送并保存到 ${response.remoteAppend.folder ?? '已发送'}`
+          : `邮件已发送；本地已保存发送记录${response.remoteAppend?.error ? `（${response.remoteAppend.error}）` : ''}`
       if (compose.value.draftId) {
         await $fetch(`/api/drafts/${compose.value.draftId}`, { method: 'DELETE' }).catch(() => undefined)
       }

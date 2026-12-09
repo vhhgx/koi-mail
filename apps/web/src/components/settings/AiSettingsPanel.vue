@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Loader2, RefreshCw, Sparkles } from 'lucide-vue-next'
+import { Loader2, PlugZap, RefreshCw, Sparkles } from 'lucide-vue-next'
 import { getErrorMessage } from '~/composables/useMailFormatters'
 import { showToast } from '~/composables/useToast'
 
@@ -9,6 +9,11 @@ type AiConfig = {
   baseUrl: string
   hasApiKey: boolean
   model: string
+  defaultTranslateLang: string
+  defaultReplyTone: string
+  personalContext: string
+  dailyAutoLimit: number
+  todayAutoCount: number
 }
 
 const form = reactive({
@@ -16,53 +21,45 @@ const form = reactive({
   baseUrl: '',
   apiKey: '',
   model: '',
+  defaultTranslateLang: '简体中文',
+  defaultReplyTone: '专业简洁',
+  personalContext: '',
+  dailyAutoLimit: 50,
 })
 const hasSavedApiKey = ref(false)
+const todayAutoCount = ref(0)
 const availableModels = ref<string[]>([])
 const isLoading = ref(true)
 const isFetchingModels = ref(false)
+const isTesting = ref(false)
 const isSaving = ref(false)
-const notice = ref('')
-const errorMessage = ref('')
-
-watch(notice, (value) => {
-  if (value) {
-    showToast(value, { type: 'success' })
-    notice.value = ''
-  }
-})
-
-watch(errorMessage, (value) => {
-  if (value) {
-    showToast(value, { type: 'error' })
-    errorMessage.value = ''
-  }
-})
 
 async function loadConfig() {
   isLoading.value = true
-  errorMessage.value = ''
   try {
     const response = await $fetch<{ config: AiConfig }>('/api/ai/config')
     form.enabled = response.config.enabled
     form.baseUrl = response.config.baseUrl
     form.model = response.config.model
+    form.defaultTranslateLang = response.config.defaultTranslateLang || '简体中文'
+    form.defaultReplyTone = response.config.defaultReplyTone || '专业简洁'
+    form.personalContext = response.config.personalContext || ''
+    form.dailyAutoLimit = response.config.dailyAutoLimit ?? 50
+    todayAutoCount.value = response.config.todayAutoCount ?? 0
     hasSavedApiKey.value = response.config.hasApiKey
     if (response.config.model && !availableModels.value.includes(response.config.model)) {
       availableModels.value = [response.config.model, ...availableModels.value]
     }
   } catch (error) {
-    errorMessage.value = getErrorMessage(error)
+    showToast(getErrorMessage(error), { type: 'error' })
   } finally {
     isLoading.value = false
   }
 }
 
 async function fetchModels() {
-  notice.value = ''
-  errorMessage.value = ''
   if (!form.baseUrl.trim()) {
-    errorMessage.value = '请先填写 API Base URL'
+    showToast('请先填写 API Base URL', { type: 'error' })
     return
   }
   isFetchingModels.value = true
@@ -78,19 +75,39 @@ async function fetchModels() {
     if (response.models.length && !form.model) {
       form.model = response.models[0]
     }
-    notice.value = response.models.length
-      ? `已获取 ${response.models.length} 个可用模型`
-      : '连接成功，但接口未返回模型列表，可直接在下方手动输入模型名'
+    showToast(
+      response.models.length
+        ? `已获取 ${response.models.length} 个可用模型`
+        : '连接成功，但接口未返回模型列表，可手动输入模型名',
+      { type: 'success' },
+    )
   } catch (error) {
-    errorMessage.value = getErrorMessage(error)
+    showToast(getErrorMessage(error), { type: 'error' })
   } finally {
     isFetchingModels.value = false
   }
 }
 
+async function testConnection() {
+  isTesting.value = true
+  try {
+    const res = await $fetch<{ result: { ok: boolean; latencyMs: number; model: string; preview: string } }>('/api/admin/ai/test', {
+      method: 'POST',
+      body: {
+        baseUrl: form.baseUrl.trim() || undefined,
+        apiKey: form.apiKey.trim() || undefined,
+        model: form.model.trim() || undefined,
+      },
+    })
+    showToast(`AI 连接正常（${res.result.model} · ${res.result.latencyMs}ms）`, { type: 'success' })
+  } catch (error) {
+    showToast(getErrorMessage(error), { type: 'error' })
+  } finally {
+    isTesting.value = false
+  }
+}
+
 async function saveConfig() {
-  notice.value = ''
-  errorMessage.value = ''
   isSaving.value = true
   try {
     const response = await $fetch<{ config: AiConfig }>('/api/admin/ai/config', {
@@ -100,13 +117,18 @@ async function saveConfig() {
         baseUrl: form.baseUrl.trim(),
         apiKey: form.apiKey.trim() || undefined,
         model: form.model.trim(),
+        defaultTranslateLang: form.defaultTranslateLang.trim() || '简体中文',
+        defaultReplyTone: form.defaultReplyTone.trim() || '专业简洁',
+        personalContext: form.personalContext.trim(),
+        dailyAutoLimit: Number(form.dailyAutoLimit) || 0,
       },
     })
     hasSavedApiKey.value = response.config.hasApiKey
+    todayAutoCount.value = response.config.todayAutoCount ?? todayAutoCount.value
     form.apiKey = ''
-    notice.value = 'AI 助手配置已保存'
+    showToast('AI 助手配置已保存', { type: 'success' })
   } catch (error) {
-    errorMessage.value = getErrorMessage(error)
+    showToast(getErrorMessage(error), { type: 'error' })
   } finally {
     isSaving.value = false
   }
@@ -132,7 +154,7 @@ onMounted(() => {
             <span>启用 AI 邮件助手</span>
           </div>
           <p class="mt-0.5 text-xs text-muted-foreground">
-            兼容 OpenAI 协议接口（OpenAI / DeepSeek / 通义 / 智谱 / Ollama / 中转站），配置与 API Key 仅对当前登录账号生效，与其他用户完全隔离。
+            兼容 OpenAI 协议接口，配置与 API Key 仅对当前登录账号生效，与其他用户完全隔离。
           </p>
         </div>
         <button
@@ -178,16 +200,28 @@ onMounted(() => {
         <div class="grid gap-1.5">
           <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-medium text-foreground/85">选择模型</span>
-            <button
-              type="button"
-              class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50 dark:hover:bg-white/[0.05]"
-              :disabled="isFetchingModels"
-              @click="fetchModels"
-            >
-              <Loader2 v-if="isFetchingModels" class="size-3 animate-spin" />
-              <RefreshCw v-else class="size-3" />
-              <span>{{ isFetchingModels ? '获取中...' : '获取模型列表' }}</span>
-            </button>
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50 dark:hover:bg-white/[0.05]"
+                :disabled="isFetchingModels"
+                @click="fetchModels"
+              >
+                <Loader2 v-if="isFetchingModels" class="size-3 animate-spin" />
+                <RefreshCw v-else class="size-3" />
+                <span>获取模型</span>
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50 dark:hover:bg-white/[0.05]"
+                :disabled="isTesting"
+                @click="testConnection"
+              >
+                <Loader2 v-if="isTesting" class="size-3 animate-spin" />
+                <PlugZap v-else class="size-3" />
+                <span>测试连接</span>
+              </button>
+            </div>
           </div>
 
           <div class="grid gap-2 sm:grid-cols-2">
@@ -207,6 +241,62 @@ onMounted(() => {
             />
           </div>
         </div>
+      </div>
+
+      <!-- AI Preferences & Personal Context Card -->
+      <div class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+        <div class="text-xs font-semibold text-foreground">个人偏好与自动化保护</div>
+        <div class="grid gap-3.5 sm:grid-cols-3">
+          <label class="grid gap-1.5">
+            <span class="text-xs font-medium text-foreground/85">默认收件翻译语言</span>
+            <select
+              v-model="form.defaultTranslateLang"
+              class="h-9 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-2.5 text-[13px] text-foreground"
+            >
+              <option value="简体中文">简体中文</option>
+              <option value="繁體中文">繁體中文</option>
+              <option value="English">English</option>
+              <option value="日本語">日本語</option>
+              <option value="한국어">한국어</option>
+            </select>
+          </label>
+          <label class="grid gap-1.5">
+            <span class="text-xs font-medium text-foreground/85">默认回复语气</span>
+            <select
+              v-model="form.defaultReplyTone"
+              class="h-9 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-2.5 text-[13px] text-foreground"
+            >
+              <option value="专业简洁">专业简洁</option>
+              <option value="友好亲切">友好亲切</option>
+              <option value="正式商务">正式商务</option>
+              <option value="直接干练">直接干练</option>
+            </select>
+          </label>
+          <label class="grid gap-1.5">
+            <span class="flex items-center justify-between text-xs font-medium text-foreground/85">
+              <span>每日自动 AI 上限</span>
+              <span class="text-[11px] font-normal text-muted-foreground">今日 {{ todayAutoCount }} 次</span>
+            </span>
+            <Input
+              v-model.number="form.dailyAutoLimit"
+              type="number"
+              min="0"
+              max="1000"
+              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px] tabular-nums"
+              placeholder="50（0 为不限）"
+            />
+          </label>
+        </div>
+
+        <label class="grid gap-1.5">
+          <span class="text-xs font-medium text-foreground/85">AI 个人背景卡片（起草与润色时自动代入，避免假占位符）</span>
+          <textarea
+            v-model="form.personalContext"
+            rows="3"
+            class="w-full rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-3 py-2 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
+            placeholder="例如：我叫 Alex，某科技公司产品负责人；落款用「祝好，Alex」；常用会议链接 https://meet.example.com/alex"
+          />
+        </label>
       </div>
 
       <div class="flex justify-end">

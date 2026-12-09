@@ -16,6 +16,13 @@ import type {
 
 type MailboxView = 'new' | 'all' | 'history' | 'starred' | 'sent' | 'archive'
 
+export type UserLabelItem = {
+  name: string
+  color?: string
+  count: number
+  unreadCount: number
+}
+
 const MAILBOX_STATE_KEY = 'lumina-mailbox-state'
 const MAILBOX_CACHE_KEY = 'lumina-mailbox-cache-v1'
 const MAILBOX_CACHE_VERSION = 1
@@ -159,6 +166,11 @@ export function useMailbox() {
     sort: 'date_desc' as 'date_desc' | 'sla_asc' | 'sla_desc',
   })
   const mailboxView = ref<MailboxView>(initialView)
+  const selectedLabel = ref<string | null>(
+    typeof route.query.label === 'string' && route.query.label.trim()
+      ? route.query.label.trim()
+      : null,
+  )
   const groupBySender = ref(import.meta.client ? localStorage.getItem('lumina:group-by-sender') === '1' : false)
   const selectedSenderAddress = ref<string | null>(null)
   watch(groupBySender, (enabled) => {
@@ -251,12 +263,18 @@ export function useMailbox() {
     } else {
       delete nextQuery.folder
     }
+    if (selectedLabel.value) {
+      nextQuery.label = selectedLabel.value
+    } else {
+      delete nextQuery.label
+    }
 
     if (
       nextQuery.view !== route.query.view
       || nextQuery.accountId !== route.query.accountId
       || nextQuery.emailId !== route.query.emailId
       || nextQuery.folder !== route.query.folder
+      || nextQuery.label !== route.query.label
     ) {
       const currentLayer = typeof window !== 'undefined' ? window.history.state?.luminaLayer : undefined
       void router.replace({
@@ -276,6 +294,12 @@ export function useMailbox() {
     default: () => ({ accounts: bootCache?.accounts ?? [] }),
   })
 
+  const labelsFetch = useFetch<{ labels: UserLabelItem[] }>('/api/labels', {
+    default: () => ({ labels: [] }),
+  })
+  const userLabels = computed(() => labelsFetch.data.value?.labels ?? [])
+  const refreshLabels = labelsFetch.refresh
+
   const EMAIL_PAGE_SIZE = 50
   const emailsBaseQuery = computed(() => ({
     view: mailboxView.value,
@@ -285,6 +309,7 @@ export function useMailbox() {
         ? advancedFilters.value.accountId
         : undefined,
     folder: mailboxView.value !== 'sent' && mailboxView.value !== 'archive' && selectedFolder.value !== 'all' ? selectedFolder.value : undefined,
+    label: selectedLabel.value || undefined,
     q: searchQuery.value || undefined,
     from: advancedFilters.value.from || undefined,
     fromExact: (groupBySender.value && selectedSenderAddress.value) ? selectedSenderAddress.value : undefined,
@@ -305,7 +330,7 @@ export function useMailbox() {
       limit: EMAIL_PAGE_SIZE,
       offset: 0,
     })),
-    watch: [mailboxView, selectedAccountId, selectedFolder, searchQuery, advancedFilters, agentQueueFilters, groupBySender, selectedSenderAddress],
+    watch: [mailboxView, selectedAccountId, selectedFolder, selectedLabel, searchQuery, advancedFilters, agentQueueFilters, groupBySender, selectedSenderAddress],
     default: () => ({ emails: bootCache?.emails ?? [], hasMore: false, nextOffset: bootCache?.emails?.length ?? 0 }),
   })
 
@@ -562,6 +587,7 @@ export function useMailbox() {
   const totalUnread = computed(() => accounts.value.reduce((sum, account) => sum + account.unreadCount, 0))
   const starredCount = computed(() => emails.value.filter((email) => email.isFlagged).length)
   const viewTitle = computed(() => {
+    if (selectedLabel.value) return `# ${selectedLabel.value}`
     if (mailboxView.value === 'new') return '新邮件'
     if (mailboxView.value === 'all') return '全部邮件'
     if (mailboxView.value === 'starred') return '星标邮件'
@@ -1100,6 +1126,43 @@ export function useMailbox() {
     })
   }
 
+  function selectLabel(name: string | null) {
+    selectedLabel.value = name
+    if (name) {
+      mailboxView.value = 'all'
+      selectedFolder.value = 'all'
+    }
+  }
+
+  async function createUserLabel(payload: { name: string; color?: string }) {
+    const trimmed = payload.name.trim()
+    if (!trimmed) return false
+    await $fetch('/api/labels', {
+      method: 'POST',
+      body: { name: trimmed, color: payload.color },
+    })
+    await refreshLabels()
+    return true
+  }
+
+  async function deleteUserLabel(name: string) {
+    await $fetch(`/api/labels/${encodeURIComponent(name)}`, { method: 'DELETE' })
+    if (selectedLabel.value === name) {
+      selectedLabel.value = null
+    }
+    await Promise.all([refreshLabels(), refreshEmails(), refreshDetail()])
+  }
+
+  async function toggleSelectedEmailLabel(name: string) {
+    const email = selectedEmail.value
+    if (!email) return
+    const current = Array.isArray(email.labels) ? email.labels : []
+    const exists = current.includes(name)
+    const nextLabels = exists ? current.filter((item) => item !== name) : [...current, name]
+    await updateSelectedEmail({ labels: nextLabels })
+    await refreshLabels()
+  }
+
   function resetAdvancedFilters() {
     advancedFilters.value = {
       accountId: 'all',
@@ -1187,6 +1250,13 @@ export function useMailbox() {
     advancedFilters,
     agentQueueFilters,
     mailboxView,
+    selectedLabel,
+    userLabels,
+    refreshLabels,
+    selectLabel,
+    createUserLabel,
+    deleteUserLabel,
+    toggleSelectedEmailLabel,
     groupBySender,
     selectedSenderAddress,
     senderGroups,

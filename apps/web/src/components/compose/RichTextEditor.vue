@@ -414,8 +414,8 @@ defineExpose({
 </script>
 
 <template>
-  <div class="relative overflow-hidden rounded-xl border border-input bg-white/70 dark:bg-white/5">
-    <div class="flex items-center gap-1 overflow-x-auto border-b border-border/70 bg-background/70 p-2 sm:flex-wrap">
+  <div class="relative flex flex-col overflow-hidden rounded-xl border border-input bg-white/70 dark:bg-white/5">
+    <div class="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/70 bg-background/70 p-2 sm:flex-wrap">
       <Button
         type="button"
         variant="ghost"
@@ -766,8 +766,12 @@ defineExpose({
       <div v-if="linkError" class="mt-2 text-xs text-red-600 dark:text-red-300">{{ linkError }}</div>
     </div>
 
-    <div v-show="previewMode === 'edit'" :class="props.minHeightClass">
-      <EditorContent v-if="editor" :editor="editor" />
+    <div
+      v-show="previewMode === 'edit'"
+      :class="[props.minHeightClass, 'flex min-h-0 flex-1 cursor-text flex-col overflow-y-auto']"
+      @click="editor?.commands.focus()"
+    >
+      <EditorContent v-if="editor" :editor="editor" class="flex flex-1 flex-col [&_.ProseMirror]:flex-1 [&_.ProseMirror]:min-h-full" />
     </div>
     <div
       v-show="previewMode === 'html'"

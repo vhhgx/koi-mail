@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { AlertCircle, CheckCircle2, Download, Eye, Loader2, Mail, Paperclip, RotateCcw, Send, ShieldAlert, Sparkles, Upload, X } from 'lucide-vue-next'
+import { AlertCircle, BellRing, CheckCircle2, Clock, Download, Eye, Languages, Loader2, Mail, Maximize2, Minimize2, Paperclip, RotateCcw, Send, ShieldAlert, ShieldCheck, Sparkles, Upload, X } from 'lucide-vue-next'
 import { formatAccountStatus, formatAttachmentSize, getErrorMessage } from '~/composables/useMailFormatters'
+import { showToast } from '~/composables/useToast'
 import RichTextEditor from './RichTextEditor.vue'
 import type { AccountSummary, ComposeState, ContactItem, MailSignatureItem, MailTemplateItem } from '~/types/mail'
 
@@ -32,6 +33,7 @@ const emit = defineEmits<{
 
 const focusedRecipientField = ref<'to' | 'cc' | 'bcc'>('to')
 const showCcField = ref(false)
+const isEditorExpanded = ref(false)
 const showBccField = ref(false)
 const visibleRecipientFields = computed(() =>
   recipientFieldDefs.filter((field) =>
@@ -43,8 +45,172 @@ const visibleRecipientFields = computed(() =>
 const selectedSignatureId = ref('')
 const selectedTemplateId = ref('')
 const isDraggingAttachment = ref(false)
+let dragDepth = 0
 const isSendConfirmOpen = ref(false)
 const richTextEditor = ref<InstanceType<typeof RichTextEditor> | null>(null)
+
+// Scheduled Send, Follow-up Reminder, Pre-send Guard & Back-Translate
+const scheduleEnabled = ref(false)
+const followUpEnabled = ref(false)
+const followUpPreset = ref<'1d' | '3d' | '7d' | 'custom'>('3d')
+const followUpCustomTime = ref('')
+
+const matchedContactPolicies = ref<Array<{
+  email: string
+  preferredLanguage?: string | null
+  autoTranslateReply?: boolean
+  preSendGuard?: boolean
+}>>([])
+
+const hasPreSendGuardContact = computed(() => matchedContactPolicies.value.some((p) => p.preSendGuard))
+const preferredReplyLang = computed(() => matchedContactPolicies.value.find((p) => p.autoTranslateReply && p.preferredLanguage)?.preferredLanguage || '')
+
+const preSendCheckOpen = ref(false)
+const preSendCheckLoading = ref(false)
+const preSendCheckResult = ref<{
+  riskLevel: 'safe' | 'warning' | 'danger'
+  issues: Array<{ type?: string; severity?: string; message?: string }>
+  polishedText: string
+  summary: string
+} | null>(null)
+const preSendPassedOnce = ref(false)
+
+const backTranslateOpen = ref(false)
+const backTranslateLoading = ref(false)
+const backTranslateLang = ref('English')
+const backTranslateResult = ref<{ targetLanguage: string; translatedText: string; backTranslation: string } | null>(null)
+
+watch(
+  () => compose.value.to,
+  async (toVal) => {
+    preSendPassedOnce.value = false
+    const emails = splitAddressList(toVal || '').map((item) => {
+      const m = item.match(/<([^>]+)>/)
+      return (m?.[1] || item).trim().toLowerCase()
+    }).filter((e) => e.includes('@'))
+    if (!emails.length) {
+      matchedContactPolicies.value = []
+      return
+    }
+    try {
+      const res = await $fetch<{ policies: typeof matchedContactPolicies.value }>('/api/contacts/policy-lookup', {
+        method: 'POST',
+        body: { emails },
+      })
+      matchedContactPolicies.value = res.policies || []
+      if (preferredReplyLang.value) {
+        backTranslateLang.value = preferredReplyLang.value
+      }
+    } catch {
+      matchedContactPolicies.value = []
+    }
+  },
+  { immediate: true },
+)
+
+function syncFollowUpTimestamp() {
+  if (!followUpEnabled.value) {
+    compose.value.followUpAt = ''
+    return
+  }
+  if (followUpPreset.value === 'custom') {
+    compose.value.followUpAt = followUpCustomTime.value || ''
+    return
+  }
+  const days = followUpPreset.value === '1d' ? 1 : followUpPreset.value === '7d' ? 7 : 3
+  const target = new Date(Date.now() + days * 24 * 60 * 60 * 1000)
+  const localIso = new Date(target.getTime() - target.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+  compose.value.followUpAt = localIso
+}
+
+watch([followUpEnabled, followUpPreset, followUpCustomTime], () => {
+  syncFollowUpTimestamp()
+})
+
+watch(scheduleEnabled, (enabled) => {
+  if (!enabled) {
+    compose.value.scheduledAt = ''
+  } else if (!compose.value.scheduledAt) {
+    const soon = new Date(Date.now() + 2 * 60 * 60 * 1000)
+    compose.value.scheduledAt = new Date(soon.getTime() - soon.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+  }
+})
+
+async function runPreSendCheck() {
+  const plain = compose.value.bodyText?.trim() || ''
+  if (!plain) {
+    showToast('请先输入邮件正文后再检查', { type: 'error' })
+    return
+  }
+  preSendCheckOpen.value = true
+  preSendCheckLoading.value = true
+  preSendCheckResult.value = null
+  try {
+    const res = await $fetch<{ result: NonNullable<typeof preSendCheckResult.value> }>('/api/ai/pre-send-check', {
+      method: 'POST',
+      body: {
+        to: compose.value.to,
+        subject: compose.value.subject,
+        bodyText: plain,
+        attachmentCount: compose.value.attachments.length,
+      },
+    })
+    preSendCheckResult.value = res.result
+    preSendPassedOnce.value = true
+  } catch (error) {
+    showToast(getErrorMessage(error) || '发前检查失败', { type: 'error' })
+    preSendCheckOpen.value = false
+  } finally {
+    preSendCheckLoading.value = false
+  }
+}
+
+function applyPolishedFromPreSend() {
+  if (!preSendCheckResult.value?.polishedText) return
+  compose.value.bodyText = preSendCheckResult.value.polishedText
+  compose.value.bodyHtml = textToHtml(preSendCheckResult.value.polishedText)
+  preSendCheckOpen.value = false
+  showToast('已替换为 AI 润色版本', { type: 'success' })
+}
+
+function proceedSendAfterPreSendCheck() {
+  preSendCheckOpen.value = false
+  preSendPassedOnce.value = true
+  emit('send')
+}
+
+async function runBackTranslate(lang?: string) {
+  const plain = compose.value.bodyText?.trim() || ''
+  if (!plain) {
+    showToast('请先输入回复正文', { type: 'error' })
+    return
+  }
+  const targetLang = lang || backTranslateLang.value || preferredReplyLang.value || 'English'
+  backTranslateLang.value = targetLang
+  backTranslateOpen.value = true
+  backTranslateLoading.value = true
+  backTranslateResult.value = null
+  try {
+    const res = await $fetch<{ result: NonNullable<typeof backTranslateResult.value> }>('/api/ai/translate-reply', {
+      method: 'POST',
+      body: { text: plain, targetLanguage: targetLang },
+    })
+    backTranslateResult.value = res.result
+  } catch (error) {
+    showToast(getErrorMessage(error) || '回译失败', { type: 'error' })
+    backTranslateOpen.value = false
+  } finally {
+    backTranslateLoading.value = false
+  }
+}
+
+function applyBackTranslatedText() {
+  if (!backTranslateResult.value?.translatedText) return
+  compose.value.bodyText = backTranslateResult.value.translatedText
+  compose.value.bodyHtml = textToHtml(backTranslateResult.value.translatedText)
+  backTranslateOpen.value = false
+  showToast(`已替换为 ${backTranslateResult.value.targetLanguage} 译文`, { type: 'success' })
+}
 type RecipientField = 'to' | 'cc' | 'bcc'
 const recipientDrafts = reactive<Record<RecipientField, string>>({
   to: '',
@@ -218,6 +384,10 @@ function isPdfAttachment(attachment: ComposeState['attachments'][number]) {
 function sendButtonClick() {
   commitAllRecipientDrafts()
   if (!canSubmit.value) return
+  if (hasPreSendGuardContact.value && !preSendPassedOnce.value) {
+    void runPreSendCheck()
+    return
+  }
   if (shouldConfirmSend.value) {
     isSendConfirmOpen.value = true
     return
@@ -230,8 +400,42 @@ function confirmSend() {
   emit('send')
 }
 
+function hasDraggedFiles(event: DragEvent) {
+  const types = event.dataTransfer?.types
+  if (!types) return false
+  return Array.from(types).includes('Files')
+}
+
+function onFormDragEnter(event: DragEvent) {
+  if (!hasDraggedFiles(event)) return
+  event.preventDefault()
+  dragDepth += 1
+  isDraggingAttachment.value = true
+}
+
+function onFormDragOver(event: DragEvent) {
+  if (!hasDraggedFiles(event)) return
+  event.preventDefault()
+  if (event.dataTransfer) {
+    event.dataTransfer.dropEffect = 'copy'
+  }
+  isDraggingAttachment.value = true
+}
+
+function onFormDragLeave(event: DragEvent) {
+  if (!isDraggingAttachment.value) return
+  event.preventDefault()
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) {
+    isDraggingAttachment.value = false
+  }
+}
+
 function onDropAttachments(event: DragEvent) {
+  dragDepth = 0
   isDraggingAttachment.value = false
+  if (!hasDraggedFiles(event)) return
+  event.preventDefault()
   const files = event.dataTransfer?.files
   if (files?.length) {
     emit('addAttachments', files)
@@ -436,9 +640,35 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
 </script>
 
 <template>
-  <main class="lumina-sheet flex min-w-0 flex-col rounded-2xl xl:h-full xl:min-h-0 xl:overflow-hidden">
+  <main
+    class="lumina-sheet relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl"
+    @dragenter="onFormDragEnter"
+    @dragover="onFormDragOver"
+    @dragleave="onFormDragLeave"
+    @drop="onDropAttachments"
+  >
+    <!-- Full-Form Drag & Drop Overlay -->
+    <Transition
+      enter-active-class="transition duration-150 ease-out"
+      enter-from-class="opacity-0"
+      enter-to-class="opacity-100"
+      leave-active-class="transition duration-100 ease-in"
+      leave-from-class="opacity-100"
+      leave-to-class="opacity-0"
+    >
+      <div
+        v-if="isDraggingAttachment"
+        class="pointer-events-none absolute inset-2 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-foreground/35 bg-[var(--lumina-sheet)]/90 backdrop-blur-sm"
+      >
+        <div class="flex size-12 items-center justify-center rounded-2xl bg-black/[0.06] text-foreground dark:bg-white/[0.1]">
+          <Paperclip class="size-5" />
+        </div>
+        <div class="text-sm font-semibold text-foreground">松开鼠标即可添加附件</div>
+        <div class="text-xs text-muted-foreground">支持同时拖入多个文件</div>
+      </div>
+    </Transition>
     <!-- Clean Hairline-Separated Envelope Header -->
-    <div class="shrink-0 divide-y divide-border/60 px-5 pt-2">
+    <div v-show="!isEditorExpanded" class="shrink-0 divide-y divide-border/60 px-5 pt-2">
       <!-- From Row -->
       <div class="flex items-center gap-3 py-2.5">
         <span class="w-12 shrink-0 text-xs font-medium text-muted-foreground">发件人</span>
@@ -600,14 +830,28 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
         </button>
       </div>
 
-      <button
-        type="button"
-        class="ml-auto inline-flex h-7 items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-500/15 dark:text-amber-200"
-        @click="showAiAssistant = !showAiAssistant"
-      >
-        <Sparkles class="size-3.5" />
-        <span>AI 写作助手</span>
-      </button>
+      <div class="ml-auto flex items-center gap-1.5">
+        <button
+          type="button"
+          class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-500/15 dark:text-amber-200"
+          @click="showAiAssistant = !showAiAssistant"
+        >
+          <Sparkles class="size-3.5" />
+          <span>AI 写作助手</span>
+        </button>
+        <AppTooltip :content="isEditorExpanded ? '还原编辑区' : '放大编辑区（专注写作）'">
+          <button
+            type="button"
+            class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            :aria-label="isEditorExpanded ? '还原编辑区' : '放大编辑区'"
+            @click="isEditorExpanded = !isEditorExpanded"
+          >
+            <Minimize2 v-if="isEditorExpanded" class="size-3.5" />
+            <Maximize2 v-else class="size-3.5" />
+            <span class="hidden sm:inline">{{ isEditorExpanded ? '还原' : '放大' }}</span>
+          </button>
+        </AppTooltip>
+      </div>
     </div>
 
     <!-- Collapsible AI Compose / Polish / English / Translate Drawer -->
@@ -693,28 +937,26 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
     </div>
 
     <!-- Scrollable Body Editor + Attachments -->
-    <div class="flex flex-1 flex-col gap-4 p-4 sm:p-5 xl:min-h-0 xl:overflow-y-auto">
+    <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3.5 sm:p-4">
       <RichTextEditor
         ref="richTextEditor"
         v-model:body-html="compose.bodyHtml"
         v-model:body-text="compose.bodyText"
-        min-height-class="min-h-[260px]"
+        class="flex min-h-[260px] flex-1 flex-col"
+        :min-height-class="isEditorExpanded ? 'min-h-[260px] flex-1' : 'min-h-[160px] flex-1'"
       />
       <div
-        class="lumina-inset-group grid shrink-0 gap-2.5 rounded-xl p-3.5 transition-colors"
-        :class="isDraggingAttachment ? 'border-blue-500/40 bg-blue-500/5' : ''"
-        @dragenter.prevent="isDraggingAttachment = true"
-        @dragover.prevent="isDraggingAttachment = true"
-        @dragleave.prevent="isDraggingAttachment = false"
-        @drop.prevent="onDropAttachments"
+        v-show="!isEditorExpanded || compose.attachments.length"
+        class="lumina-inset-group grid shrink-0 gap-2 rounded-xl px-3.5 py-2.5 transition-colors"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex min-w-0 items-center gap-2 text-sm font-medium">
-            <Paperclip class="h-4 w-4 text-muted-foreground" />
+          <div class="flex min-w-0 items-center gap-2 text-xs font-medium">
+            <Paperclip class="h-3.5 w-3.5 text-muted-foreground" />
             <span>附件</span>
-            <span class="text-xs text-muted-foreground">{{ compose.attachments.length }} 个</span>
+            <span class="text-muted-foreground">{{ compose.attachments.length }} 个</span>
+            <span v-if="!compose.attachments.length" class="hidden text-[11px] font-normal text-muted-foreground/80 sm:inline">· 支持直接拖拽文件到页面任意位置</span>
           </div>
-          <label class="inline-flex h-8 cursor-pointer items-center rounded-lg border border-border bg-background px-3 text-xs font-medium hover:bg-muted">
+          <label class="inline-flex h-7 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted">
             添加附件
             <input class="hidden" type="file" multiple @change="event => {
               const input = event.target as HTMLInputElement
@@ -722,10 +964,6 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
               input.value = ''
             }">
           </label>
-        </div>
-        <div class="flex items-center gap-2 rounded-lg border border-dashed border-border bg-background/60 px-3 py-3 text-xs text-muted-foreground">
-          <Upload class="h-4 w-4 shrink-0" />
-          <span class="text-pretty">可拖拽文件到这里，最多 20 个，单个不超过 100MB，总大小不超过 200MB；PDF 上传后可预览和下载。</span>
         </div>
         <div v-if="compose.attachments.length" class="grid gap-2">
           <div
@@ -847,28 +1085,161 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
     </div>
 
     <!-- Pinned Action Footer -->
-    <div class="sticky bottom-0 z-10 flex shrink-0 flex-col gap-2 rounded-b-2xl border-t border-border/60 bg-[var(--lumina-sheet)]/95 px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur-md sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-3">
-      <div class="flex items-center justify-between sm:block">
-        <Button variant="ghost" class="h-8 rounded-xl px-2.5 text-xs text-muted-foreground sm:h-9" @click="emit('clear')">
-          清空内容
-        </Button>
-      </div>
-      <div class="grid gap-2">
-        <div v-if="blockingAttachmentReason" class="flex max-w-full items-center gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-200">
-          <AlertCircle class="h-3.5 w-3.5 shrink-0" />
-          <span class="min-w-0 truncate">{{ blockingAttachmentReason }}</span>
+    <div class="sticky bottom-0 z-10 flex shrink-0 flex-col gap-2.5 rounded-b-2xl border-t border-border/60 bg-[var(--lumina-sheet)]/95 px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-2.5 backdrop-blur-md sm:px-5 sm:py-3">
+      <!-- Schedule Send & Follow-up Options Bar -->
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+        <label class="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground hover:text-foreground">
+          <input v-model="scheduleEnabled" type="checkbox" class="size-3.5 accent-zinc-900 dark:accent-zinc-100">
+          <Clock class="size-3.5" />
+          <span>定时发送</span>
+        </label>
+        <input
+          v-if="scheduleEnabled"
+          v-model="compose.scheduledAt"
+          type="datetime-local"
+          class="h-7 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-[11.5px] text-foreground"
+        >
+
+        <label class="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground hover:text-foreground">
+          <input v-model="followUpEnabled" type="checkbox" class="size-3.5 accent-zinc-900 dark:accent-zinc-100">
+          <BellRing class="size-3.5" />
+          <span>未回复提醒</span>
+        </label>
+        <template v-if="followUpEnabled">
+          <select
+            v-model="followUpPreset"
+            class="h-7 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-[11.5px] text-foreground"
+          >
+            <option value="1d">1 天后</option>
+            <option value="3d">3 天后</option>
+            <option value="7d">7 天后</option>
+            <option value="custom">自定义时间</option>
+          </select>
+          <input
+            v-if="followUpPreset === 'custom'"
+            v-model="followUpCustomTime"
+            type="datetime-local"
+            class="h-7 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-[11.5px] text-foreground"
+          >
+        </template>
+
+        <div class="ml-auto flex flex-wrap items-center gap-1.5">
+          <button
+            v-if="preferredReplyLang"
+            type="button"
+            class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-[11.5px] font-medium text-foreground transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+            @click="runBackTranslate(preferredReplyLang)"
+          >
+            <Languages class="size-3.5" />
+            <span>回译为 {{ preferredReplyLang }}</span>
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
+            @click="runPreSendCheck"
+          >
+            <ShieldCheck class="size-3.5" />
+            <span>{{ hasPreSendGuardContact ? '发前检查（已开启）' : '发前检查' }}</span>
+          </button>
         </div>
-        <div class="grid grid-cols-[1fr_1.7fr] gap-2 sm:flex sm:items-center">
-          <Button variant="outline" class="h-10 rounded-xl px-3 text-xs sm:h-9 sm:px-4" :disabled="props.isSavingDraft || !composeAccountId" @click="emit('saveDraft')">
-            {{ props.isSavingDraft ? '保存中' : compose.draftId ? '更新草稿' : '保存草稿' }}
+      </div>
+
+      <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex items-center justify-between sm:block">
+          <Button variant="ghost" class="h-8 rounded-xl px-2.5 text-xs text-muted-foreground sm:h-9" @click="emit('clear')">
+            清空内容
           </Button>
-          <Button class="h-10 rounded-xl px-4 text-[13px] font-medium sm:h-9 sm:px-5" :disabled="!canSubmit" @click="sendButtonClick">
-            <Send class="h-4 w-4" />
-            <span>{{ props.isSending ? '发送中' : '发送邮件' }}</span>
-          </Button>
+        </div>
+        <div class="grid gap-2">
+          <div v-if="blockingAttachmentReason" class="flex max-w-full items-center gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+            <AlertCircle class="h-3.5 w-3.5 shrink-0" />
+            <span class="min-w-0 truncate">{{ blockingAttachmentReason }}</span>
+          </div>
+          <div class="grid grid-cols-[1fr_1.7fr] gap-2 sm:flex sm:items-center">
+            <Button variant="outline" class="h-10 rounded-xl px-3 text-xs sm:h-9 sm:px-4" :disabled="props.isSavingDraft || !composeAccountId" @click="emit('saveDraft')">
+              {{ props.isSavingDraft ? '保存中' : compose.draftId ? '更新草稿' : '保存草稿' }}
+            </Button>
+            <Button class="h-10 rounded-xl px-4 text-[13px] font-medium sm:h-9 sm:px-5" :disabled="!canSubmit" @click="sendButtonClick">
+              <Clock v-if="scheduleEnabled" class="h-4 w-4" />
+              <Send v-else class="h-4 w-4" />
+              <span>{{ props.isSending ? '发送中' : scheduleEnabled ? '定时发送' : '发送邮件' }}</span>
+            </Button>
+          </div>
         </div>
       </div>
     </div>
+
+    <!-- Pre-Send AI Guard & Polish Modal -->
+    <Dialog v-model:open="preSendCheckOpen">
+      <DialogContent class="max-w-xl rounded-2xl">
+        <DialogHeader>
+          <DialogTitle class="flex items-center gap-2 text-base">
+            <ShieldCheck class="size-4 text-foreground" />
+            <span>发前 AI 润色与安全检查</span>
+          </DialogTitle>
+          <DialogDescription>检查泄密风险、附件遗漏、语气得体度并提供一键润色版本</DialogDescription>
+        </DialogHeader>
+        <div v-if="preSendCheckLoading" class="flex h-36 items-center justify-center gap-2 text-xs text-muted-foreground">
+          <Loader2 class="size-4 animate-spin" />
+          <span>正在检查邮件内容...</span>
+        </div>
+        <div v-else-if="preSendCheckResult" class="grid gap-3 text-xs">
+          <div
+            class="rounded-xl border px-3.5 py-2.5 font-medium"
+            :class="preSendCheckResult.riskLevel === 'danger'
+              ? 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
+              : preSendCheckResult.riskLevel === 'warning'
+                ? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'"
+          >
+            {{ preSendCheckResult.summary }}
+          </div>
+          <div v-if="preSendCheckResult.issues.length" class="grid gap-1.5">
+            <div v-for="(issue, idx) in preSendCheckResult.issues" :key="idx" class="rounded-lg border border-border/70 bg-[var(--lumina-sheet-subtle)] px-3 py-2 text-foreground/90">
+              · {{ issue.message }}
+            </div>
+          </div>
+          <div class="rounded-xl border border-border/70 bg-[var(--lumina-sheet-subtle)] p-3">
+            <div class="mb-1.5 font-medium text-foreground">AI 润色建议版</div>
+            <div class="max-h-48 overflow-y-auto whitespace-pre-wrap leading-relaxed text-foreground/90">{{ preSendCheckResult.polishedText }}</div>
+          </div>
+          <div class="flex flex-wrap justify-end gap-2 pt-1">
+            <Button variant="outline" class="h-8 rounded-lg text-xs" @click="applyPolishedFromPreSend">应用润色版</Button>
+            <Button class="h-8 rounded-lg text-xs" @click="proceedSendAfterPreSendCheck">直接发送</Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+
+    <!-- Back-Translate Preview Modal -->
+    <Dialog v-model:open="backTranslateOpen">
+      <DialogContent class="max-w-xl rounded-2xl">
+        <DialogHeader>
+          <DialogTitle class="flex items-center gap-2 text-base">
+            <Languages class="size-4" />
+            <span>回译为对方语言（{{ backTranslateLang }}）</span>
+          </DialogTitle>
+          <DialogDescription>确认译文准确无误后再替换正文并发送</DialogDescription>
+        </DialogHeader>
+        <div v-if="backTranslateLoading" class="flex h-36 items-center justify-center gap-2 text-xs text-muted-foreground">
+          <Loader2 class="size-4 animate-spin" />
+          <span>正在翻译为 {{ backTranslateLang }}...</span>
+        </div>
+        <div v-else-if="backTranslateResult" class="grid gap-3 text-xs">
+          <div class="rounded-xl border border-border/70 bg-[var(--lumina-sheet-subtle)] p-3">
+            <div class="mb-1 font-medium text-foreground">{{ backTranslateResult.targetLanguage }} 译文</div>
+            <div class="max-h-52 overflow-y-auto whitespace-pre-wrap leading-relaxed text-foreground">{{ backTranslateResult.translatedText }}</div>
+          </div>
+          <div v-if="backTranslateResult.backTranslation" class="rounded-xl border border-border/60 px-3 py-2 text-muted-foreground">
+            <span class="font-medium text-foreground">中文语义核对：</span>{{ backTranslateResult.backTranslation }}
+          </div>
+          <div class="flex justify-end gap-2">
+            <Button variant="outline" class="h-8 rounded-lg text-xs" @click="backTranslateOpen = false">取消</Button>
+            <Button class="h-8 rounded-lg text-xs" @click="applyBackTranslatedText">替换到正文</Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
     <Dialog v-model:open="isSendConfirmOpen">
       <DialogContent class="max-w-xl rounded-xl">
         <DialogHeader>

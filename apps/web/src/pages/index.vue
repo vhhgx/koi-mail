@@ -20,7 +20,13 @@ const router = useRouter()
 const mobilePane = ref<'list' | 'detail'>('list')
 const mobileDrawerOpen = ref(false)
 const sidebarCollapsed = ref(false)
+const route = useRoute()
 const showSettingsModal = ref(false)
+const activeWorkspace = ref<'mail' | 'today' | 'attachments' | 'contacts'>(
+  route.query.label || route.query.emailId || (route.query.view && route.query.view !== 'new')
+    ? 'mail'
+    : 'today',
+)
 const settingsInitialAccountId = ref<string | null>(null)
 const settingsInitialAccountView = ref<'list' | 'detail' | 'connect' | null>(null)
 const settingsInitialAccountTab = ref<'config' | 'sync' | 'diagnostics' | null>(null)
@@ -43,6 +49,12 @@ const {
   advancedFilters,
   agentQueueFilters,
   mailboxView,
+  selectedLabel,
+  userLabels,
+  selectLabel,
+  createUserLabel,
+  deleteUserLabel,
+  toggleSelectedEmailLabel,
   groupBySender,
   selectedSenderAddress,
   senderGroups,
@@ -222,7 +234,84 @@ function closeMobileDrawer() {
 }
 
 function handleSidebarSelectView() {
+  activeWorkspace.value = 'mail'
+  selectLabel(null)
   mobileDrawerOpen.value = false
+  mobilePane.value = 'list'
+}
+
+function handleSelectLabel(name: string) {
+  activeWorkspace.value = 'mail'
+  selectLabel(name)
+  mobileDrawerOpen.value = false
+  mobilePane.value = 'list'
+}
+
+async function handleCreateLabel(payload: { name: string; color?: string }) {
+  try {
+    await createUserLabel(payload)
+    showToast(`已创建标签「${payload.name.trim()}」`, { type: 'success' })
+  } catch (error) {
+    showToast(getErrorMessage(error) || '创建标签失败', { type: 'error' })
+  }
+}
+
+async function handleDeleteLabel(name: string) {
+  const confirmed = await confirmDialog({
+    title: '删除标签',
+    description: `确定删除标签「${name}」吗？相关邮件将移除该标签，不会删除邮件本身。`,
+    confirmText: '确认删除',
+    cancelText: '取消',
+    variant: 'destructive',
+  })
+  if (!confirmed) return
+  try {
+    await deleteUserLabel(name)
+    showToast(`已删除标签「${name}」`, { type: 'success' })
+  } catch (error) {
+    showToast(getErrorMessage(error) || '删除标签失败', { type: 'error' })
+  }
+}
+
+async function handleToggleEmailLabel(name: string) {
+  try {
+    await toggleSelectedEmailLabel(name)
+  } catch (error) {
+    showToast(getErrorMessage(error) || '更新标签失败', { type: 'error' })
+  }
+}
+
+function openTodayCenter() {
+  activeWorkspace.value = 'today'
+  mobileDrawerOpen.value = false
+}
+
+function openAttachmentsCenter() {
+  activeWorkspace.value = 'attachments'
+  mobileDrawerOpen.value = false
+}
+
+function openContactsCenter() {
+  activeWorkspace.value = 'contacts'
+  mobileDrawerOpen.value = false
+}
+
+function openEmailFromHub(payload: { emailId: string; accountId: string }) {
+  activeWorkspace.value = 'mail'
+  selectLabel(null)
+  mailboxView.value = 'all'
+  selectedEmailId.value = payload.emailId
+  if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+    mobilePane.value = 'detail'
+    pushOverlayHistory('detail')
+  }
+}
+
+function filterMailboxBySender(emailAddress: string) {
+  activeWorkspace.value = 'mail'
+  selectLabel(null)
+  mailboxView.value = 'all'
+  advancedFilters.value.from = emailAddress
   mobilePane.value = 'list'
 }
 
@@ -361,6 +450,12 @@ function handleKeydown(event: KeyboardEvent) {
     return
   }
 
+  if ((event.metaKey || event.ctrlKey) && event.altKey && event.key.toLowerCase() === 'a') {
+    event.preventDefault()
+    openContactsCenter()
+    return
+  }
+
   if ((event.metaKey || event.ctrlKey) && event.key === ',') {
     event.preventDefault()
     if (showSettingsModal.value) closeSettings()
@@ -439,6 +534,9 @@ onBeforeUnmount(() => {
       :is-dark="isDark"
       :collapsed="sidebarCollapsed"
       :mobile-open="mobileDrawerOpen"
+      :user-labels="userLabels"
+      :selected-label="selectedLabel"
+      :active-workspace="activeWorkspace"
       @sync-all="syncAllMailboxes"
       @compose="openComposeDialog"
       @toggle-dark="toggleDark"
@@ -449,10 +547,38 @@ onBeforeUnmount(() => {
       @close-navigation="closeMobileDrawer"
       @select-view="handleSidebarSelectView"
       @open-ai-review="openAiReview"
+      @open-today="openTodayCenter"
+      @open-attachments="openAttachmentsCenter"
+      @open-contacts="openContactsCenter"
+      @select-label="handleSelectLabel"
+      @create-label="handleCreateLabel"
+      @delete-label="handleDeleteLabel"
     />
 
-    <!-- 2. Middle Email Stream + 3. Editorial Reading Sheet -->
-    <div class="relative flex min-w-0 flex-1 overflow-hidden lg:gap-2.5">
+    <!-- 2. Workspace Hub Views OR Email Stream + Reading Sheet -->
+    <div v-if="activeWorkspace === 'today'" class="relative flex min-w-0 flex-1 overflow-hidden">
+      <TodayCenter
+        @open-navigation="openMobileDrawer"
+        @open-email="openEmailFromHub"
+      />
+    </div>
+
+    <div v-else-if="activeWorkspace === 'attachments'" class="relative flex min-w-0 flex-1 overflow-hidden">
+      <AttachmentsCenter
+        :accounts="accounts"
+        @open-navigation="openMobileDrawer"
+        @open-email="openEmailFromHub"
+      />
+    </div>
+
+    <div v-else-if="activeWorkspace === 'contacts'" class="relative flex min-w-0 flex-1 overflow-hidden">
+      <ContactsCenter
+        @open-navigation="openMobileDrawer"
+        @filter-by-sender="filterMailboxBySender"
+      />
+    </div>
+
+    <div v-else class="relative flex min-w-0 flex-1 overflow-hidden lg:gap-2.5">
       <div :class="mobilePane === 'list' ? 'flex min-w-0 flex-1 lg:flex-none' : 'hidden lg:flex'">
         <MailList
           ref="mailListRef"
@@ -512,6 +638,7 @@ onBeforeUnmount(() => {
           :has-remote-images="selectedEmailHasRemoteImages"
           :loads-remote-images="selectedEmailLoadsRemoteImages"
           :on-quick-reply="handleQuickReply"
+          :user-labels="userLabels"
           @toggle-flag="toggleFlag"
           @mark-unread="markUnread"
           @reply="replyToSelectedEmail"
@@ -524,6 +651,9 @@ onBeforeUnmount(() => {
           @back-to-list="backToList"
           @step-prev="stepEmail(-1)"
           @step-next="stepEmail(1)"
+          @toggle-label="handleToggleEmailLabel"
+          @create-label="handleCreateLabel"
+          @filter-by-sender="filterMailboxBySender"
         />
       </div>
     </div>
