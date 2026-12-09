@@ -5013,8 +5013,8 @@ router.get('/api/emails/senders', async (ctx) => {
 // ── AI Assistant Config & Endpoints ──
 
 router.get('/api/ai/config', async (ctx) => {
-  await requireUser(ctx)
-  ctx.body = { config: await getAiConfigPublic(true) }
+  const user = await requireUser(ctx)
+  ctx.body = { config: await getAiConfigPublic(user.id, { fallbackLegacy: user.role === 'admin' }) }
 })
 
 router.put('/api/admin/ai/config', async (ctx) => {
@@ -5027,7 +5027,7 @@ router.put('/api/admin/ai/config', async (ctx) => {
       apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
       clearApiKey: body.clearApiKey === true,
       model: typeof body.model === 'string' ? body.model : undefined,
-    })
+    }, user.id, { fallbackLegacy: user.role === 'admin' })
     await writeAuditLog(ctx, {
       actorType: 'user',
       actorId: user.id,
@@ -5042,13 +5042,13 @@ router.put('/api/admin/ai/config', async (ctx) => {
 })
 
 router.post('/api/admin/ai/models', async (ctx) => {
-  await requireUser(ctx)
+  const user = await requireUser(ctx)
   const body = asOptionalRecord(ctx.request.body)
   try {
     const models = await fetchAvailableAiModels({
       baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
       apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
-    })
+    }, user.id, { fallbackLegacy: user.role === 'admin' })
     ctx.body = { models }
   } catch (error) {
     throw createHttpError(400, getUnknownErrorMessage(error), 'AI_MODELS_FETCH_FAILED')
@@ -5088,7 +5088,7 @@ router.post('/api/ai/compose', async (ctx) => {
     const raw = await runAiChat([
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
-    ], { jsonMode: true, temperature: 0.4 })
+    ], { jsonMode: true, temperature: 0.4, userId: user.id, fallbackLegacy: user.role === 'admin' })
 
     const parsed = extractJsonFromAiText<{ subject?: string; text?: string; notes?: string }>(raw)
     const text = (parsed?.text || raw).trim()
@@ -5128,7 +5128,7 @@ router.post('/api/ai/email/:id/summarize', async (ctx) => {
         role: 'user',
         content: `主题：${email.subject}\n发件人：${email.fromName || ''} <${email.fromAddress}>\n时间：${email.date.toISOString()}\n正文：\n${truncateText(plainBody, 10000)}`,
       },
-    ], { jsonMode: true, temperature: 0.2 })
+    ], { jsonMode: true, temperature: 0.2, userId: user.id, fallbackLegacy: user.role === 'admin' })
 
     const parsed = extractJsonFromAiText<{ summary?: string; actionItems?: string[]; keyInfo?: string[] }>(raw)
     await writeAuditLog(ctx, {
@@ -5173,7 +5173,7 @@ router.post('/api/ai/email/:id/translate', async (ctx) => {
         role: 'user',
         content: `主题：${email.subject}\n正文：\n${truncateText(plainBody, 10000)}`,
       },
-    ], { jsonMode: true, temperature: 0.2 })
+    ], { jsonMode: true, temperature: 0.2, userId: user.id, fallbackLegacy: user.role === 'admin' })
 
     const parsed = extractJsonFromAiText<{ translatedSubject?: string; translatedText?: string }>(raw)
     await writeAuditLog(ctx, {
@@ -5218,7 +5218,7 @@ router.post('/api/ai/email/:id/reply', async (ctx) => {
         role: 'user',
         content: `原邮件主题：${email.subject}\n发件人：${email.fromName || ''} <${email.fromAddress}>\n原邮件正文：\n${truncateText(plainBody, 6000)}\n\n我的回复意图：${intent}\n语气：${tone}`,
       },
-    ], { temperature: 0.4 })
+    ], { temperature: 0.4, userId: user.id, fallbackLegacy: user.role === 'admin' })
 
     await writeAuditLog(ctx, {
       actorType: 'user',
@@ -5330,7 +5330,7 @@ router.post('/api/ai/digest', async (ctx) => {
         role: 'user',
         content: `整理主题：${scopeTitle}\n${customFocus ? `重点关注：${customFocus}\n` : ''}共 ${emails.length} 封邮件：\n\n${digestCorpus}`,
       },
-    ], { jsonMode: true, temperature: 0.3 })
+    ], { jsonMode: true, temperature: 0.3, userId: user.id, fallbackLegacy: user.role === 'admin' })
 
     const parsed = extractJsonFromAiText<{
       overview?: string
@@ -5422,19 +5422,19 @@ router.post('/api/ai/attachment/:id/analyze', async (ctx) => {
       answer = await runAiChat([
         { role: 'system', content: '你是专业的文档分析助手。请用清晰的中文分点总结该附件的核心内容、关键数据与结论。' },
         { role: 'user', content: `文件名：${attachment.filename}\n内容：\n${extracted.text}` },
-      ], { temperature: 0.2 })
+      ], { temperature: 0.2, userId: user.id, fallbackLegacy: user.role === 'admin' })
     } else if (action === 'check') {
       answer = await runAiChat([
         { role: 'system', content: '你是严格的文档审核助手。请检查该附件中是否存在：1) 明显错别字或数据矛盾；2) 敏感信息泄露风险（密码/密钥/隐私号码/内部价格等）；3) 若提供了邮件正文，核对附件内容与邮件正文描述是否一致。请用清晰的中文分条列出检查结果与建议。' },
         { role: 'user', content: `文件名：${attachment.filename}\n${emailContext ? `邮件正文参考：\n${truncateText(emailContext, 3000)}\n\n` : ''}附件内容：\n${extracted.text}` },
-      ], { temperature: 0.2 })
+      ], { temperature: 0.2, userId: user.id, fallbackLegacy: user.role === 'admin' })
     } else if (action === 'qa') {
       if (!question) throw createHttpError(400, '请输入要询问的问题', 'AI_QUESTION_REQUIRED')
       answer = await runAiChat([
         { role: 'system', content: `你是专业的文档问答助手，严格基于以下附件内容回答用户问题；如果文档中没有提及，请明确说明。\n\n文件名：${attachment.filename}\n附件内容：\n${extracted.text}` },
         ...history,
         { role: 'user', content: question },
-      ], { temperature: 0.3 })
+      ], { temperature: 0.3, userId: user.id, fallbackLegacy: user.role === 'admin' })
     } else {
       throw createHttpError(400, '不支持的附件分析动作', 'AI_ACTION_INVALID')
     }

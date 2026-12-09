@@ -18,12 +18,24 @@ export type AiConfigPublic = {
   model: string
 }
 
-const AI_SETTING_KEYS = {
+const LEGACY_AI_SETTING_KEYS = {
   enabled: 'ai.enabled',
   baseUrl: 'ai.baseUrl',
   apiKeyEncrypted: 'ai.apiKeyEncrypted',
   model: 'ai.model',
 } as const
+
+function getAiSettingKeys(userId?: string) {
+  if (!userId) {
+    return LEGACY_AI_SETTING_KEYS
+  }
+  return {
+    enabled: `ai.user.${userId}.enabled`,
+    baseUrl: `ai.user.${userId}.baseUrl`,
+    apiKeyEncrypted: `ai.user.${userId}.apiKeyEncrypted`,
+    model: `ai.user.${userId}.model`,
+  } as const
+}
 
 function normalizeBaseUrl(raw: string) {
   const trimmed = raw.trim().replace(/\/+$/, '')
@@ -56,13 +68,27 @@ function resolveOpenAiEndpoint(baseUrl: string, suffix: string) {
   return `${normalized}/v1${suffix}`
 }
 
-export async function getAiConfigStored(): Promise<AiConfigStored> {
-  const rows = await prisma.systemSetting.findMany({
-    where: { key: { in: Object.values(AI_SETTING_KEYS) } },
+export async function getAiConfigStored(
+  userId?: string,
+  options?: { fallbackLegacy?: boolean },
+): Promise<AiConfigStored> {
+  const keys = getAiSettingKeys(userId)
+  let rows = await prisma.systemSetting.findMany({
+    where: { key: { in: Object.values(keys) } },
   })
+  let activeKeys: { enabled: string; baseUrl: string; apiKeyEncrypted: string; model: string } = keys
+
+  // Backward compatibility: if an admin has not yet saved a user-scoped config, read legacy global keys.
+  if (userId && !rows.length && options?.fallbackLegacy) {
+    rows = await prisma.systemSetting.findMany({
+      where: { key: { in: Object.values(LEGACY_AI_SETTING_KEYS) } },
+    })
+    activeKeys = LEGACY_AI_SETTING_KEYS
+  }
+
   const map = new Map(rows.map((row) => [row.key, row.value]))
   let apiKey = ''
-  const encrypted = map.get(AI_SETTING_KEYS.apiKeyEncrypted) || ''
+  const encrypted = map.get(activeKeys.apiKeyEncrypted) || ''
   if (encrypted) {
     try {
       apiKey = decryptSecret(encrypted) || ''
@@ -71,33 +97,41 @@ export async function getAiConfigStored(): Promise<AiConfigStored> {
     }
   }
   return {
-    enabled: map.get(AI_SETTING_KEYS.enabled) === 'true',
-    baseUrl: map.get(AI_SETTING_KEYS.baseUrl) || '',
+    enabled: map.get(activeKeys.enabled) === 'true',
+    baseUrl: map.get(activeKeys.baseUrl) || '',
     apiKey,
-    model: map.get(AI_SETTING_KEYS.model) || '',
+    model: map.get(activeKeys.model) || '',
   }
 }
 
-export async function getAiConfigPublic(isAdmin: boolean): Promise<AiConfigPublic> {
-  const cfg = await getAiConfigStored()
+export async function getAiConfigPublic(
+  userId?: string,
+  options?: { fallbackLegacy?: boolean },
+): Promise<AiConfigPublic> {
+  const cfg = await getAiConfigStored(userId, options)
   const configured = Boolean(cfg.baseUrl && cfg.apiKey && cfg.model)
   return {
     enabled: cfg.enabled,
     configured,
-    baseUrl: isAdmin ? cfg.baseUrl : '',
+    baseUrl: cfg.baseUrl,
     hasApiKey: Boolean(cfg.apiKey),
     model: cfg.model,
   }
 }
 
-export async function saveAiConfig(input: {
-  enabled?: boolean
-  baseUrl?: string
-  apiKey?: string
-  clearApiKey?: boolean
-  model?: string
-}): Promise<AiConfigPublic> {
-  const current = await getAiConfigStored()
+export async function saveAiConfig(
+  input: {
+    enabled?: boolean
+    baseUrl?: string
+    apiKey?: string
+    clearApiKey?: boolean
+    model?: string
+  },
+  userId?: string,
+  options?: { fallbackLegacy?: boolean },
+): Promise<AiConfigPublic> {
+  const keys = getAiSettingKeys(userId)
+  const current = await getAiConfigStored(userId, options)
   const nextEnabled = typeof input.enabled === 'boolean' ? input.enabled : current.enabled
   const nextBaseUrl = typeof input.baseUrl === 'string'
     ? (input.baseUrl.trim() ? normalizeBaseUrl(input.baseUrl) : '')
@@ -105,17 +139,29 @@ export async function saveAiConfig(input: {
   const nextModel = typeof input.model === 'string' ? input.model.trim() : current.model
 
   const updates: Array<{ key: string; value: string }> = [
-    { key: AI_SETTING_KEYS.enabled, value: nextEnabled ? 'true' : 'false' },
-    { key: AI_SETTING_KEYS.baseUrl, value: nextBaseUrl },
-    { key: AI_SETTING_KEYS.model, value: nextModel },
+    { key: keys.enabled, value: nextEnabled ? 'true' : 'false' },
+    { key: keys.baseUrl, value: nextBaseUrl },
+    { key: keys.model, value: nextModel },
   ]
 
   if (input.clearApiKey) {
-    updates.push({ key: AI_SETTING_KEYS.apiKeyEncrypted, value: '' })
+    updates.push({ key: keys.apiKeyEncrypted, value: '' })
   } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
     const encrypted = encryptSecret(input.apiKey.trim())
     if (encrypted) {
-      updates.push({ key: AI_SETTING_KEYS.apiKeyEncrypted, value: encrypted })
+      updates.push({ key: keys.apiKeyEncrypted, value: encrypted })
+    }
+  } else if (userId && current.apiKey) {
+    // Preserve migrated legacy key into user-scoped slot when saving other fields without re-entering key.
+    const existingUserKey = await prisma.systemSetting.findUnique({
+      where: { key: keys.apiKeyEncrypted },
+      select: { key: true },
+    })
+    if (!existingUserKey) {
+      const encrypted = encryptSecret(current.apiKey)
+      if (encrypted) {
+        updates.push({ key: keys.apiKeyEncrypted, value: encrypted })
+      }
     }
   }
 
@@ -127,11 +173,15 @@ export async function saveAiConfig(input: {
     })
   }
 
-  return await getAiConfigPublic(true)
+  return await getAiConfigPublic(userId, options)
 }
 
-export async function fetchAvailableAiModels(override?: { baseUrl?: string; apiKey?: string }): Promise<string[]> {
-  const stored = await getAiConfigStored()
+export async function fetchAvailableAiModels(
+  override?: { baseUrl?: string; apiKey?: string },
+  userId?: string,
+  options?: { fallbackLegacy?: boolean },
+): Promise<string[]> {
+  const stored = await getAiConfigStored(userId, options)
   const baseUrl = override?.baseUrl?.trim() ? normalizeBaseUrl(override.baseUrl) : stored.baseUrl
   const apiKey = override?.apiKey?.trim() || stored.apiKey
   if (!baseUrl) {
@@ -180,8 +230,10 @@ export async function runAiChat(messages: Array<{ role: 'system' | 'user' | 'ass
   temperature?: number
   maxTokens?: number
   jsonMode?: boolean
+  userId?: string
+  fallbackLegacy?: boolean
 }): Promise<string> {
-  const cfg = await getAiConfigStored()
+  const cfg = await getAiConfigStored(options?.userId, { fallbackLegacy: options?.fallbackLegacy })
   if (!cfg.enabled) {
     throw new Error('AI 助手尚未启用，请先在「设置 → AI 助手」中开启')
   }

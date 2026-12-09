@@ -132,7 +132,7 @@ onMounted(() => {
             <span>启用 AI 邮件助手</span>
           </div>
           <p class="mt-0.5 text-xs text-muted-foreground">
-            兼容 OpenAI 协议接口（OpenAI / DeepSeek / 通义 / 智谱 / Ollama / 中转站），开启后全局可用 AI 撰写、总结、翻译、多邮件整理与附件分析。
+            兼容 OpenAI 协议接口（OpenAI / DeepSeek / 通义 / 智谱 / Ollama / 中转站），配置与 API Key 仅对当前登录账号生效，与其他用户完全隔离。
           </p>
         </div>
         <button
