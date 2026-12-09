@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { formatAttachmentSize, formatEmailDate, getErrorMessage } from '~/composables/useMailFormatters'
+import { useReadingPreferences } from '~/composables/useReadingPreferences'
 import type { AccountSummary, EmailDetail, EmailListItem, TicketHistoryItem } from '~/types/mail'
 import {
   attachmentDownloadConfirmationReasons,
@@ -50,7 +51,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   toggleFlag: []
   markUnread: []
-  reply: []
+  reply: [initialBodyText?: string]
   archive: []
   delete: []
   loadRemoteImages: []
@@ -72,6 +73,123 @@ const replyExpanded = ref(false)
 const quickReplyText = ref('')
 const isSendingQuickReply = ref(false)
 const quickReplyInputRef = ref<HTMLTextAreaElement | null>(null)
+const isMobileViewport = ref(typeof window !== 'undefined' ? window.innerWidth < 1024 : false)
+const isKeyboardOpen = ref(false)
+let maxViewportHeight = typeof window !== 'undefined' ? window.innerHeight : 0
+
+function updateViewportMode() {
+  if (typeof window === 'undefined') return
+  isMobileViewport.value = window.innerWidth < 1024
+  const currentHeight = window.visualViewport?.height ?? window.innerHeight
+  if (currentHeight > maxViewportHeight) {
+    maxViewportHeight = currentHeight
+  }
+  isKeyboardOpen.value = isMobileViewport.value && maxViewportHeight > 0 && (maxViewportHeight - currentHeight > 140)
+}
+
+onMounted(() => {
+  maxViewportHeight = window.visualViewport?.height ?? window.innerHeight
+  updateViewportMode()
+  window.addEventListener('resize', updateViewportMode)
+  window.visualViewport?.addEventListener('resize', updateViewportMode)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', updateViewportMode)
+  window.visualViewport?.removeEventListener('resize', updateViewportMode)
+})
+
+const { mobileSwipeNav } = useReadingPreferences()
+const detailScrollHost = ref<HTMLElement | null>(null)
+const swipeDirection = ref<'prev' | 'next' | null>(null)
+const swipeDistance = ref(0)
+const SWIPE_DEADZONE = 36
+const SWIPE_THRESHOLD = 115
+const SWIPE_MIN_DURATION_MS = 140
+let touchStartY = 0
+let touchStartX = 0
+let touchStartTime = 0
+let touchStartScrollTop = 0
+let touchAtTop = false
+let touchAtBottom = false
+let touchScrolled = false
+
+function getDetailViewport(): HTMLElement | null {
+  if (!detailScrollHost.value) return null
+  return detailScrollHost.value.querySelector<HTMLElement>('[data-reka-scroll-area-viewport]') ?? detailScrollHost.value
+}
+
+function handleDetailTouchStart(event: TouchEvent) {
+  if (!mobileSwipeNav.value || !props.selectedEmail || replyExpanded.value) return
+  if (typeof window !== 'undefined' && window.innerWidth >= 1024) return
+  if (event.touches.length !== 1) return
+  const touch = event.touches[0]
+  if (!touch) return
+  const viewport = getDetailViewport()
+  if (!viewport) return
+  touchStartY = touch.clientY
+  touchStartX = touch.clientX
+  touchStartTime = Date.now()
+  touchStartScrollTop = viewport.scrollTop
+  touchAtTop = viewport.scrollTop <= 1
+  touchAtBottom = viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 2
+  touchScrolled = false
+  swipeDirection.value = null
+  swipeDistance.value = 0
+}
+
+function handleDetailTouchMove(event: TouchEvent) {
+  if (!mobileSwipeNav.value || !props.selectedEmail || replyExpanded.value || touchScrolled) return
+  if (typeof window !== 'undefined' && window.innerWidth >= 1024) return
+  if (event.touches.length !== 1) return
+  const touch = event.touches[0]
+  if (!touch) return
+  const viewport = getDetailViewport()
+  if (viewport && Math.abs(viewport.scrollTop - touchStartScrollTop) > 2) {
+    touchScrolled = true
+    swipeDirection.value = null
+    swipeDistance.value = 0
+    return
+  }
+  const deltaY = touch.clientY - touchStartY
+  const deltaX = touch.clientX - touchStartX
+  if (Math.abs(deltaX) > Math.abs(deltaY) * 0.8 && Math.abs(deltaX) > 12) {
+    swipeDirection.value = null
+    swipeDistance.value = 0
+    return
+  }
+  if (touchAtTop && deltaY > SWIPE_DEADZONE) {
+    swipeDirection.value = 'prev'
+    swipeDistance.value = Math.min(160, deltaY - SWIPE_DEADZONE)
+  } else if (touchAtBottom && deltaY < -SWIPE_DEADZONE) {
+    swipeDirection.value = 'next'
+    swipeDistance.value = Math.min(160, Math.abs(deltaY) - SWIPE_DEADZONE)
+  } else {
+    swipeDirection.value = null
+    swipeDistance.value = 0
+  }
+}
+
+function handleDetailTouchEnd() {
+  const duration = Date.now() - touchStartTime
+  if (!replyExpanded.value && mobileSwipeNav.value && !touchScrolled && duration >= SWIPE_MIN_DURATION_MS) {
+    if (swipeDirection.value === 'prev' && swipeDistance.value >= SWIPE_THRESHOLD) {
+      emit('stepPrev')
+    } else if (swipeDirection.value === 'next' && swipeDistance.value >= SWIPE_THRESHOLD) {
+      emit('stepNext')
+    }
+  }
+  swipeDirection.value = null
+  swipeDistance.value = 0
+  touchScrolled = false
+}
+
+watch(replyExpanded, (expanded) => {
+  if (expanded) {
+    swipeDirection.value = null
+    swipeDistance.value = 0
+  }
+})
 
 const ticketStatus = ref<'open' | 'in_progress' | 'waiting' | 'closed'>('open')
 const ticketAssignee = ref('')
@@ -113,6 +231,10 @@ watch(() => props.selectedEmail, (email) => {
   ticketSlaAt.value = toDateTimeLocalValue(email?.agentTicketSlaAt)
   replyExpanded.value = false
   quickReplyText.value = ''
+  nextTick(() => {
+    const viewport = getDetailViewport()
+    if (viewport) viewport.scrollTop = 0
+  })
 }, { immediate: true })
 
 function expandQuickReply(prefill = '') {
@@ -495,73 +617,80 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         >
           <ChevronLeft class="size-[18px]" />
         </button>
-        <span class="mx-1 h-4 w-px bg-border lg:hidden" />
+        <span class="mx-1 hidden h-4 w-px bg-border lg:hidden" />
 
-        <button
-          type="button"
-          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
-          title="归档 (E)"
-          aria-label="归档"
-          :disabled="!props.selectedEmail"
-          @click="emit('archive')"
-        >
-          <Archive class="size-4" />
-        </button>
-        <button
-          type="button"
-          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-red-500/10 hover:text-red-600 disabled:opacity-40"
-          title="删除"
-          aria-label="删除"
-          :disabled="!props.selectedEmail"
-          @click="emit('delete')"
-        >
-          <Trash2 class="size-4" />
-        </button>
-        <button
-          type="button"
-          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
-          :title="props.selectedEmail?.isRead ? '标为未读 (U)' : '已标为未读'"
-          :aria-label="props.selectedEmail?.isRead ? '标为未读' : '已标为未读'"
-          :disabled="!props.selectedEmail?.isRead"
-          @click="emit('markUnread')"
-        >
-          <MailOpen class="size-4" />
-        </button>
+        <div class="hidden items-center gap-0.5 lg:flex">
+          <AppTooltip content="归档 (E)">
+            <button
+              type="button"
+              class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+              aria-label="归档"
+              :disabled="!props.selectedEmail"
+              @click="emit('archive')"
+            >
+              <Archive class="size-4" />
+            </button>
+          </AppTooltip>
+          <AppTooltip content="删除">
+            <button
+              type="button"
+              class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-red-500/10 hover:text-red-600 disabled:opacity-40"
+              aria-label="删除"
+              :disabled="!props.selectedEmail"
+              @click="emit('delete')"
+            >
+              <Trash2 class="size-4" />
+            </button>
+          </AppTooltip>
+          <AppTooltip :content="props.selectedEmail?.isRead ? '标为未读 (U)' : '已标为未读'">
+            <button
+              type="button"
+              class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+              :aria-label="props.selectedEmail?.isRead ? '标为未读' : '已标为未读'"
+              :disabled="!props.selectedEmail?.isRead"
+              @click="emit('markUnread')"
+            >
+              <MailOpen class="size-4" />
+            </button>
+          </AppTooltip>
 
-        <span class="mx-1.5 h-4 w-px bg-border" />
+          <span class="mx-1.5 h-4 w-px bg-border" />
 
-        <button
-          type="button"
-          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
-          :title="props.selectedEmail?.isFlagged ? '取消星标 (S)' : '星标 (S)'"
-          :aria-label="props.selectedEmail?.isFlagged ? '取消星标' : '星标'"
-          :disabled="!props.selectedEmail"
-          @click="emit('toggleFlag')"
-        >
-          <Star class="size-4" :class="props.selectedEmail?.isFlagged ? 'fill-amber-500 text-amber-500' : ''" />
-        </button>
-        <button
-          type="button"
-          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
-          title="快捷回复 (R)"
-          aria-label="回复"
-          :disabled="!props.selectedEmail"
-          @click="expandQuickReply()"
-        >
-          <Reply class="size-4" />
-        </button>
-        <a
-          v-if="props.selectedEmail"
-          :href="`/api/emails/${props.selectedEmail.id}/eml`"
-          download
-          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
-          title="导出 .eml 原文"
-          aria-label="导出 .eml"
-        >
-          <Download class="size-4" />
-        </a>
+          <AppTooltip :content="props.selectedEmail?.isFlagged ? '取消星标 (S)' : '星标 (S)'">
+            <button
+              type="button"
+              class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+              :aria-label="props.selectedEmail?.isFlagged ? '取消星标' : '星标'"
+              :disabled="!props.selectedEmail"
+              @click="emit('toggleFlag')"
+            >
+              <Star class="size-4" :class="props.selectedEmail?.isFlagged ? 'fill-amber-500 text-amber-500' : ''" />
+            </button>
+          </AppTooltip>
+          <AppTooltip content="快捷回复 (R)">
+            <button
+              type="button"
+              class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+              aria-label="回复"
+              :disabled="!props.selectedEmail"
+              @click="expandQuickReply()"
+            >
+              <Reply class="size-4" />
+            </button>
+          </AppTooltip>
+          <AppTooltip v-if="props.selectedEmail" content="导出 .eml 原文">
+            <a
+              :href="`/api/emails/${props.selectedEmail.id}/eml`"
+              download
+              class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+              aria-label="导出 .eml"
+            >
+              <Download class="size-4" />
+            </a>
+          </AppTooltip>
 
-        <span class="mx-1 h-4 w-px bg-border" />
+          <span class="mx-1 h-4 w-px bg-border" />
+        </div>
 
         <button
           type="button"
@@ -589,31 +718,61 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 
       <div class="flex items-center gap-1">
         <Loader2 v-if="props.detailPending && props.selectedEmail && !props.emailBodyHtml && !('bodyText' in props.selectedEmail && props.selectedEmail.bodyText)" class="mr-2 size-3.5 animate-spin text-muted-foreground" />
-        <button
-          type="button"
-          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
-          title="上一封 (K)"
-          aria-label="上一封"
-          @click="emit('stepPrev')"
-        >
-          <ChevronUp class="size-4" />
-        </button>
-        <button
-          type="button"
-          class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
-          title="下一封 (J)"
-          aria-label="下一封"
-          @click="emit('stepNext')"
-        >
-          <ChevronDown class="size-4" />
-        </button>
+        <AppTooltip content="上一封 (K)">
+          <button
+            type="button"
+            class="hidden size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:inline-flex"
+            aria-label="上一封"
+            @click="emit('stepPrev')"
+          >
+            <ChevronUp class="size-4" />
+          </button>
+        </AppTooltip>
+        <AppTooltip content="下一封 (J)">
+          <button
+            type="button"
+            class="hidden size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:inline-flex"
+            aria-label="下一封"
+            @click="emit('stepNext')"
+          >
+            <ChevronDown class="size-4" />
+          </button>
+        </AppTooltip>
       </div>
     </header>
 
-    <!-- Editorial Reading Canvas -->
-    <ScrollArea class="min-h-0 flex-1">
-      <div v-if="props.selectedEmail" class="mx-auto max-w-[700px] px-5 pb-28 pt-6 lg:px-10 lg:pt-9">
-        <h1 class="mb-5 text-balance text-[20px] font-semibold leading-snug tracking-tight text-foreground lg:text-[22px]">
+    <!-- Editorial Reading Canvas (with Mobile Vertical Swipe Prev/Next) -->
+    <div
+      ref="detailScrollHost"
+      class="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+      @touchstart.passive="handleDetailTouchStart"
+      @touchmove.passive="handleDetailTouchMove"
+      @touchend="handleDetailTouchEnd"
+      @touchcancel="handleDetailTouchEnd"
+    >
+      <!-- Top Pull-to-Prev Indicator (Mobile) -->
+      <div
+        v-if="swipeDirection === 'prev' && swipeDistance > 0"
+        class="pointer-events-none absolute inset-x-0 top-2 z-20 flex justify-center lg:hidden"
+      >
+        <span
+          class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11.5px] font-medium shadow-sm transition-colors"
+          :class="swipeDistance >= SWIPE_THRESHOLD
+            ? 'border-primary bg-primary text-primary-foreground'
+            : 'border-border bg-[var(--lumina-sheet)] text-muted-foreground'"
+        >
+          <ChevronUp class="size-3.5" />
+          {{ swipeDistance >= SWIPE_THRESHOLD ? '松手切换到上一封' : '继续下拉切换上一封' }}
+        </span>
+      </div>
+
+      <ScrollArea class="min-h-0 flex-1">
+        <div
+          v-if="props.selectedEmail"
+          class="mx-auto max-w-[700px] px-5 pt-6 lg:px-10 lg:pb-28 lg:pt-9"
+          :class="replyExpanded ? 'pb-6' : 'pb-10'"
+        >
+          <h1 class="font-puhuiti mb-5 text-balance text-[20px] font-semibold leading-snug tracking-tight text-foreground lg:text-[22px]">
           {{ props.selectedEmail.subject || '(无主题)' }}
         </h1>
 
@@ -900,9 +1059,111 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
       </div>
     </ScrollArea>
 
-    <!-- Whisper Floating Inline Reply Dock -->
-    <div v-if="props.selectedEmail" class="pointer-events-none absolute inset-x-3 bottom-3.5 z-20 flex justify-center lg:inset-x-8 lg:bottom-4">
-      <div class="lumina-glass-pill pointer-events-auto w-full max-w-[680px] overflow-hidden rounded-[14px] transition-all">
+      <!-- Bottom Pull-to-Next Indicator (Mobile) -->
+      <div
+        v-if="swipeDirection === 'next' && swipeDistance > 0"
+        class="pointer-events-none absolute inset-x-0 bottom-16 z-20 flex justify-center lg:hidden"
+      >
+        <span
+          class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11.5px] font-medium shadow-sm transition-colors"
+          :class="swipeDistance >= SWIPE_THRESHOLD
+            ? 'border-primary bg-primary text-primary-foreground'
+            : 'border-border bg-[var(--lumina-sheet)] text-muted-foreground'"
+        >
+          <ChevronDown class="size-3.5" />
+          {{ swipeDistance >= SWIPE_THRESHOLD ? '松手切换到下一封' : '继续上拉切换下一封' }}
+        </span>
+      </div>
+    </div>
+
+    <!-- Mobile Bottom Action Bar (All key actions within thumb reach) -->
+    <div
+      v-if="props.selectedEmail && !replyExpanded"
+      class="flex shrink-0 items-center justify-between gap-1 border-t border-border/70 bg-[var(--lumina-sheet)] px-2 pb-[max(8px,env(safe-area-inset-bottom))] pt-2 lg:hidden"
+    >
+      <div class="flex flex-1 items-center justify-around gap-0.5">
+        <button
+          type="button"
+          class="flex flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10.5px] text-muted-foreground transition-colors active:bg-black/[0.06] dark:active:bg-white/[0.08]"
+          @click="emit('toggleFlag')"
+        >
+          <Star class="size-[18px]" :class="props.selectedEmail.isFlagged ? 'fill-amber-500 text-amber-500' : ''" />
+          <span>星标</span>
+        </button>
+        <button
+          type="button"
+          class="flex flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10.5px] text-muted-foreground transition-colors active:bg-black/[0.06] dark:active:bg-white/[0.08]"
+          @click="expandQuickReply()"
+        >
+          <Reply class="size-[18px]" />
+          <span>回复</span>
+        </button>
+        <button
+          type="button"
+          class="flex flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10.5px] text-muted-foreground transition-colors disabled:opacity-40 active:bg-black/[0.06] dark:active:bg-white/[0.08]"
+          :disabled="!props.selectedEmail.isRead"
+          @click="emit('markUnread')"
+        >
+          <MailOpen class="size-[18px]" />
+          <span>未读</span>
+        </button>
+        <button
+          type="button"
+          class="flex flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10.5px] text-muted-foreground transition-colors active:bg-black/[0.06] dark:active:bg-white/[0.08]"
+          @click="emit('archive')"
+        >
+          <Archive class="size-[18px]" />
+          <span>归档</span>
+        </button>
+        <button
+          type="button"
+          class="flex flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10.5px] text-red-600 transition-colors active:bg-red-500/10 dark:text-red-400"
+          @click="emit('delete')"
+        >
+          <Trash2 class="size-[18px]" />
+          <span>删除</span>
+        </button>
+      </div>
+
+      <!-- Prev / Next buttons in bottom bar when vertical swipe is turned off -->
+      <div
+        v-if="!mobileSwipeNav"
+        class="flex shrink-0 items-center gap-0.5 border-l border-border/70 pl-1"
+      >
+        <button
+          type="button"
+          class="inline-flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors active:bg-black/[0.06] active:text-foreground dark:active:bg-white/[0.08]"
+          aria-label="上一封"
+          @click="emit('stepPrev')"
+        >
+          <ChevronUp class="size-[18px]" />
+        </button>
+        <button
+          type="button"
+          class="inline-flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors active:bg-black/[0.06] active:text-foreground dark:active:bg-white/[0.08]"
+          aria-label="下一封"
+          @click="emit('stepNext')"
+        >
+          <ChevronDown class="size-[18px]" />
+        </button>
+      </div>
+    </div>
+
+    <!-- Whisper Floating Inline Reply Dock (Desktop floating, Mobile flex split half-screen so original mail is never covered) -->
+    <div
+      v-if="props.selectedEmail"
+      class="z-20 justify-center lg:pointer-events-none lg:absolute lg:inset-x-8 lg:bottom-4"
+      :class="replyExpanded ? 'flex shrink-0' : 'hidden lg:flex'"
+    >
+      <div
+        class="pointer-events-auto w-full overflow-hidden transition-[height] duration-150 lg:lumina-glass-pill lg:max-w-[680px] lg:rounded-[14px]"
+        :class="replyExpanded
+          ? [
+              'flex flex-col rounded-t-2xl border-t border-border bg-[var(--lumina-sheet)] shadow-[0_-8px_24px_-8px_rgba(0,0,0,0.12)] pb-[env(safe-area-inset-bottom)] lg:block lg:h-auto lg:rounded-[14px] lg:border lg:pb-0',
+              isKeyboardOpen ? 'h-[196px]' : 'h-[42dvh]',
+            ]
+          : 'lumina-glass-pill rounded-[14px]'"
+      >
         <div
           v-if="!replyExpanded"
           class="flex h-[46px] cursor-text items-center justify-between gap-3 pl-4 pr-2"
@@ -929,38 +1190,65 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           </div>
         </div>
 
-        <div v-else class="flex flex-col gap-2.5 p-3">
-          <div class="flex flex-wrap items-center gap-1.5 px-1">
-            <span class="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+        <div v-else class="flex min-h-0 flex-1 flex-col gap-2 px-3.5 py-2.5 lg:gap-2.5 lg:p-3">
+          <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 pb-1.5 lg:hidden">
+            <span class="min-w-0 truncate text-xs font-medium text-foreground">
+              回复 {{ props.selectedEmail.fromName || props.selectedEmail.fromAddress }}
+            </span>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                class="rounded-md border border-border/80 bg-[var(--lumina-sheet-subtle)] px-2 py-0.5 text-[11px] font-medium text-foreground"
+                @click="emit('reply', quickReplyText)"
+              >
+                完整编辑器
+              </button>
+              <button
+                type="button"
+                class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
+                aria-label="收起回复"
+                @click="replyExpanded = false"
+              >
+                <X class="size-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-1.5 overflow-x-auto px-0.5">
+            <span class="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
               <Sparkles class="size-3 text-amber-600 dark:text-amber-400" />
-              AI 帮我回：
+              AI 帮我回
             </span>
             <button
-              v-for="preset in ['礼貌确认收到，表示会尽快处理', '询问最新进展和预计完成时间', '委婉拒绝并说明暂时无法安排']"
-              :key="preset"
+              v-for="preset in [
+                { label: '确认收到', prompt: '礼貌确认收到，表示会尽快处理' },
+                { label: '询问进展', prompt: '询问最新进展和预计完成时间' },
+                { label: '委婉拒绝', prompt: '委婉拒绝并说明暂时无法安排' },
+              ]"
+              :key="preset.label"
               type="button"
-              class="rounded-full border border-border/70 bg-[var(--lumina-sheet-subtle)] px-2.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground disabled:opacity-40"
+              class="shrink-0 whitespace-nowrap rounded-full border border-border/70 bg-[var(--lumina-sheet-subtle)] px-2.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground disabled:opacity-40"
               :disabled="aiReplyLoading"
-              @click="runAiReply(preset)"
+              @click="runAiReply(preset.prompt)"
             >
-              {{ preset.slice(0, 6) }}
+              {{ preset.label }}
             </button>
-            <Loader2 v-if="aiReplyLoading" class="size-3 animate-spin text-muted-foreground" />
-            <span v-if="aiReplyError" class="text-[11px] text-destructive">{{ aiReplyError }}</span>
+            <Loader2 v-if="aiReplyLoading" class="size-3 shrink-0 animate-spin text-muted-foreground" />
+            <span v-if="aiReplyError" class="shrink-0 text-[11px] text-destructive">{{ aiReplyError }}</span>
           </div>
           <textarea
             ref="quickReplyInputRef"
             v-model="quickReplyText"
-            class="min-h-[78px] w-full resize-none bg-transparent px-1 text-[13.5px] leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none"
-            placeholder="输入回复内容，按 ⌘+Enter / Ctrl+Enter 发送..."
+            class="min-h-[56px] w-full flex-1 resize-none bg-transparent px-1 text-[14px] leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none lg:min-h-[84px] lg:flex-none lg:text-[13.5px]"
+            :placeholder="isMobileViewport ? '输入回复内容...' : '输入回复内容，按 ⌘+Enter / Ctrl+Enter 发送...'"
             @keydown.meta.enter.prevent="submitQuickReply"
             @keydown.ctrl.enter.prevent="submitQuickReply"
             @keydown.esc.stop="replyExpanded = false"
           />
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex shrink-0 items-center justify-end gap-2 lg:justify-between">
             <button
               type="button"
-              class="h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+              class="hidden h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:inline-flex lg:items-center"
               @click="replyExpanded = false"
             >
               收起
@@ -968,8 +1256,8 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             <div class="flex items-center gap-2">
               <button
                 type="button"
-                class="h-8 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
-                @click="emit('reply')"
+                class="hidden h-8 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:inline-flex lg:items-center"
+                @click="emit('reply', quickReplyText)"
               >
                 完整编辑器
               </button>

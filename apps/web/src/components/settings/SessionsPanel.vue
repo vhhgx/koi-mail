@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { showToast } from '~/composables/useToast'
+
 type AdminSession = {
   id: string
   userId: string
@@ -19,6 +21,12 @@ type AdminSession = {
 }
 
 const notice = ref('')
+watch(notice, (value) => {
+  if (value) {
+    showToast(value)
+    notice.value = ''
+  }
+})
 const includeRevoked = ref(false)
 const { data, pending, refresh } = useFetch<{ sessions: AdminSession[] }>('/api/admin/sessions', {
   query: computed(() => ({ includeRevoked: includeRevoked.value ? 'true' : 'false' })),
@@ -60,10 +68,6 @@ function getErrorMessage(error: unknown) {
 
 <template>
   <div class="flex flex-col gap-5">
-    <div v-if="notice" class="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-700 dark:text-blue-300">
-      {{ notice }}
-    </div>
-
     <div class="flex flex-wrap items-center justify-between gap-3">
       <button
         type="button"

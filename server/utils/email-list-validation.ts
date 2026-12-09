@@ -1,13 +1,14 @@
 import { createApiError } from './route-errors.js'
 
-const ALLOWED_EMAIL_VIEWS = new Set(['new', 'all', 'history', 'starred', 'sent'])
-const DEFAULT_EMAIL_LIST_LIMIT = 100
+const ALLOWED_EMAIL_VIEWS = new Set(['new', 'all', 'history', 'starred', 'sent', 'archive'])
+const DEFAULT_EMAIL_LIST_LIMIT = 50
 const MAX_EMAIL_LIST_LIMIT = 200
+const MAX_EMAIL_LIST_OFFSET = 100_000
 const MAX_SEARCH_LENGTH = 120
 const ALLOWED_TICKET_STATUSES = new Set(['open', 'in_progress', 'waiting', 'closed'])
 const ALLOWED_SORTS = new Set(['date_desc', 'sla_asc', 'sla_desc'])
 
-export type EmailListView = 'new' | 'all' | 'history' | 'starred' | 'sent'
+export type EmailListView = 'new' | 'all' | 'history' | 'starred' | 'sent' | 'archive'
 
 export type NormalizedEmailListQuery = {
   view: EmailListView
@@ -25,6 +26,7 @@ export type NormalizedEmailListQuery = {
   assignedOnly?: boolean
   sort: 'date_desc' | 'sla_asc' | 'sla_desc'
   take: number
+  offset: number
 }
 
 type EmailListQuery = {
@@ -43,6 +45,7 @@ type EmailListQuery = {
   assignedOnly?: unknown
   sort?: unknown
   limit?: unknown
+  offset?: unknown
 }
 
 export function normalizeEmailListQuery(query: EmailListQuery): NormalizedEmailListQuery {
@@ -61,6 +64,7 @@ export function normalizeEmailListQuery(query: EmailListQuery): NormalizedEmailL
   const assignedOnly = normalizeBoolean(query.assignedOnly, 'assignedOnly')
   const sort = normalizeSort(query.sort)
   const take = normalizeLimit(query.limit)
+  const offset = normalizeOffset(query.offset)
 
   if (dateFrom && dateTo && dateFrom > dateTo) {
     throw createApiError(400, 'EMAIL_DATE_RANGE_INVALID', '开始日期不能晚于结束日期')
@@ -82,6 +86,7 @@ export function normalizeEmailListQuery(query: EmailListQuery): NormalizedEmailL
     assignedOnly,
     sort,
     take,
+    offset,
   }
 }
 
@@ -90,7 +95,7 @@ function normalizeView(value: unknown): EmailListView {
   const view = singleString(value, 'view')
 
   if (!ALLOWED_EMAIL_VIEWS.has(view)) {
-    throw createApiError(400, 'EMAIL_VIEW_INVALID', '邮件视图必须是 new、all、history、starred 或 sent')
+    throw createApiError(400, 'EMAIL_VIEW_INVALID', '邮件视图必须是 new、all、history、starred、sent 或 archive')
   }
 
   return view as EmailListView
@@ -149,6 +154,22 @@ function normalizeLimit(value: unknown) {
   }
 
   return limit
+}
+
+function normalizeOffset(value: unknown) {
+  if (typeof value === 'undefined' || value === null || value === '') return 0
+
+  const rawOffset = singleString(value, 'offset')
+  if (!/^\d+$/.test(rawOffset)) {
+    throw createApiError(400, 'OFFSET_INVALID', '偏移量必须是非负整数')
+  }
+
+  const offset = Number(rawOffset)
+  if (!Number.isInteger(offset) || offset < 0 || offset > MAX_EMAIL_LIST_OFFSET) {
+    throw createApiError(400, 'OFFSET_INVALID', `偏移量必须在 0 到 ${MAX_EMAIL_LIST_OFFSET} 之间`, { min: 0, max: MAX_EMAIL_LIST_OFFSET })
+  }
+
+  return offset
 }
 
 function normalizeDate(value: unknown, field: string) {

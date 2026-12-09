@@ -28,3 +28,10 @@ prisma/*.db
 prisma/*.db-*
 prisma/*.db.*
 prisma/prisma/
+
+# Local scratch scripts and secret backups (never commit credentials)
+packages/agent-cli/*tmp*
+packages/agent-cli/*-backup.txt
+scripts-tmp-*.mjs
+*-password-backup.txt
+password-hash-backup.txt

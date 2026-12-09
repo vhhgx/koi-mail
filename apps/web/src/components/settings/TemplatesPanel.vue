@@ -14,7 +14,6 @@ const props = defineProps<{
   accounts: AccountSummary[]
   signatures: MailSignatureItem[]
   templates: MailTemplateItem[]
-  notice: string
 }>()
 
 const emit = defineEmits<{
@@ -52,10 +51,6 @@ function submitTemplate() {
 
 <template>
   <section class="flex flex-col gap-5">
-    <div v-if="props.notice" class="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-700 dark:text-blue-300">
-      {{ props.notice }}
-    </div>
-
     <!-- 1. Full-Width Create Signature View -->
     <template v-if="createMode === 'signature'">
       <div>

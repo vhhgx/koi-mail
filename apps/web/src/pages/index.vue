@@ -1,22 +1,39 @@
 <script setup lang="ts">
 import { useDark, useToggle } from '@vueuse/core'
-import { defineAsyncComponent } from 'vue'
+import { defineAsyncComponent, h } from 'vue'
 import type { AiDigestRequest } from '~/components/mail/AiDigestModal.vue'
+import { confirmDialog } from '~/composables/useConfirmDialog'
+import { showToast } from '~/composables/useToast'
 
-const LazySettingsPanel = defineAsyncComponent(() => import('~/components/settings/SettingsPanel.vue'))
+const loadSettingsPanel = () => import('~/components/settings/SettingsPanel.vue')
+const LazySettingsPanel = defineAsyncComponent({
+  loader: loadSettingsPanel,
+  delay: 0,
+  loadingComponent: {
+    render() {
+      return h('div', { class: 'flex h-full items-center justify-center text-xs text-muted-foreground' }, '正在打开偏好设置...')
+    },
+  },
+})
 const router = useRouter()
 
 const mobilePane = ref<'list' | 'detail'>('list')
 const mobileDrawerOpen = ref(false)
 const sidebarCollapsed = ref(false)
 const showSettingsModal = ref(false)
+const settingsInitialAccountId = ref<string | null>(null)
+const settingsInitialAccountView = ref<'list' | 'detail' | 'connect' | null>(null)
+const settingsInitialAccountTab = ref<'config' | 'sync' | 'diagnostics' | null>(null)
 const showAiDigestModal = ref(false)
 const aiDigestRequest = ref<AiDigestRequest | null>(null)
-const toastMessage = ref('')
-let toastTimer: number | null = null
 
-const mailListRef = ref<{ focusSearch?: () => void } | null>(null)
+const mailListRef = ref<{
+  focusSearch?: () => void
+  getScrollTop?: () => number
+  setScrollTop?: (top: number) => void
+} | null>(null)
 const mailDetailRef = ref<{ focusReply?: () => void } | null>(null)
+let savedListScrollTop = 0
 
 const isDark = useDark()
 const toggleDark = useToggle(isDark)
@@ -37,6 +54,12 @@ const {
   isSyncing,
   accountsPending,
   emailsPending,
+  hasMoreEmails,
+  isLoadingMoreEmails,
+  isMarkingAllRead,
+  loadMoreEmails,
+  markAllRead,
+  refreshMailboxState,
   detailPending,
   isRefreshingBootCache,
   accounts,
@@ -72,14 +95,6 @@ const {
   resetAdvancedFilters,
 } = useMailbox()
 
-function showToast(message: string) {
-  toastMessage.value = message
-  if (toastTimer) window.clearTimeout(toastTimer)
-  toastTimer = window.setTimeout(() => {
-    toastMessage.value = ''
-  }, 2200)
-}
-
 function toggleSidebar() {
   sidebarCollapsed.value = !sidebarCollapsed.value
   try {
@@ -95,7 +110,22 @@ function pushOverlayHistory(layer: HistoryOverlayLayer) {
     ? window.history.state as Record<string, unknown>
     : {}
   if (currentState.luminaLayer === layer) return
-  window.history.pushState({ ...currentState, luminaLayer: layer }, '')
+  const currentFullPath = `${window.location.pathname}${window.location.search}${window.location.hash}`
+  window.history.pushState(
+    { ...currentState, current: currentFullPath, luminaLayer: layer },
+    '',
+    currentFullPath,
+  )
+}
+
+function restoreListScrollPosition() {
+  const targetTop = savedListScrollTop
+  if (targetTop <= 0) return
+  nextTick(() => {
+    requestAnimationFrame(() => {
+      mailListRef.value?.setScrollTop?.(targetTop)
+    })
+  })
 }
 
 function closeOverlayWithHistory(layer: HistoryOverlayLayer, applyClose: () => void) {
@@ -117,15 +147,64 @@ function handlePopstate() {
   }
   if (mobilePane.value === 'detail') {
     mobilePane.value = 'list'
+    restoreListScrollPosition()
   }
 }
 
 function openSettings() {
   mobileDrawerOpen.value = false
+  settingsInitialAccountId.value = selectedAccountId.value
+  settingsInitialAccountView.value = null
+  settingsInitialAccountTab.value = null
   if (!showSettingsModal.value) {
     showSettingsModal.value = true
     pushOverlayHistory('settings')
   }
+}
+
+function openAddAccountModal() {
+  mobileDrawerOpen.value = false
+  settingsInitialAccountId.value = selectedAccountId.value
+  settingsInitialAccountView.value = 'connect'
+  settingsInitialAccountTab.value = null
+  if (!showSettingsModal.value) {
+    showSettingsModal.value = true
+    pushOverlayHistory('settings')
+  }
+}
+
+function openAccountDiagnostics(accountId: string) {
+  mobileDrawerOpen.value = false
+  settingsInitialAccountId.value = accountId
+  settingsInitialAccountView.value = 'detail'
+  settingsInitialAccountTab.value = 'diagnostics'
+  if (!showSettingsModal.value) {
+    showSettingsModal.value = true
+    pushOverlayHistory('settings')
+  }
+}
+
+async function handleMarkAllRead() {
+  const scopeLabel = mailboxView.value === 'history'
+    ? (selectedAccount.value?.alias?.trim() || selectedAccount.value?.email || '当前邮箱')
+    : mailboxView.value === 'new'
+      ? '新邮件'
+      : mailboxView.value === 'starred'
+        ? '星标邮件'
+        : mailboxView.value === 'archive'
+          ? '归档邮件'
+          : '全部邮箱'
+  const confirmed = await confirmDialog({
+    title: '全部标为已读',
+    description: `确定将「${scopeLabel}」中的未读邮件全部标为已读，并同步回邮箱服务器吗？`,
+    confirmText: '确认全部已读',
+    cancelText: '取消',
+  })
+  if (!confirmed) {
+    return
+  }
+  const msg = await markAllRead()
+  if (msg) showToast(msg)
 }
 
 function closeSettings() {
@@ -149,6 +228,7 @@ function handleSidebarSelectView() {
 
 async function openEmail(email: Parameters<typeof selectEmail>[0]) {
   if (mobilePane.value !== 'detail') {
+    savedListScrollTop = mailListRef.value?.getScrollTop?.() ?? 0
     mobilePane.value = 'detail'
     pushOverlayHistory('detail')
   }
@@ -158,7 +238,31 @@ async function openEmail(email: Parameters<typeof selectEmail>[0]) {
 function backToList() {
   closeOverlayWithHistory('detail', () => {
     mobilePane.value = 'list'
+    restoreListScrollPosition()
   })
+}
+
+async function handleDeleteSelectedEmail() {
+  const email = selectedEmail.value
+  if (!email) return
+  const confirmed = await confirmDialog({
+    title: '删除邮件',
+    description: `确定删除「${email.subject || '(无主题)'}」吗？`,
+    confirmText: '确认删除',
+    cancelText: '取消',
+    variant: 'destructive',
+  })
+  if (!confirmed) return
+  await updateSelectedEmail({ isDeleted: true })
+  showToast('邮件已删除')
+  if (mobilePane.value === 'detail') {
+    backToList()
+  }
+}
+
+async function handlePullRefresh() {
+  await syncAllMailboxes()
+  showToast('已同步最新邮件')
 }
 
 function openAiReview() {
@@ -200,6 +304,7 @@ function draftFromAiMarkdown(payload: { subject: string; bodyText: string }) {
     query: {
       ...(selectedAccountId.value ? { accountId: selectedAccountId.value } : {}),
       aiDraft: '1',
+      returnTo: router.currentRoute.value.fullPath,
     },
   })
 }
@@ -302,12 +407,14 @@ onMounted(() => {
   } catch {}
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('popstate', handlePopstate)
+  window.setTimeout(() => {
+    void loadSettingsPanel().catch(() => undefined)
+  }, 800)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('popstate', handlePopstate)
-  if (toastTimer) window.clearTimeout(toastTimer)
 })
 </script>
 
@@ -337,6 +444,8 @@ onBeforeUnmount(() => {
       @toggle-dark="toggleDark"
       @toggle-collapse="toggleSidebar"
       @open-settings="openSettings"
+      @open-account-diagnostics="openAccountDiagnostics"
+      @add-account="openAddAccountModal"
       @close-navigation="closeMobileDrawer"
       @select-view="handleSidebarSelectView"
       @open-ai-review="openAiReview"
@@ -361,6 +470,10 @@ onBeforeUnmount(() => {
           :selected-batch-email-ids="selectedBatchEmailIds"
           :accounts-pending="accountsPending"
           :emails-pending="emailsPending"
+          :has-more-emails="hasMoreEmails"
+          :is-loading-more-emails="isLoadingMoreEmails"
+          :is-marking-all-read="isMarkingAllRead"
+          :is-syncing="isSyncing"
           :is-refreshing-boot-cache="isRefreshingBootCache"
           :sidebar-collapsed="sidebarCollapsed"
           :group-by-sender="groupBySender"
@@ -382,6 +495,9 @@ onBeforeUnmount(() => {
           @select-sender="selectedSenderAddress = $event"
           @ai-digest-selection="openAiDigestSelection"
           @ai-digest-sender="openAiDigestSender"
+          @load-more="loadMoreEmails"
+          @mark-all-read="handleMarkAllRead"
+          @pull-refresh="handlePullRefresh"
         />
       </div>
 
@@ -400,7 +516,7 @@ onBeforeUnmount(() => {
           @mark-unread="markUnread"
           @reply="replyToSelectedEmail"
           @archive="archiveEmail"
-          @delete="updateSelectedEmail({ isDeleted: true })"
+          @delete="handleDeleteSelectedEmail"
           @load-remote-images="loadRemoteImagesForSelectedEmail"
           @always-load-remote-images="alwaysLoadRemoteImagesForSelectedEmail"
           @select-related-email="selectEmail"
@@ -418,10 +534,14 @@ onBeforeUnmount(() => {
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-0 backdrop-blur-[8px] lg:p-6"
       @click.self="closeSettings"
     >
-      <div class="h-dvh w-full overflow-hidden bg-[var(--lumina-sheet)] lg:h-[660px] lg:max-h-[calc(100dvh-48px)] lg:w-[960px] lg:max-w-full lg:rounded-[18px] lg:shadow-[var(--lumina-shadow-modal)]">
+      <div class="h-dvh w-full overflow-hidden bg-[var(--lumina-sheet)] lg:h-[660px] lg:max-h-[calc(100dvh/var(--lumina-font-scale,1)-48px)] lg:w-[960px] lg:max-w-full lg:rounded-[18px] lg:shadow-[var(--lumina-shadow-modal)]">
         <LazySettingsPanel
           embedded
-          :initial-account-id="selectedAccountId"
+          :initial-accounts="accounts"
+          :initial-account-id="settingsInitialAccountId ?? selectedAccountId"
+          :initial-account-view="settingsInitialAccountView"
+          :initial-account-tab="settingsInitialAccountTab"
+          @accounts-changed="refreshMailboxState"
           @close="closeSettings"
         />
       </div>
@@ -434,22 +554,5 @@ onBeforeUnmount(() => {
       @close="showAiDigestModal = false"
       @draft-from-markdown="draftFromAiMarkdown"
     />
-
-    <!-- Subtle Floating Toast -->
-    <Transition
-      enter-active-class="transition duration-200 ease-out"
-      enter-from-class="translate-y-2 opacity-0"
-      enter-to-class="translate-y-0 opacity-100"
-      leave-active-class="transition duration-150 ease-in"
-      leave-from-class="translate-y-0 opacity-100"
-      leave-to-class="translate-y-2 opacity-0"
-    >
-      <div
-        v-if="toastMessage"
-        class="fixed bottom-6 left-1/2 z-[120] -translate-x-1/2 rounded-full bg-primary px-4 py-2 text-xs font-medium text-primary-foreground shadow-lg"
-      >
-        {{ toastMessage }}
-      </div>
-    </Transition>
   </div>
 </template>

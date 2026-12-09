@@ -4,6 +4,8 @@ export type AccountSummary = {
   provider: string
   authType?: string
   displayName?: string | null
+  alias?: string | null
+  color?: string | null
   status?: string
   lastError?: string | null
   host?: string | null
@@ -111,6 +113,9 @@ export type EmailListItem = {
     email: string
     provider: string
     displayName?: string | null
+    alias?: string | null
+    color?: string | null
+    host?: string | null
     isAgentDedicated?: boolean
   }
 }
@@ -136,6 +141,8 @@ export type AccountsResponse = {
 export type AccountConnectionForm = {
   email: string
   displayName: string
+  alias: string
+  color: string
   provider: string
   host: string
   port: number
@@ -150,6 +157,8 @@ export type AccountConnectionForm = {
 
 export type AccountSettingsForm = {
   displayName: string
+  alias: string
+  color: string
   provider: string
   host: string
   port: number
@@ -170,6 +179,8 @@ export type AccountSettingsForm = {
 
 export type EmailsResponse = {
   emails: EmailListItem[]
+  hasMore?: boolean
+  nextOffset?: number
 }
 
 export type EmailDetailResponse = {

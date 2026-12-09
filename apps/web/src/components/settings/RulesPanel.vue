@@ -19,7 +19,6 @@ const props = defineProps<{
   accounts: AccountSummary[]
   rules: MailRuleItem[]
   executions: MailRuleExecutionItem[]
-  notice: string
 }>()
 
 const emit = defineEmits<{
@@ -66,10 +65,6 @@ function actionText(rule: MailRuleItem) {
 
 <template>
   <section class="flex flex-col gap-5">
-    <div v-if="props.notice" class="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-700 dark:text-blue-300">
-      {{ props.notice }}
-    </div>
-
     <!-- Drill-in Create Form -->
     <template v-if="showCreate">
       <div>

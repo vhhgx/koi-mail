@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent } from 'vue'
 import { AlertCircle, ArrowLeft, CheckCircle2, Clock, Loader2, PanelRight, X } from 'lucide-vue-next'
+import { showToast } from '~/composables/useToast'
 
 const LazySettingsPanel = defineAsyncComponent(() => import('~/components/settings/SettingsPanel.vue'))
 
@@ -43,13 +44,13 @@ const {
   refreshTemplates,
 } = useCompose()
 
+const route = useRoute()
+const router = useRouter()
 const sideTab = ref<'drafts' | 'sent'>('drafts')
 const showDesktopSidePane = ref(true)
 const showMobileSidePane = ref(false)
 const showSettingsModal = ref(false)
 const settingsInitialSection = ref<'accounts' | 'templates'>('accounts')
-const toastVisible = ref(false)
-let toastTimer: ReturnType<typeof setTimeout> | null = null
 
 function openSettingsModal(section: 'accounts' | 'templates') {
   settingsInitialSection.value = section
@@ -62,33 +63,26 @@ function closeSettingsModal() {
 }
 
 watch(operationNotice, (next) => {
-  if (toastTimer) {
-    clearTimeout(toastTimer)
-    toastTimer = null
+  if (next) {
+    showToast(next)
+    operationNotice.value = ''
   }
-  if (!next) {
-    toastVisible.value = false
+})
+
+function goBackToMailbox() {
+  const returnTo = typeof route.query.returnTo === 'string' ? route.query.returnTo : ''
+  if (returnTo && returnTo.startsWith('/') && !returnTo.startsWith('//')) {
+    void router.push(returnTo)
     return
   }
-  toastVisible.value = true
-  toastTimer = setTimeout(() => {
-    toastVisible.value = false
-    toastTimer = null
-  }, 3200)
-})
-
-onBeforeUnmount(() => {
-  if (toastTimer) {
-    clearTimeout(toastTimer)
+  if (typeof window !== 'undefined') {
+    const historyBack = typeof window.history.state?.back === 'string' ? window.history.state.back : ''
+    if (historyBack && historyBack.startsWith('/') && !historyBack.startsWith('/compose')) {
+      router.back()
+      return
+    }
   }
-})
-
-function dismissToast() {
-  toastVisible.value = false
-  if (toastTimer) {
-    clearTimeout(toastTimer)
-    toastTimer = null
-  }
+  void router.push({ name: 'mailbox' })
 }
 
 function toggleSidePane() {
@@ -119,18 +113,19 @@ function draftStatusClass(status: string) {
 </script>
 
 <template>
-  <div class="lumina-canvas flex h-dvh flex-col overflow-hidden text-foreground">
+  <div class="lumina-canvas flex min-h-dvh flex-col text-foreground xl:h-dvh xl:overflow-hidden">
     <!-- Minimalist Top Navigation Bar -->
     <header class="sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-[var(--lumina-canvas-elevated)]/90 px-4 backdrop-blur-md lg:px-6">
       <div class="flex min-w-0 items-center gap-3">
-        <RouterLink
-          :to="{ name: 'mailbox' }"
+        <button
+          type="button"
           class="inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
-          aria-label="返回邮件"
+          aria-label="返回"
+          @click="goBackToMailbox"
         >
           <ArrowLeft class="size-4" />
-          <span class="hidden sm:inline">返回收件箱</span>
-        </RouterLink>
+          <span class="hidden sm:inline">返回</span>
+        </button>
         <span class="h-4 w-px bg-border" />
         <h1 class="truncate text-[14.5px] font-semibold tracking-tight text-foreground">写邮件</h1>
         <div
@@ -173,35 +168,8 @@ function draftStatusClass(status: string) {
       </div>
     </header>
 
-    <!-- Floating Centered Toast Notification -->
-    <Transition
-      enter-active-class="transition duration-200 ease-out"
-      enter-from-class="-translate-y-2 opacity-0"
-      enter-to-class="translate-y-0 opacity-100"
-      leave-active-class="transition duration-150 ease-in"
-      leave-from-class="translate-y-0 opacity-100"
-      leave-to-class="-translate-y-2 opacity-0"
-    >
-      <div
-        v-if="toastVisible && operationNotice"
-        role="status"
-        aria-live="polite"
-        class="fixed left-1/2 top-16 z-50 flex max-w-[min(90vw,420px)] -translate-x-1/2 items-center gap-2.5 rounded-full border border-border/80 bg-zinc-900/95 px-4 py-2 text-xs text-zinc-50 shadow-lg backdrop-blur-md dark:bg-zinc-100/95 dark:text-zinc-950"
-      >
-        <span class="min-w-0 flex-1 truncate leading-relaxed">{{ operationNotice }}</span>
-        <button
-          type="button"
-          class="shrink-0 rounded-full p-0.5 opacity-70 transition-opacity hover:opacity-100"
-          aria-label="关闭提示"
-          @click="dismissToast"
-        >
-          <X class="size-3.5" />
-        </button>
-      </div>
-    </Transition>
-
     <!-- Main Workspace -->
-    <div class="mx-auto flex min-h-0 w-full max-w-[1320px] flex-1 flex-col gap-3 overflow-hidden p-3 sm:p-5">
+    <div class="mx-auto flex w-full max-w-[1320px] flex-1 flex-col gap-3 p-3 sm:p-5 xl:min-h-0 xl:overflow-hidden">
       <div v-if="recoveryConflict" class="shrink-0 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3.5 text-amber-900 dark:text-amber-200">
         <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div class="min-w-0">
@@ -232,7 +200,7 @@ function draftStatusClass(status: string) {
         </div>
       </div>
 
-      <div class="grid min-h-0 min-w-0 flex-1 gap-4 overflow-hidden" :class="showDesktopSidePane ? 'xl:grid-cols-[minmax(0,1fr)_348px]' : 'mx-auto w-full max-w-[860px]'">
+      <div class="grid min-w-0 flex-1 gap-4 xl:min-h-0 xl:overflow-hidden" :class="showDesktopSidePane ? 'xl:grid-cols-[minmax(0,1fr)_348px]' : 'mx-auto w-full max-w-[860px]'">
         <ComposeForm
           v-model:compose-account-id="composeAccountId"
           v-model:compose="compose"

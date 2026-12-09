@@ -19,8 +19,8 @@ export function createEmptyCompose(): ComposeState {
 const COMPOSE_RECOVERY_KEY = 'lumina-compose-recovery-v1'
 const COMPOSE_RECOVERY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const MAX_ATTACHMENT_COUNT = 20
-const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
-const MAX_TOTAL_ATTACHMENT_BYTES = 50 * 1024 * 1024
+const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
+const MAX_TOTAL_ATTACHMENT_BYTES = 200 * 1024 * 1024
 const MAX_ATTACHMENT_FILENAME_LENGTH = 255
 const MAX_CONCURRENT_ATTACHMENT_UPLOADS = 2
 let attachmentClientIdSequence = 0

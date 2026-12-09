@@ -27,6 +27,8 @@ import { normalizeMailHost } from './mail-host.js'
 type AccountInput = {
   email: string
   displayName?: string
+  alias?: string
+  color?: string
   provider?: string
   authType?: string
   host?: string
@@ -58,6 +60,8 @@ export function serializeAccount(account: Account) {
     email: account.email,
     provider: account.provider,
     displayName: account.displayName,
+    alias: account.alias,
+    color: account.color,
     authType: account.authType,
     status: account.status,
     lastError: account.lastError,
@@ -119,6 +123,8 @@ export async function createPasswordAccount(input: AccountInput) {
   })
   const accountData = {
     displayName: input.displayName,
+    alias: input.alias,
+    color: input.color,
     provider,
     authType: input.authType || 'password',
     status: 'connected',
@@ -1339,6 +1345,75 @@ export async function syncRemoteEmailState(emailId: string, updates: {
 
     return { ok: false, error: message }
   }
+}
+
+export async function markEmailsReadRemoteBatch(
+  entries: Array<{ accountId: string; folder: string; uid: number }>,
+) {
+  const byAccount = new Map<string, Map<string, number[]>>()
+  for (const entry of entries) {
+    if (!entry.uid || entry.uid <= 0) continue
+    let folderMap = byAccount.get(entry.accountId)
+    if (!folderMap) {
+      folderMap = new Map()
+      byAccount.set(entry.accountId, folderMap)
+    }
+    const normalizedFolder = normalizeMailboxPath(entry.folder)
+    const uids = folderMap.get(normalizedFolder) ?? []
+    uids.push(entry.uid)
+    folderMap.set(normalizedFolder, uids)
+  }
+
+  let syncedCount = 0
+  const errors: Array<{ accountId: string; email?: string; error: string }> = []
+
+  for (const [accountId, folderMap] of byAccount.entries()) {
+    const account = await prisma.account.findUnique({ where: { id: accountId } })
+    if (!account || isDemoAccount(account) || account.status === 'disabled' || !account.syncEnabled) {
+      continue
+    }
+
+    let client: ImapFlow | null = null
+    try {
+      client = await createImapClient(account)
+      await client.connect()
+      const imapClient = client as unknown as {
+        messageFlagsAdd: (range: string, flags: string[], options: { uid: boolean }) => Promise<unknown>
+      }
+
+      for (const [folder, rawUids] of folderMap.entries()) {
+        const uniqueUids = [...new Set(rawUids)].sort((a, b) => a - b)
+        if (!uniqueUids.length) continue
+        await client.mailboxOpen(folder)
+        const chunkSize = 200
+        for (let i = 0; i < uniqueUids.length; i += chunkSize) {
+          const chunk = uniqueUids.slice(i, i + chunkSize)
+          await imapClient.messageFlagsAdd(chunk.join(','), ['\\Seen'], { uid: true })
+          syncedCount += chunk.length
+        }
+      }
+
+      await safeCloseImapClient(client)
+      client = null
+    } catch (error) {
+      await safeCloseImapClient(client)
+      client = null
+      const message = error instanceof Error ? error.message : 'Remote mark-all-read failed'
+      errors.push({ accountId, email: account.email, error: message })
+      await prisma.syncLog.create({
+        data: {
+          accountId,
+          mode: 'state',
+          status: 'error',
+          message,
+          startedAt: new Date(),
+          endedAt: new Date(),
+        },
+      }).catch(() => undefined)
+    }
+  }
+
+  return { syncedCount, errors }
 }
 
 function normalizeMailboxPath(folder?: string | null) {

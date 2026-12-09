@@ -31,7 +31,7 @@ const DEFAULT_SETTINGS: SystemSettings = {
   maxBodyTextChars: 200_000,
   maxBodyHtmlChars: 500_000,
   largeAttachmentConfirmBytes: 10 * 1024 * 1024,
-  maxAttachmentDownloadBytes: 50 * 1024 * 1024,
+  maxAttachmentDownloadBytes: 100 * 1024 * 1024,
   orphanDraftAttachmentTtlDays: 7,
   oversizedAttachmentContentTtlDays: 30,
   agentRateLimitPerMinute: 60,

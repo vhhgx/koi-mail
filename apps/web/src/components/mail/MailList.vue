@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import {
+  AlignJustify,
   Archive,
   Check,
+  CheckCheck,
   ChevronLeft,
   ChevronRight,
   Inbox,
+  List,
+  Loader2,
   MailOpen,
   Menu,
   PanelLeftOpen,
   Paperclip,
   PenLine,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -19,6 +24,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { formatEmailDate } from '~/composables/useMailFormatters'
+import { detectAccountProvider, getAccountCardLabel, getAccountSidebarLabel, resolveAccountColor } from '~/lib/account-appearance'
 import type { AccountSummary, EmailListItem, FolderItem } from '~/types/mail'
 
 type AdvancedFilters = {
@@ -45,7 +51,7 @@ type SenderGroupItem = {
 const props = defineProps<{
   accounts: AccountSummary[]
   viewTitle: string
-  mailboxView: 'new' | 'all' | 'history' | 'starred' | 'sent'
+  mailboxView: 'new' | 'all' | 'history' | 'starred' | 'sent' | 'archive'
   folders: FolderItem[]
   dedicatedAgentAccounts: AccountSummary[]
   visibleEmails: EmailListItem[]
@@ -53,6 +59,10 @@ const props = defineProps<{
   selectedBatchEmailIds: Set<string>
   accountsPending: boolean
   emailsPending: boolean
+  hasMoreEmails?: boolean
+  isLoadingMoreEmails?: boolean
+  isMarkingAllRead?: boolean
+  isSyncing?: boolean
   isRefreshingBootCache: boolean
   sidebarCollapsed?: boolean
   groupBySender?: boolean
@@ -92,11 +102,154 @@ const emit = defineEmits<{
   selectSender: [address: string | null]
   aiDigestSelection: []
   aiDigestSender: [payload: { fromAddress: string; fromName: string | null }]
+  loadMore: []
+  markAllRead: []
+  pullRefresh: []
 }>()
 
 const searchEl = ref<HTMLInputElement | null>(null)
+const listScrollHost = ref<HTMLElement | null>(null)
+const loadMoreSentinel = ref<HTMLElement | null>(null)
+let loadMoreObserver: IntersectionObserver | null = null
+
+const pullDistance = ref(0)
+const isPullRefreshing = ref(false)
+const PULL_DEADZONE = 20
+const PULL_THRESHOLD = 72
+let pullStartY = 0
+let pullStartX = 0
+let pullEligible = false
+
+function getListViewport(): HTMLElement | null {
+  if (!listScrollHost.value) return null
+  return listScrollHost.value.querySelector<HTMLElement>('[data-reka-scroll-area-viewport]') ?? listScrollHost.value
+}
+
+function handleListTouchStart(event: TouchEvent) {
+  if (isPullRefreshing.value || props.isSyncing || event.touches.length !== 1) return
+  const touch = event.touches[0]
+  if (!touch) return
+  const viewport = getListViewport()
+  if (!viewport) return
+  pullStartY = touch.clientY
+  pullStartX = touch.clientX
+  pullEligible = viewport.scrollTop <= 1
+  pullDistance.value = 0
+}
+
+function handleListTouchMove(event: TouchEvent) {
+  if (!pullEligible || isPullRefreshing.value || props.isSyncing || event.touches.length !== 1) return
+  const touch = event.touches[0]
+  if (!touch) return
+  const viewport = getListViewport()
+  if (viewport && viewport.scrollTop > 1) {
+    pullEligible = false
+    pullDistance.value = 0
+    return
+  }
+  const deltaY = touch.clientY - pullStartY
+  const deltaX = touch.clientX - pullStartX
+  if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 12) {
+    pullEligible = false
+    pullDistance.value = 0
+    return
+  }
+  if (deltaY > PULL_DEADZONE) {
+    pullDistance.value = Math.min(108, (deltaY - PULL_DEADZONE) * 0.65)
+  } else {
+    pullDistance.value = 0
+  }
+}
+
+function handleListTouchEnd() {
+  if (pullEligible && pullDistance.value >= PULL_THRESHOLD && !isPullRefreshing.value && !props.isSyncing) {
+    isPullRefreshing.value = true
+    emit('pullRefresh')
+  }
+  pullEligible = false
+  pullDistance.value = 0
+}
+
+watch(() => props.isSyncing, (syncing) => {
+  if (!syncing) {
+    isPullRefreshing.value = false
+  }
+})
+
+function setupLoadMoreObserver() {
+  loadMoreObserver?.disconnect()
+  loadMoreObserver = null
+  if (typeof IntersectionObserver === 'undefined' || !loadMoreSentinel.value) {
+    return
+  }
+  loadMoreObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        if (props.hasMoreEmails && !props.isLoadingMoreEmails && !props.emailsPending) {
+          emit('loadMore')
+        }
+      }
+    },
+    { rootMargin: '240px 0px' },
+  )
+  loadMoreObserver.observe(loadMoreSentinel.value)
+}
+
+watch(loadMoreSentinel, () => {
+  setupLoadMoreObserver()
+})
+
+onBeforeUnmount(() => {
+  loadMoreObserver?.disconnect()
+  loadMoreObserver = null
+})
+
 const showFilters = ref(false)
 const showBatchAgentDrawer = ref(false)
+
+type MailListDensity = 'comfortable' | 'compact'
+const DENSITY_STORAGE_KEY = 'lumina:mail-list-density'
+const listDensity = ref<MailListDensity>(
+  typeof window !== 'undefined' && localStorage.getItem(DENSITY_STORAGE_KEY) === 'compact'
+    ? 'compact'
+    : 'comfortable',
+)
+
+const densityLabel = computed(() => (
+  listDensity.value === 'compact' ? '仅标题（无摘要）' : '含摘要视图'
+))
+
+function cycleListDensity() {
+  const next: MailListDensity = listDensity.value === 'comfortable' ? 'compact' : 'comfortable'
+  listDensity.value = next
+  if (typeof window !== 'undefined') {
+    try { localStorage.setItem(DENSITY_STORAGE_KEY, next) } catch {}
+  }
+}
+
+const filterDraft = ref<AdvancedFilters>({ ...advancedFilters.value })
+watch(advancedFilters, (value) => {
+  filterDraft.value = { ...value }
+}, { deep: true })
+
+function applyFilterDraft() {
+  advancedFilters.value = { ...filterDraft.value }
+  showFilters.value = false
+}
+
+function resetAllFilters() {
+  emit('resetFilters')
+  filterDraft.value = {
+    accountId: 'all',
+    from: '',
+    to: '',
+    subject: '',
+    dateFrom: '',
+    dateTo: '',
+    hasAttachment: 'all',
+  }
+  showFilters.value = false
+}
 const selectedAssignAccountId = ref('')
 const batchTicketStatus = ref<'open' | 'in_progress' | 'waiting' | 'closed'>('in_progress')
 const batchTicketAssignee = ref('')
@@ -106,6 +259,15 @@ const batchTicketClosedReason = ref('')
 defineExpose({
   focusSearch() {
     searchEl.value?.focus()
+  },
+  getScrollTop() {
+    return getListViewport()?.scrollTop ?? 0
+  },
+  setScrollTop(top: number) {
+    const viewport = getListViewport()
+    if (viewport) {
+      viewport.scrollTop = top
+    }
   },
 })
 
@@ -133,14 +295,8 @@ const activeFilterCount = computed(() => {
   return count
 })
 
-const accentClasses = ['bg-blue-600', 'bg-emerald-600', 'bg-amber-600', 'bg-rose-500', 'bg-indigo-500']
-
-function hashValue(value: string) {
-  return [...value].reduce((sum, char) => sum + char.charCodeAt(0), 0)
-}
-
-function accountDotClass(accountId: string) {
-  return accentClasses[hashValue(accountId) % accentClasses.length]
+function accountDotStyle(account: { id: string; color?: string | null }) {
+  return { backgroundColor: resolveAccountColor(account) }
 }
 
 function correspondent(email: EmailListItem) {
@@ -223,54 +379,82 @@ function cleanSenderSnippet(snippet?: string | null) {
           >
             <Menu class="size-[17px]" />
           </button>
-          <button
-            v-if="props.sidebarCollapsed"
-            type="button"
-            class="hidden size-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:inline-flex"
-            title="展开侧边栏 ([)"
-            aria-label="展开侧边栏"
-            @click="emit('expandSidebar')"
-          >
-            <PanelLeftOpen class="size-4" />
-          </button>
+          <AppTooltip v-if="props.sidebarCollapsed" content="展开侧边栏 ([)">
+            <button
+              type="button"
+              class="hidden size-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:inline-flex"
+              aria-label="展开侧边栏"
+              @click="emit('expandSidebar')"
+            >
+              <PanelLeftOpen class="size-4" />
+            </button>
+          </AppTooltip>
           <h2 class="truncate text-[16px] font-semibold tracking-tight text-foreground">{{ viewTitle }}</h2>
         </div>
 
         <div class="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground lg:hidden"
-            aria-label="写邮件"
-            @click="emit('compose')"
-          >
-            <PenLine class="size-4" />
-          </button>
-          <button
-            type="button"
-            class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
-            :class="props.groupBySender ? 'bg-black/[0.07] text-foreground dark:bg-white/[0.1]' : ''"
-            :title="props.groupBySender ? '取消按发件人聚合' : '按发件人聚合'"
-            aria-label="按发件人聚合"
-            @click="emit('toggleGroupBySender')"
-          >
-            <Users class="size-3.5" />
-          </button>
-          <button
-            type="button"
-            class="relative inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
-            :class="showFilters || activeFilterCount ? 'bg-black/[0.07] text-foreground dark:bg-white/[0.1]' : ''"
-            title="高级筛选"
-            aria-label="高级筛选"
-            @click="showFilters = !showFilters"
-          >
-            <SlidersHorizontal class="size-3.5" />
-            <span
-              v-if="activeFilterCount"
-              class="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-primary text-[9px] font-semibold text-primary-foreground"
+          <AppTooltip content="写邮件">
+            <button
+              type="button"
+              class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] lg:hidden"
+              aria-label="写邮件"
+              @click="emit('compose')"
             >
-              {{ activeFilterCount }}
-            </span>
-          </button>
+              <PenLine class="size-3.5" />
+            </button>
+          </AppTooltip>
+          <AppTooltip v-if="mailboxView !== 'sent'" content="全部标为已读（同步回邮箱服务器）">
+            <button
+              type="button"
+              class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-45 dark:hover:bg-white/[0.06]"
+              :disabled="props.isMarkingAllRead"
+              aria-label="全部标为已读"
+              @click="emit('markAllRead')"
+            >
+              <Loader2 v-if="props.isMarkingAllRead" class="size-3.5 animate-spin" />
+              <CheckCheck v-else class="size-3.5" />
+            </button>
+          </AppTooltip>
+          <AppTooltip :content="`切换列表样式：当前为${densityLabel}`">
+            <button
+              type="button"
+              class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+              :class="listDensity === 'compact' ? 'bg-black/[0.07] text-foreground dark:bg-white/[0.1]' : ''"
+              aria-label="切换列表样式"
+              @click="cycleListDensity"
+            >
+              <List v-if="listDensity === 'compact'" class="size-3.5" />
+              <AlignJustify v-else class="size-3.5" />
+            </button>
+          </AppTooltip>
+          <AppTooltip :content="props.groupBySender ? '取消按发件人聚合' : '按发件人聚合'">
+            <button
+              type="button"
+              class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+              :class="props.groupBySender ? 'bg-black/[0.07] text-foreground dark:bg-white/[0.1]' : ''"
+              aria-label="按发件人聚合"
+              @click="emit('toggleGroupBySender')"
+            >
+              <Users class="size-3.5" />
+            </button>
+          </AppTooltip>
+          <AppTooltip content="高级筛选">
+            <button
+              type="button"
+              class="relative inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+              :class="showFilters || activeFilterCount ? 'bg-black/[0.07] text-foreground dark:bg-white/[0.1]' : ''"
+              aria-label="高级筛选"
+              @click="showFilters = !showFilters"
+            >
+              <SlidersHorizontal class="size-3.5" />
+              <span
+                v-if="activeFilterCount"
+                class="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-primary text-[9px] font-semibold text-primary-foreground"
+              >
+                {{ activeFilterCount }}
+              </span>
+            </button>
+          </AppTooltip>
         </div>
       </div>
 
@@ -297,7 +481,7 @@ function cleanSenderSnippet(snippet?: string | null) {
 
       <!-- Subtle Underline Folder Tabs -->
       <div
-        v-if="mailboxView !== 'sent'"
+        v-if="mailboxView !== 'sent' && mailboxView !== 'archive'"
         class="flex items-end gap-4 overflow-x-auto border-b border-border/70 px-0.5"
       >
         <button
@@ -322,88 +506,180 @@ function cleanSenderSnippet(snippet?: string | null) {
       </div>
     </div>
 
-    <!-- Floating Filter Popover -->
+    <!-- Active Filters Summary Pill -->
     <div
+      v-if="activeFilterCount && !showFilters"
+      class="mx-3 mb-1.5 flex shrink-0 items-center justify-between gap-2 rounded-lg bg-blue-500/10 px-2.5 py-1.5 text-[11.5px] text-blue-700 dark:text-blue-300"
+    >
+      <button type="button" class="truncate text-left font-medium hover:underline" @click="showFilters = true">
+        已启用 {{ activeFilterCount }} 项高级筛选
+      </button>
+      <button type="button" class="shrink-0 font-medium hover:underline" @click="resetAllFilters">
+        清除
+      </button>
+    </div>
+
+    <!-- Inline Expandable Filter Panel (No awkward overlay clipping) -->
+    <form
       v-if="showFilters"
-      class="absolute inset-x-3 top-[102px] z-30 grid gap-2.5 rounded-xl border border-border bg-[var(--lumina-sheet)] p-3.5 shadow-[var(--lumina-shadow-float)]"
+      class="mx-3 mb-2 grid shrink-0 gap-2.5 rounded-xl border border-border bg-[var(--lumina-sheet)] p-3 shadow-sm"
+      @submit.prevent="applyFilterDraft"
     >
       <div class="flex items-center justify-between text-xs font-semibold">
         <span>高级筛选</span>
-        <div class="flex items-center gap-2">
-          <button type="button" class="text-[11.5px] font-normal text-muted-foreground hover:text-foreground" @click="emit('resetFilters')">
-            重置
-          </button>
-          <button type="button" class="text-[11.5px] font-medium text-blue-600 dark:text-blue-400" @click="showFilters = false">
-            完成
-          </button>
+        <button type="button" class="text-[11.5px] font-normal text-muted-foreground hover:text-foreground" @click="showFilters = false">
+          收起
+        </button>
+      </div>
+
+      <label v-if="mailboxView !== 'history'" class="grid gap-1">
+        <span class="text-[11px] text-muted-foreground">所属邮箱</span>
+        <Select v-model="filterDraft.accountId">
+          <SelectTrigger class="h-8 rounded-lg text-xs">
+            <span class="inline-flex min-w-0 items-center gap-1.5">
+              <ProviderIcon
+                v-if="filterDraft.accountId !== 'all' && props.accounts.find((account) => account.id === filterDraft.accountId)"
+                :provider-key="detectAccountProvider(props.accounts.find((account) => account.id === filterDraft.accountId)!).key"
+                size="xs"
+              />
+              <span class="truncate">
+                {{
+                  filterDraft.accountId === 'all'
+                    ? '全部邮箱'
+                    : (() => {
+                        const matched = props.accounts.find((account) => account.id === filterDraft.accountId)
+                        return matched ? getAccountSidebarLabel(matched) : '全部邮箱'
+                      })()
+                }}
+              </span>
+            </span>
+          </SelectTrigger>
+          <SelectContent class="rounded-lg">
+            <SelectGroup>
+              <SelectItem value="all" class="cursor-pointer rounded-md text-xs">全部邮箱</SelectItem>
+              <SelectItem v-for="account in props.accounts" :key="account.id" :value="account.id" class="cursor-pointer rounded-md text-xs">
+                <span class="inline-flex items-center gap-2">
+                  <ProviderIcon :provider-key="detectAccountProvider(account).key" size="xs" />
+                  <span class="truncate">{{ account.alias?.trim() ? `${account.alias.trim()} (${account.email})` : account.email }}</span>
+                </span>
+              </SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </label>
+
+      <div class="grid grid-cols-2 gap-2">
+        <label class="grid gap-1">
+          <span class="text-[11px] text-muted-foreground">发件人</span>
+          <Input v-model="filterDraft.from" class="h-8 rounded-lg text-xs" placeholder="姓名或邮箱" />
+        </label>
+        <label class="grid gap-1">
+          <span class="text-[11px] text-muted-foreground">收件人</span>
+          <Input v-model="filterDraft.to" class="h-8 rounded-lg text-xs" placeholder="邮箱地址" />
+        </label>
+      </div>
+
+      <label class="grid gap-1">
+        <span class="text-[11px] text-muted-foreground">主题关键词</span>
+        <Input v-model="filterDraft.subject" class="h-8 rounded-lg text-xs" placeholder="主题包含..." />
+      </label>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div class="grid gap-1">
+          <span class="text-[11px] text-muted-foreground">开始日期</span>
+          <DatePicker v-model="filterDraft.dateFrom" placeholder="起始日期" align="left" />
+        </div>
+        <div class="grid gap-1">
+          <span class="text-[11px] text-muted-foreground">结束日期</span>
+          <DatePicker v-model="filterDraft.dateTo" placeholder="截止日期" align="right" />
         </div>
       </div>
 
-      <Select v-if="mailboxView !== 'history'" v-model="advancedFilters.accountId">
-        <SelectTrigger class="h-8 rounded-lg text-xs">
-          <span class="truncate">{{ advancedFilters.accountId === 'all' ? '全部邮箱' : props.accounts.find((account) => account.id === advancedFilters.accountId)?.email }}</span>
-        </SelectTrigger>
-        <SelectContent class="rounded-lg">
-          <SelectGroup>
-            <SelectItem value="all" class="cursor-pointer rounded-md text-xs">全部邮箱</SelectItem>
-            <SelectItem v-for="account in props.accounts" :key="account.id" :value="account.id" class="cursor-pointer rounded-md text-xs">
-              {{ account.email }}
-            </SelectItem>
-          </SelectGroup>
-        </SelectContent>
-      </Select>
+      <label class="grid gap-1">
+        <span class="text-[11px] text-muted-foreground">附件</span>
+        <Select v-model="filterDraft.hasAttachment">
+          <SelectTrigger class="h-8 rounded-lg text-xs">
+            <span>{{ filterDraft.hasAttachment === 'true' ? '仅含附件' : filterDraft.hasAttachment === 'false' ? '不含附件' : '附件不限' }}</span>
+          </SelectTrigger>
+          <SelectContent class="rounded-lg">
+            <SelectGroup>
+              <SelectItem value="all" class="cursor-pointer rounded-md text-xs">附件不限</SelectItem>
+              <SelectItem value="true" class="cursor-pointer rounded-md text-xs">仅含附件</SelectItem>
+              <SelectItem value="false" class="cursor-pointer rounded-md text-xs">不含附件</SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </label>
 
-      <div class="grid grid-cols-2 gap-2">
-        <Input v-model="advancedFilters.from" class="h-8 rounded-lg text-xs" placeholder="发件人" />
-        <Input v-model="advancedFilters.to" class="h-8 rounded-lg text-xs" placeholder="收件人" />
-      </div>
-
-      <Input v-model="advancedFilters.subject" class="h-8 rounded-lg text-xs" placeholder="主题包含..." />
-
-      <div class="grid grid-cols-2 gap-2">
-        <Input v-model="advancedFilters.dateFrom" class="h-8 rounded-lg text-xs" type="date" />
-        <Input v-model="advancedFilters.dateTo" class="h-8 rounded-lg text-xs" type="date" />
-      </div>
-
-      <Select v-model="advancedFilters.hasAttachment">
-        <SelectTrigger class="h-8 rounded-lg text-xs">
-          <span>{{ advancedFilters.hasAttachment === 'true' ? '仅含附件' : advancedFilters.hasAttachment === 'false' ? '不含附件' : '附件不限' }}</span>
-        </SelectTrigger>
-        <SelectContent class="rounded-lg">
-          <SelectGroup>
-            <SelectItem value="all" class="cursor-pointer rounded-md text-xs">附件不限</SelectItem>
-            <SelectItem value="true" class="cursor-pointer rounded-md text-xs">仅含附件</SelectItem>
-            <SelectItem value="false" class="cursor-pointer rounded-md text-xs">不含附件</SelectItem>
-          </SelectGroup>
-        </SelectContent>
-      </Select>
-
-      <!-- Agent Queue Filters (Collapsed into popover instead of cluttering list header) -->
-      <div v-if="props.dedicatedAgentAccounts.length" class="grid gap-2 border-t border-border/70 pt-2.5">
+      <!-- Agent Queue Filters (Zero native HTML controls) -->
+      <div v-if="props.dedicatedAgentAccounts.length" class="grid gap-2 border-t border-border/70 pt-2">
         <div class="text-[11px] font-medium text-muted-foreground">Agent 工单队列</div>
         <div class="grid grid-cols-2 gap-2">
-          <select v-model="agentQueueFilters.status" class="h-8 rounded-lg border border-input bg-background px-2 text-xs">
-            <option value="all">全部状态</option>
-            <option value="open">待处理</option>
-            <option value="in_progress">处理中</option>
-            <option value="waiting">等待回复</option>
-            <option value="closed">已关闭</option>
-          </select>
-          <select v-model="agentQueueFilters.sort" class="h-8 rounded-lg border border-input bg-background px-2 text-xs">
-            <option value="date_desc">按时间排序</option>
-            <option value="sla_asc">SLA 最近</option>
-            <option value="sla_desc">SLA 最远</option>
-          </select>
+          <Select v-model="agentQueueFilters.status">
+            <SelectTrigger class="h-8 rounded-lg text-xs">
+              <span>{{ agentQueueFilters.status === 'all' ? '全部状态' : ticketStatusLabel(agentQueueFilters.status) }}</span>
+            </SelectTrigger>
+            <SelectContent class="rounded-lg">
+              <SelectGroup>
+                <SelectItem value="all" class="cursor-pointer rounded-md text-xs">全部状态</SelectItem>
+                <SelectItem value="open" class="cursor-pointer rounded-md text-xs">待处理</SelectItem>
+                <SelectItem value="in_progress" class="cursor-pointer rounded-md text-xs">处理中</SelectItem>
+                <SelectItem value="waiting" class="cursor-pointer rounded-md text-xs">等待回复</SelectItem>
+                <SelectItem value="closed" class="cursor-pointer rounded-md text-xs">已关闭</SelectItem>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+
+          <Select v-model="agentQueueFilters.sort">
+            <SelectTrigger class="h-8 rounded-lg text-xs">
+              <span>{{ agentQueueFilters.sort === 'sla_asc' ? 'SLA 最近' : agentQueueFilters.sort === 'sla_desc' ? 'SLA 最远' : '按时间排序' }}</span>
+            </SelectTrigger>
+            <SelectContent class="rounded-lg">
+              <SelectGroup>
+                <SelectItem value="date_desc" class="cursor-pointer rounded-md text-xs">按时间排序</SelectItem>
+                <SelectItem value="sla_asc" class="cursor-pointer rounded-md text-xs">SLA 最近</SelectItem>
+                <SelectItem value="sla_desc" class="cursor-pointer rounded-md text-xs">SLA 最远</SelectItem>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
         </div>
         <div class="flex items-center gap-2">
           <Input v-model="agentQueueFilters.assignee" class="h-8 flex-1 rounded-lg text-xs" placeholder="筛选处理人" />
-          <label class="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-border px-2 text-xs text-muted-foreground">
-            <input v-model="agentQueueFilters.assignedOnly" class="size-3.5" type="checkbox">
-            分派副本
-          </label>
+          <button
+            type="button"
+            class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors"
+            :class="agentQueueFilters.assignedOnly
+              ? 'border-primary bg-primary/10 font-medium text-foreground'
+              : 'border-border bg-background text-muted-foreground hover:text-foreground'"
+            @click="agentQueueFilters.assignedOnly = !agentQueueFilters.assignedOnly"
+          >
+            <span
+              class="inline-flex size-3.5 items-center justify-center rounded-[4px] border"
+              :class="agentQueueFilters.assignedOnly ? 'border-primary bg-primary text-primary-foreground' : 'border-border'"
+            >
+              <Check v-if="agentQueueFilters.assignedOnly" class="size-2.5 stroke-[3]" />
+            </span>
+            <span>分派副本</span>
+          </button>
         </div>
       </div>
-    </div>
+
+      <div class="flex items-center justify-end gap-2 border-t border-border/60 pt-2">
+        <button
+          type="button"
+          class="h-7 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-black/[0.04] hover:text-foreground dark:hover:bg-white/[0.06]"
+          @click="resetAllFilters"
+        >
+          重置
+        </button>
+        <button
+          type="submit"
+          class="h-7 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+        >
+          应用筛选
+        </button>
+      </div>
+    </form>
 
     <!-- Sender Drill-in Bar -->
     <div
@@ -431,9 +707,37 @@ function cleanSenderSnippet(snippet?: string | null) {
       </button>
     </div>
 
-    <!-- Airy Email List / Sender Groups -->
-    <ScrollArea class="min-h-0 flex-1">
-      <div class="flex flex-col gap-1 px-2.5 pb-20 pt-1.5">
+    <!-- Airy Email List / Sender Groups (with Mobile Pull-to-Refresh) -->
+    <div
+      ref="listScrollHost"
+      class="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+      @touchstart.passive="handleListTouchStart"
+      @touchmove.passive="handleListTouchMove"
+      @touchend="handleListTouchEnd"
+      @touchcancel="handleListTouchEnd"
+    >
+      <!-- Pull-to-Refresh Indicator -->
+      <div
+        v-if="pullDistance > 0 || isPullRefreshing || props.isSyncing"
+        class="flex shrink-0 items-center justify-center overflow-hidden text-xs text-muted-foreground transition-all duration-150"
+        :style="{ height: (isPullRefreshing || props.isSyncing) ? '38px' : `${Math.max(28, Math.round(pullDistance))}px` }"
+      >
+        <span class="inline-flex items-center gap-1.5 rounded-full bg-black/[0.045] px-3 py-1 text-[11.5px] font-medium dark:bg-white/[0.08]">
+          <RefreshCw
+            class="size-3.5"
+            :class="(isPullRefreshing || props.isSyncing) ? 'animate-spin text-foreground' : pullDistance >= PULL_THRESHOLD ? 'rotate-180 text-foreground transition-transform' : 'transition-transform'"
+          />
+          <span>
+            {{ (isPullRefreshing || props.isSyncing) ? '正在同步最新邮件...' : pullDistance >= PULL_THRESHOLD ? '松手立即同步新邮件' : '下拉同步最新邮件' }}
+          </span>
+        </span>
+      </div>
+
+      <ScrollArea class="min-h-0 flex-1">
+      <div
+        class="flex flex-col gap-1 px-2.5 pt-1.5"
+        :class="props.selectedBatchEmailIds.size ? 'pb-20' : 'pb-3'"
+      >
         <!-- Sender Grouped View (Layer 1) -->
         <template v-if="props.groupBySender && !props.selectedSenderAddress">
           <div v-if="props.senderGroupsPending && !(props.senderGroups?.length)" class="grid gap-1.5">
@@ -520,17 +824,21 @@ function cleanSenderSnippet(snippet?: string | null) {
             <Inbox class="mb-3 size-7 stroke-[1.5] text-muted-foreground/70" />
             <div class="text-[13px] font-medium text-foreground">这里很安静</div>
             <p class="mt-1 text-pretty text-xs text-muted-foreground">
-              {{ mailboxView === 'history' ? '当前邮箱或文件夹里暂无历史邮件。' : mailboxView === 'sent' ? '尚未同步到已发送邮件。' : '当前视图暂无可展示的邮件。' }}
+              {{ mailboxView === 'history' ? '当前邮箱或文件夹里暂无历史邮件。' : mailboxView === 'sent' ? '尚未同步到已发送邮件。' : mailboxView === 'archive' ? '暂无已归档的邮件。' : '当前视图暂无可展示的邮件。' }}
             </p>
           </div>
 
           <div
             v-for="email in visibleEmails"
             :key="email.id"
-            class="mail-card group relative cursor-pointer rounded-xl px-3.5 py-3 text-left transition-all duration-150 focus:outline-none"
-            :class="selectedEmailId === email.id ? 'lumina-row-selected' : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'"
+            class="mail-card group relative cursor-pointer rounded-xl text-left outline-none transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
+            :class="[
+              selectedEmailId === email.id ? 'lumina-row-selected' : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]',
+              listDensity === 'compact' ? 'px-3.5 py-2.5' : 'px-3.5 py-3',
+            ]"
             role="button"
             tabindex="0"
+            @mousedown.prevent
             @click="$emit('selectEmail', email)"
             @keydown.enter="$emit('selectEmail', email)"
           >
@@ -575,23 +883,28 @@ function cleanSenderSnippet(snippet?: string | null) {
               {{ email.subject || '(无主题)' }}
             </h3>
 
-            <!-- Line 3: Snippet Preview -->
-            <p v-if="email.snippet" class="line-clamp-2 text-[12px] leading-[1.48] text-muted-foreground/85">
+            <!-- Line 3: Snippet Preview (only in comfortable mode) -->
+            <p v-if="listDensity === 'comfortable' && email.snippet" class="line-clamp-2 text-[12px] leading-[1.48] text-muted-foreground/85">
               {{ email.snippet }}
             </p>
 
             <!-- Footer Metadata -->
             <div class="mt-2 flex items-center justify-between gap-2">
-              <div class="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground/75">
-                <span class="size-1.5 shrink-0 rounded-full" :class="accountDotClass(email.accountId)" />
-                <span class="truncate">{{ email.account.email.split('@')[0] }}</span>
-                <span
-                  v-if="email.agentTicketStatus"
-                  class="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] font-medium text-foreground/80 dark:bg-white/[0.08]"
-                >
-                  {{ ticketStatusLabel(email.agentTicketStatus) }}
-                </span>
-              </div>
+              <AppTooltip :content="email.account.email">
+                <div class="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground/80">
+                  <span
+                    class="size-1.5 shrink-0 rounded-full"
+                    :style="accountDotStyle(email.account)"
+                  />
+                  <span class="truncate">{{ getAccountCardLabel(email.account) }}</span>
+                  <span
+                    v-if="email.agentTicketStatus"
+                    class="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] font-medium text-foreground/80 dark:bg-white/[0.08]"
+                  >
+                    {{ ticketStatusLabel(email.agentTicketStatus) }}
+                  </span>
+                </div>
+              </AppTooltip>
               <div class="flex shrink-0 items-center gap-1.5 text-muted-foreground">
                 <Paperclip v-if="email.hasAttachment" class="size-3" />
                 <Star v-if="email.isFlagged" class="size-3 fill-amber-500 text-amber-500" />
@@ -600,47 +913,75 @@ function cleanSenderSnippet(snippet?: string | null) {
 
             <!-- Frosted Glass Hover Quick Actions -->
             <div class="lumina-glass-pill absolute right-2.5 top-2 hidden items-center gap-0.5 rounded-[9px] p-0.5 group-hover:flex">
-              <button
-                type="button"
-                class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.06] hover:text-amber-600 dark:hover:bg-white/[0.08]"
-                :title="email.isFlagged ? '取消星标' : '标为星标'"
-                :aria-label="email.isFlagged ? '取消星标' : '标为星标'"
-                @click.stop="$emit('emailOperation', email, email.isFlagged ? 'unflag' : 'flag')"
-              >
-                <Star class="size-3.5" :class="email.isFlagged ? 'fill-amber-500 text-amber-500' : ''" />
-              </button>
-              <button
-                type="button"
-                class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]"
-                :title="email.isRead ? '标为未读' : '标为已读'"
-                :aria-label="email.isRead ? '标为未读' : '标为已读'"
-                @click.stop="$emit('emailOperation', email, email.isRead ? 'mark-unread' : 'mark-read')"
-              >
-                <MailOpen class="size-3.5" />
-              </button>
-              <button
-                type="button"
-                class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]"
-                title="归档"
-                aria-label="归档"
-                @click.stop="$emit('emailOperation', email, 'archive')"
-              >
-                <Archive class="size-3.5" />
-              </button>
-              <button
-                type="button"
-                class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-red-500/10 hover:text-red-600"
-                title="删除"
-                aria-label="删除"
-                @click.stop="$emit('emailOperation', email, 'delete')"
-              >
-                <Trash2 class="size-3.5" />
-              </button>
+              <AppTooltip :content="email.isFlagged ? '取消星标' : '标为星标'">
+                <button
+                  type="button"
+                  class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.06] hover:text-amber-600 dark:hover:bg-white/[0.08]"
+                  :aria-label="email.isFlagged ? '取消星标' : '标为星标'"
+                  @click.stop="$emit('emailOperation', email, email.isFlagged ? 'unflag' : 'flag')"
+                >
+                  <Star class="size-3.5" :class="email.isFlagged ? 'fill-amber-500 text-amber-500' : ''" />
+                </button>
+              </AppTooltip>
+              <AppTooltip :content="email.isRead ? '标为未读' : '标为已读'">
+                <button
+                  type="button"
+                  class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]"
+                  :aria-label="email.isRead ? '标为未读' : '标为已读'"
+                  @click.stop="$emit('emailOperation', email, email.isRead ? 'mark-unread' : 'mark-read')"
+                >
+                  <MailOpen class="size-3.5" />
+                </button>
+              </AppTooltip>
+              <AppTooltip content="归档">
+                <button
+                  type="button"
+                  class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]"
+                  aria-label="归档"
+                  @click.stop="$emit('emailOperation', email, 'archive')"
+                >
+                  <Archive class="size-3.5" />
+                </button>
+              </AppTooltip>
+              <AppTooltip content="删除">
+                <button
+                  type="button"
+                  class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-red-500/10 hover:text-red-600"
+                  aria-label="删除"
+                  @click.stop="$emit('emailOperation', email, 'delete')"
+                >
+                  <Trash2 class="size-3.5" />
+                </button>
+              </AppTooltip>
             </div>
+          </div>
+
+          <!-- Infinite Scroll Sentinel & Footer -->
+          <div
+            v-if="visibleEmails.length"
+            ref="loadMoreSentinel"
+            class="flex items-center justify-center py-3 text-[11.5px] text-muted-foreground"
+          >
+            <span v-if="props.isLoadingMoreEmails" class="inline-flex items-center gap-1.5">
+              <Loader2 class="size-3.5 animate-spin" />
+              正在加载更多邮件...
+            </span>
+            <button
+              v-else-if="props.hasMoreEmails"
+              type="button"
+              class="rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-3 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              @click="emit('loadMore')"
+            >
+              加载更多邮件
+            </button>
+            <span v-else-if="visibleEmails.length >= 20" class="text-muted-foreground/70">
+              已加载全部 {{ visibleEmails.length }} 封邮件
+            </span>
           </div>
         </template>
       </div>
     </ScrollArea>
+    </div>
 
     <!-- Floating Bottom Batch Action Pill -->
     <div v-if="props.selectedBatchEmailIds.size" class="pointer-events-none absolute inset-x-3 bottom-3.5 z-20 flex flex-col items-center gap-2">

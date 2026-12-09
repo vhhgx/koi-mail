@@ -49,9 +49,9 @@ const emit = defineEmits<{
 
       <div class="flex items-center justify-between gap-4 px-4 py-3.5">
         <div>
-          <div class="text-[13px] font-medium text-foreground">启用 IMAP IDLE 实时监听</div>
+          <div class="text-[13px] font-medium text-foreground">新邮件实时推送</div>
           <div class="text-xs text-muted-foreground">
-            {{ props.selectedWatcher?.reconnectAttempts ? `已自动重连 ${props.selectedWatcher.reconnectAttempts} 次` : '保持轻量化长连接，新邮件秒级送达' }}
+            {{ props.selectedWatcher?.reconnectAttempts ? `已自动重连 ${props.selectedWatcher.reconnectAttempts} 次` : '保持轻量长连接，收到新邮件后几秒内自动送达' }}
           </div>
         </div>
         <button
@@ -108,8 +108,8 @@ const emit = defineEmits<{
 
         <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div>
-            <div class="text-[13px] font-medium text-foreground">同步与监听器控制</div>
-            <div class="text-xs text-muted-foreground">立即拉取最新邮件，或手动启停 IDLE 监听器</div>
+            <div class="text-[13px] font-medium text-foreground">同步与实时推送控制</div>
+            <div class="text-xs text-muted-foreground">立即拉取最新邮件，或手动启停实时推送连接</div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button

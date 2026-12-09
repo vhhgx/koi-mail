@@ -1,22 +1,126 @@
 <script setup lang="ts">
+import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, Wrench } from 'lucide-vue-next'
 import {
-  formatBackendMessage,
   formatEmailDate,
   formatSyncMode,
   formatSyncStatus,
   formatWatcherStatus,
 } from '~/composables/useMailFormatters'
-import type { AccountDiagnosticsResponse, WatcherSummary } from '~/types/mail'
+import { buildDiagnosticGuide } from '~/lib/account-diagnostics'
+import type { AccountDiagnosticsResponse, AccountSummary, WatcherSummary } from '~/types/mail'
 
 const props = defineProps<{
+  selectedAccount?: AccountSummary | null
   diagnostics: AccountDiagnosticsResponse | null | undefined
   diagnosticsIssues: string[]
   selectedWatcher: WatcherSummary | null
+  isTestingAccount?: boolean
+  isTestingSmtpAccount?: boolean
+  isSyncingAccount?: boolean
 }>()
+
+const emit = defineEmits<{
+  testImap: []
+  testSmtp: []
+  sync: []
+  goConfig: []
+}>()
+
+const allRawIssues = computed(() => {
+  const list: string[] = []
+  const lastErr = props.selectedAccount?.lastError?.trim()
+  if (lastErr) list.push(lastErr)
+  for (const issue of props.diagnosticsIssues) {
+    if (issue && !list.includes(issue)) {
+      list.push(issue)
+    }
+  }
+  return list
+})
+
+const issueGuides = computed(() => allRawIssues.value.map((msg) => buildDiagnosticGuide(msg)))
 </script>
 
 <template>
   <section class="flex flex-col gap-5">
+    <!-- Quick Diagnostic Actions -->
+    <div class="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.04] disabled:opacity-50 dark:hover:bg-white/[0.06]"
+        :disabled="props.isTestingAccount"
+        @click="emit('testImap')"
+      >
+        <Loader2 v-if="props.isTestingAccount" class="size-3.5 animate-spin" />
+        测试 IMAP 连接
+      </button>
+      <button
+        type="button"
+        class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.04] disabled:opacity-50 dark:hover:bg-white/[0.06]"
+        :disabled="props.isTestingSmtpAccount"
+        @click="emit('testSmtp')"
+      >
+        <Loader2 v-if="props.isTestingSmtpAccount" class="size-3.5 animate-spin" />
+        测试 SMTP 连接
+      </button>
+      <button
+        type="button"
+        class="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+        :disabled="props.isSyncingAccount"
+        @click="emit('sync')"
+      >
+        <RefreshCw class="size-3.5" :class="props.isSyncingAccount ? 'animate-spin' : ''" />
+        {{ props.isSyncingAccount ? '同步中...' : '立即同步并清除异常' }}
+      </button>
+      <button
+        type="button"
+        class="inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+        @click="emit('goConfig')"
+      >
+        <Wrench class="size-3.5" />
+        修改连接参数
+      </button>
+    </div>
+
+    <!-- Actionable Diagnostic Guides -->
+    <div v-if="issueGuides.length" class="grid gap-3">
+      <div
+        v-for="(guide, idx) in issueGuides"
+        :key="`${guide.rawMessage}-${idx}`"
+        class="rounded-[13px] border border-amber-500/30 bg-amber-500/[0.08] p-4 text-xs"
+      >
+        <div class="flex items-start gap-2.5">
+          <AlertTriangle class="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <div class="min-w-0 flex-1 space-y-2">
+            <div class="text-[13px] font-semibold text-amber-900 dark:text-amber-200">
+              {{ guide.title }}
+            </div>
+            <div class="rounded-lg bg-black/[0.04] px-2.5 py-1.5 font-mono text-[11px] break-all text-amber-950/85 dark:bg-white/[0.06] dark:text-amber-100/90">
+              原始报错：{{ guide.rawMessage }}
+            </div>
+            <div class="text-amber-900/90 dark:text-amber-200/90">
+              <span class="font-semibold">需要检查：</span>{{ guide.whatToCheck }}
+            </div>
+            <div class="space-y-1">
+              <div class="font-semibold text-amber-900 dark:text-amber-200">如何排查：</div>
+              <ol class="list-decimal space-y-1 pl-4 text-amber-900/85 dark:text-amber-100/85">
+                <li v-for="step in guide.steps" :key="step">{{ step }}</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-else-if="props.diagnostics"
+      class="flex items-center gap-2 rounded-[13px] border border-emerald-500/25 bg-emerald-500/[0.07] px-4 py-3 text-xs text-emerald-800 dark:text-emerald-300"
+    >
+      <CheckCircle2 class="size-4 shrink-0" />
+      <span>当前未检测到连接或同步异常。</span>
+    </div>
+
+    <!-- Capability Matrix -->
     <div class="lumina-inset-group divide-y divide-border/60 rounded-[13px]">
       <div class="grid grid-cols-2 divide-x divide-border/60 sm:grid-cols-3">
         <div class="p-3.5">
@@ -65,16 +169,6 @@ const props = defineProps<{
         <span v-if="props.diagnostics?.lastSyncAt" class="tabular-nums">
           {{ formatEmailDate(props.diagnostics.lastSyncAt) }}
         </span>
-      </div>
-    </div>
-
-    <div v-if="props.diagnosticsIssues.length" class="grid gap-1.5">
-      <div
-        v-for="issue in props.diagnosticsIssues"
-        :key="issue"
-        class="rounded-xl border border-amber-500/20 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200"
-      >
-        {{ formatBackendMessage(issue) }}
       </div>
     </div>
 

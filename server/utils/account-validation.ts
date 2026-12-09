@@ -3,12 +3,15 @@ import { createApiError } from './route-errors'
 import { normalizeMailHost } from './mail-host'
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
 const ALLOWED_PROVIDERS = new Set(['custom', 'gmail', 'outlook'])
 const ALLOWED_STATUSES = new Set(['demo', 'connected', 'error', 'disabled'])
 
 type AccountPayload = {
   email?: unknown
   displayName?: unknown
+  alias?: unknown
+  color?: unknown
   provider?: unknown
   authType?: unknown
   status?: unknown
@@ -36,6 +39,8 @@ type AccountPayload = {
 export type NormalizedAccountCreatePayload = {
   email: string
   displayName?: string
+  alias?: string
+  color?: string
   provider: string
   authType: string
   host?: string
@@ -73,6 +78,8 @@ export function normalizeAccountCreatePayload(input: AccountPayload): Normalized
   return {
     email,
     displayName: normalizeOptionalString(input.displayName, '显示名称') || undefined,
+    alias: normalizeOptionalString(input.alias, '邮箱备注名') || undefined,
+    color: normalizeColor(input.color) || undefined,
     provider,
     authType,
     host,
@@ -90,6 +97,8 @@ export function normalizeAccountCreatePayload(input: AccountPayload): Normalized
 export function normalizeAccountPatchPayload(input: AccountPayload) {
   const data: {
     displayName?: string | null
+    alias?: string | null
+    color?: string | null
     provider?: string
     status?: string
     host?: string | null
@@ -114,6 +123,8 @@ export function normalizeAccountPatchPayload(input: AccountPayload) {
   } = {}
 
   if (typeof input.displayName !== 'undefined') data.displayName = normalizeOptionalString(input.displayName, '显示名称')
+  if (typeof input.alias !== 'undefined') data.alias = normalizeOptionalString(input.alias, '邮箱备注名')
+  if (typeof input.color !== 'undefined') data.color = normalizeColor(input.color)
   if (typeof input.provider !== 'undefined') data.provider = normalizeProvider(input.provider)
   if (typeof input.status !== 'undefined') data.status = normalizeStatus(input.status)
   if (typeof input.host !== 'undefined') data.host = normalizeNullableHost(input.host, 'IMAP 主机')
@@ -291,6 +302,15 @@ function normalizeNullableId(value: unknown, field: string) {
   }
 
   return value.trim()
+}
+
+function normalizeColor(value: unknown) {
+  const color = normalizeOptionalString(value, '标识颜色')
+  if (!color) return null
+  if (!HEX_COLOR_PATTERN.test(color)) {
+    throw createApiError(400, 'ACCOUNT_COLOR_INVALID', '标识颜色必须是 #RRGGBB 格式的十六进制色值')
+  }
+  return color.toLowerCase()
 }
 
 function assertHostShape(value: string, field: string) {

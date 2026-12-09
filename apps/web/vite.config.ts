@@ -77,11 +77,12 @@ export default defineConfig({
     'import.meta.server': 'false',
   },
   server: {
-    port: 5173,
-    allowedHosts,
+    host: '0.0.0.0',
+    port: Number(process.env.VITE_PORT || 5173),
+    allowedHosts: process.env.VITE_ALLOWED_HOSTS ? allowedHosts : true,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:4000',
+        target: process.env.VITE_API_TARGET || 'http://127.0.0.1:4000',
         changeOrigin: true,
       },
     },

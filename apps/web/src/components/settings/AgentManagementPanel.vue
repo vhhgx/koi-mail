@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { showToast } from '~/composables/useToast'
+
 type AccountOption = {
   id: string
   email: string
@@ -361,14 +363,17 @@ function getErrorMessage(error: unknown) {
 const agentSubTab = ref<'agents' | 'operations'>('agents')
 const showCreateAgent = ref(false)
 const expandedAgentId = ref<string | null>(null)
+
+watch(notice, (value) => {
+  if (value) {
+    showToast(value)
+    notice.value = ''
+  }
+})
 </script>
 
 <template>
   <div class="flex flex-col gap-5">
-    <div v-if="notice" class="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-700 dark:text-blue-300">
-      {{ notice }}
-    </div>
-
     <section v-if="generatedKey" class="rounded-xl border border-amber-500/25 bg-amber-500/10 p-4">
       <div class="text-xs font-medium text-amber-800 dark:text-amber-200">请立即保存 API Key，关闭或刷新后无法再次查看：</div>
       <code class="mt-2 block overflow-x-auto rounded-lg bg-[var(--lumina-sheet)] p-3 font-mono text-xs text-foreground">{{ generatedKey }}</code>

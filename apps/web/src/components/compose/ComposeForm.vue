@@ -436,7 +436,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
 </script>
 
 <template>
-  <main class="lumina-sheet flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl">
+  <main class="lumina-sheet flex min-w-0 flex-col rounded-2xl xl:h-full xl:min-h-0 xl:overflow-hidden">
     <!-- Clean Hairline-Separated Envelope Header -->
     <div class="shrink-0 divide-y divide-border/60 px-5 pt-2">
       <!-- From Row -->
@@ -693,7 +693,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
     </div>
 
     <!-- Scrollable Body Editor + Attachments -->
-    <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5">
+    <div class="flex flex-1 flex-col gap-4 p-4 sm:p-5 xl:min-h-0 xl:overflow-y-auto">
       <RichTextEditor
         ref="richTextEditor"
         v-model:body-html="compose.bodyHtml"
@@ -725,7 +725,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
         </div>
         <div class="flex items-center gap-2 rounded-lg border border-dashed border-border bg-background/60 px-3 py-3 text-xs text-muted-foreground">
           <Upload class="h-4 w-4 shrink-0" />
-          <span class="text-pretty">可拖拽文件到这里，最多 20 个，单个不超过 25MB，总大小不超过 50MB；PDF 上传后可预览和下载。</span>
+          <span class="text-pretty">可拖拽文件到这里，最多 20 个，单个不超过 100MB，总大小不超过 200MB；PDF 上传后可预览和下载。</span>
         </div>
         <div v-if="compose.attachments.length" class="grid gap-2">
           <div
@@ -847,20 +847,22 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
     </div>
 
     <!-- Pinned Action Footer -->
-    <div class="flex shrink-0 flex-col gap-2 border-t border-border/60 bg-[var(--lumina-sheet)] px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
-      <Button variant="ghost" class="h-9 rounded-xl text-xs" @click="emit('clear')">
-        清空
-      </Button>
+    <div class="sticky bottom-0 z-10 flex shrink-0 flex-col gap-2 rounded-b-2xl border-t border-border/60 bg-[var(--lumina-sheet)]/95 px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur-md sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-3">
+      <div class="flex items-center justify-between sm:block">
+        <Button variant="ghost" class="h-8 rounded-xl px-2.5 text-xs text-muted-foreground sm:h-9" @click="emit('clear')">
+          清空内容
+        </Button>
+      </div>
       <div class="grid gap-2">
         <div v-if="blockingAttachmentReason" class="flex max-w-full items-center gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-200">
           <AlertCircle class="h-3.5 w-3.5 shrink-0" />
           <span class="min-w-0 truncate">{{ blockingAttachmentReason }}</span>
         </div>
-        <div class="grid gap-2 sm:grid-cols-2">
-          <Button variant="outline" class="h-9 rounded-xl" :disabled="props.isSavingDraft || !composeAccountId" @click="emit('saveDraft')">
+        <div class="grid grid-cols-[1fr_1.7fr] gap-2 sm:flex sm:items-center">
+          <Button variant="outline" class="h-10 rounded-xl px-3 text-xs sm:h-9 sm:px-4" :disabled="props.isSavingDraft || !composeAccountId" @click="emit('saveDraft')">
             {{ props.isSavingDraft ? '保存中' : compose.draftId ? '更新草稿' : '保存草稿' }}
           </Button>
-          <Button class="h-9 rounded-xl" :disabled="!canSubmit" :title="blockingAttachmentReason || undefined" @click="sendButtonClick">
+          <Button class="h-10 rounded-xl px-4 text-[13px] font-medium sm:h-9 sm:px-5" :disabled="!canSubmit" @click="sendButtonClick">
             <Send class="h-4 w-4" />
             <span>{{ props.isSending ? '发送中' : '发送邮件' }}</span>
           </Button>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  AlertTriangle,
   ArrowLeft,
   Bell,
   Bot,
@@ -10,6 +11,7 @@ import {
   Download,
   FileText,
   HeartPulse,
+  KeyRound,
   ListChecks,
   Paperclip,
   Plus,
@@ -18,13 +20,26 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Type,
   Users,
   X,
 } from 'lucide-vue-next'
 import { ref } from 'vue'
 import type { Component } from 'vue'
 import { formatAttachmentSize } from '~/composables/useMailFormatters'
+import { showToast } from '~/composables/useToast'
+import {
+  detectAccountProvider,
+  getAccountSidebarLabel,
+  resolveAccountColor,
+} from '~/lib/account-appearance'
+import {
+  buildDiagnosticGuide,
+  getAccountErrorSummary,
+  hasAccountIssue,
+} from '~/lib/account-diagnostics'
 import type {
+  AccountSummary,
   ContactItem,
   ContactsResponse,
   MailRuleExecutionsResponse,
@@ -107,6 +122,8 @@ type AttachmentSummaryResponse = {
 
 type SectionId =
   | 'accounts'
+  | 'security'
+  | 'reading'
   | 'health'
   | 'system'
   | 'contacts'
@@ -126,16 +143,23 @@ type SectionId =
 
 const props = withDefaults(defineProps<{
   embedded?: boolean
+  initialAccounts?: AccountSummary[]
   initialAccountId?: string | null
+  initialAccountView?: 'list' | 'detail' | 'connect' | null
+  initialAccountTab?: 'config' | 'sync' | 'diagnostics' | null
   initialSection?: SectionId
 }>(), {
   embedded: false,
+  initialAccounts: undefined,
   initialAccountId: null,
+  initialAccountView: null,
+  initialAccountTab: null,
   initialSection: 'accounts',
 })
 
 const emit = defineEmits<{
   close: []
+  accountsChanged: []
 }>()
 
 const route = useRoute()
@@ -217,8 +241,24 @@ const templateForm = reactive({
 })
 
 function setNotice(message: string) {
-  operationNotice.value = message
+  if (message) {
+    showToast(message)
+  }
 }
+
+watch(
+  [operationNotice, systemNotice, contactsNotice, rulesNotice, notificationsNotice, templatesNotice],
+  (values) => {
+    const refs = [operationNotice, systemNotice, contactsNotice, rulesNotice, notificationsNotice, templatesNotice]
+    values.forEach((value, index) => {
+      if (value) {
+        showToast(value)
+        refs[index].value = ''
+      }
+    })
+  },
+  { immediate: true },
+)
 
 const {
   accounts,
@@ -237,6 +277,7 @@ const {
   deleteSelectedAccount: deleteSelectedAccountBase,
 } = useAccounts({
   initialAccountId: props.initialAccountId ?? (typeof route.query.accountId === 'string' ? route.query.accountId : null),
+  initialAccounts: props.initialAccounts,
   syncRouteQuery: !props.embedded,
   setNotice,
 })
@@ -264,16 +305,16 @@ const {
   refresh: refreshSettingsState,
 })
 
-const authState = useState<{ user?: { role?: string } | null } | null>('auth-me', () => null)
+const authState = useState<{ user?: { id?: string, email?: string, displayName?: string | null, role?: string } | null } | null>('auth-me', () => null)
 const isAdmin = computed(() => authState.value?.user?.role === 'admin')
 
 const { data: systemData, pending: systemPending, refresh: refreshSystemSettings } = useAsyncData<{ settings: SystemSettings, defaults: SystemSettings }>(
   'settings-admin-system',
-  async () => isAdmin.value
+  async () => isAdmin.value && activeSection.value === 'system'
     ? await $fetch<{ settings: SystemSettings, defaults: SystemSettings }>('/api/admin/system-settings')
     : { settings: defaultSystemSettings(), defaults: defaultSystemSettings() },
   {
-    watch: [isAdmin],
+    watch: [isAdmin, () => activeSection.value === 'system'],
     default: () => ({
       settings: defaultSystemSettings(),
       defaults: defaultSystemSettings(),
@@ -309,11 +350,11 @@ const defaultAttachmentSummary = (): AttachmentSummaryResponse => ({
 })
 const { data: attachmentSummaryData, refresh: refreshAttachmentSummary } = useAsyncData<AttachmentSummaryResponse>(
   'settings-admin-attachments-summary',
-  async () => isAdmin.value
+  async () => isAdmin.value && activeSection.value === 'system'
     ? await $fetch<AttachmentSummaryResponse>('/api/admin/attachments/summary')
     : defaultAttachmentSummary(),
   {
-    watch: [isAdmin],
+    watch: [isAdmin, () => activeSection.value === 'system'],
     default: defaultAttachmentSummary,
   },
 )
@@ -336,37 +377,66 @@ const { data: healthData } = useAsyncData<{
   }>
 }>(
   'settings-admin-account-health',
-  async () => isAdmin.value
+  async () => activeSection.value === 'health'
     ? await $fetch('/api/admin/account-health')
     : {
         summary: { total: 0, healthy: 0, warning: 0, blocked: 0, mailSecretConfigured: false },
         accounts: [],
       },
   {
-    watch: [isAdmin],
+    watch: [() => activeSection.value === 'health'],
     default: () => ({
       summary: { total: 0, healthy: 0, warning: 0, blocked: 0, mailSecretConfigured: false },
       accounts: [],
     }),
   },
 )
-const { data: contactsData, pending: contactsPending, refresh: refreshContacts } = useFetch<ContactsResponse>('/api/admin/contacts', {
-  query: computed(() => ({
-    scope: contactScopeFilter.value,
-    q: contactSearch.value || undefined,
-    take: 100,
-  })),
-  watch: [contactScopeFilter, contactSearch],
-  default: () => ({ contacts: [] }),
-})
-const { data: rulesData, refresh: refreshRules } = useFetch<MailRulesResponse>('/api/rules', { default: () => ({ rules: [] }) })
-const { data: executionsData, refresh: refreshExecutions } = useFetch<MailRuleExecutionsResponse>('/api/rule-executions', {
-  default: () => ({ executions: [] }),
-})
-const { data: notificationRulesData, refresh: refreshNotificationRules } = useFetch<NotificationRulesResponse>('/api/notifications/rules', { default: () => ({ rules: [] }) })
-const { data: notificationLogsData, refresh: refreshNotificationLogs } = useFetch<NotificationLogsResponse>('/api/notifications/logs', { default: () => ({ logs: [] }) })
-const { data: templatesData, refresh: refreshTemplates } = useFetch<TemplatesResponse>('/api/templates', { default: () => ({ templates: [] }) })
-const { data: signaturesData, refresh: refreshSignatures } = useFetch<SignaturesResponse>('/api/signatures', { default: () => ({ signatures: [] }) })
+const { data: contactsData, pending: contactsPending, refresh: refreshContacts } = useAsyncData<ContactsResponse>(
+  'settings-admin-contacts',
+  async () => activeSection.value === 'contacts'
+    ? await $fetch<ContactsResponse>(isAdmin.value ? '/api/admin/contacts' : '/api/contacts', {
+        query: {
+          scope: isAdmin.value ? contactScopeFilter.value : (contactScopeFilter.value === 'shared' ? 'all' : contactScopeFilter.value),
+          q: contactSearch.value || undefined,
+          take: 100,
+        },
+      })
+    : { contacts: [] },
+  {
+    watch: [isAdmin, () => activeSection.value === 'contacts', contactScopeFilter, contactSearch],
+    default: () => ({ contacts: [] }),
+  },
+)
+const { data: rulesData, refresh: refreshRules } = useAsyncData<MailRulesResponse>(
+  'settings-rules',
+  async () => activeSection.value === 'rules' ? await $fetch<MailRulesResponse>('/api/rules') : { rules: [] },
+  { watch: [() => activeSection.value === 'rules'], default: () => ({ rules: [] }) },
+)
+const { data: executionsData, refresh: refreshExecutions } = useAsyncData<MailRuleExecutionsResponse>(
+  'settings-rule-executions',
+  async () => activeSection.value === 'rules' ? await $fetch<MailRuleExecutionsResponse>('/api/rule-executions') : { executions: [] },
+  { watch: [() => activeSection.value === 'rules'], default: () => ({ executions: [] }) },
+)
+const { data: notificationRulesData, refresh: refreshNotificationRules } = useAsyncData<NotificationRulesResponse>(
+  'settings-notification-rules',
+  async () => activeSection.value === 'notifications' ? await $fetch<NotificationRulesResponse>('/api/notifications/rules') : { rules: [] },
+  { watch: [() => activeSection.value === 'notifications'], default: () => ({ rules: [] }) },
+)
+const { data: notificationLogsData, refresh: refreshNotificationLogs } = useAsyncData<NotificationLogsResponse>(
+  'settings-notification-logs',
+  async () => activeSection.value === 'notifications' ? await $fetch<NotificationLogsResponse>('/api/notifications/logs') : { logs: [] },
+  { watch: [() => activeSection.value === 'notifications'], default: () => ({ logs: [] }) },
+)
+const { data: templatesData, refresh: refreshTemplates } = useAsyncData<TemplatesResponse>(
+  'settings-templates',
+  async () => activeSection.value === 'templates' ? await $fetch<TemplatesResponse>('/api/templates') : { templates: [] },
+  { watch: [() => activeSection.value === 'templates'], default: () => ({ templates: [] }) },
+)
+const { data: signaturesData, refresh: refreshSignatures } = useAsyncData<SignaturesResponse>(
+  'settings-signatures',
+  async () => activeSection.value === 'templates' ? await $fetch<SignaturesResponse>('/api/signatures') : { signatures: [] },
+  { watch: [() => activeSection.value === 'templates'], default: () => ({ signatures: [] }) },
+)
 
 watch(
   () => systemData.value.settings,
@@ -376,6 +446,8 @@ watch(
 
 const sections = [
   { id: 'accounts', group: '邮箱与偏好', label: '邮箱账号', description: '连接、参数、诊断、同步', icon: Settings },
+  { id: 'security', group: '邮箱与偏好', label: '账号安全', description: '修改登录密码', icon: KeyRound },
+  { id: 'reading', group: '邮箱与偏好', label: '阅读与外观', description: '字体、字号与移动端手势', icon: Type },
   { id: 'rules', group: '邮箱与偏好', label: '标签与规则', description: '自动归档、星标、标签', icon: ListChecks },
   { id: 'templates', group: '邮箱与偏好', label: '模板与签名', description: '常用回复和默认签名', icon: BookOpen },
   { id: 'notifications', group: '邮箱与偏好', label: '通知策略', description: '浏览器通知和 Webhook', icon: Bell },
@@ -394,7 +466,20 @@ const sections = [
   { id: 'deployment', group: '系统与运维', label: '部署与备份', description: 'MAIL_SECRET、Docker、HTTPS', icon: FileText },
 ] satisfies Array<{ id: SectionId, group: string, label: string, description: string, icon: Component }>
 
-const PERSONAL_SECTION_IDS = new Set<SectionId>(['rules', 'templates', 'notifications', 'data'])
+const PERSONAL_SECTION_IDS = new Set<SectionId>([
+  'accounts',
+  'security',
+  'reading',
+  'rules',
+  'templates',
+  'notifications',
+  'contacts',
+  'data',
+  'agents',
+  'ai',
+  'health',
+  'retry',
+])
 const visibleSections = computed(() =>
   isAdmin.value ? sections : sections.filter((item) => PERSONAL_SECTION_IDS.has(item.id)),
 )
@@ -410,15 +495,24 @@ const sectionGroups = computed(() =>
 
 watch(isAdmin, (admin) => {
   if (!admin && !PERSONAL_SECTION_IDS.has(activeSection.value)) {
-    activeSection.value = 'rules'
+    activeSection.value = 'accounts'
   }
 }, { immediate: true })
 
 const prefsSearch = ref('')
-const accountViewMode = ref<'list' | 'detail' | 'connect'>('list')
-const accountDetailTab = ref<'config' | 'sync' | 'diagnostics'>('config')
+const accountViewMode = ref<'list' | 'detail' | 'connect'>(
+  props.initialAccountView
+  ?? (props.initialAccountTab && props.initialAccountId ? 'detail' : 'list'),
+)
+const accountDetailTab = ref<'config' | 'sync' | 'diagnostics'>(props.initialAccountTab ?? 'config')
 const systemSubTab = ref<'general' | 'mail' | 'storage'>('general')
 const showCreateContact = ref(false)
+
+const selectedAccountGuide = computed(() => {
+  const account = selectedAccount.value
+  if (!account || !hasAccountIssue(account)) return null
+  return buildDiagnosticGuide(account.lastError || '账号状态异常，请测试连接排查')
+})
 
 const filteredSections = computed(() => {
   const q = prefsSearch.value.trim().toLowerCase()
@@ -437,10 +531,10 @@ function accountAvatarBg(id: string) {
   return accountAvatarPalette[hash % accountAvatarPalette.length]
 }
 
-function openAccountDetail(accountId: string) {
+function openAccountDetail(accountId: string, tab: 'config' | 'sync' | 'diagnostics' = 'config') {
   selectedAccountId.value = accountId
   accountViewMode.value = 'detail'
-  accountDetailTab.value = 'config'
+  accountDetailTab.value = tab
 }
 
 function openAddAccount() {
@@ -532,21 +626,25 @@ async function refreshAfterImport() {
 async function createAccount() {
   await createAccountBase()
   await refreshDiagnosticsState()
+  emit('accountsChanged')
 }
 
 async function saveAccountSettings() {
   await saveAccountSettingsBase()
   await refreshDiagnosticsState()
+  emit('accountsChanged')
 }
 
 async function updateSelectedAccount(payload: Parameters<typeof updateSelectedAccountBase>[0]) {
   await updateSelectedAccountBase(payload)
   await refreshDiagnosticsState()
+  emit('accountsChanged')
 }
 
 async function deleteSelectedAccount() {
   await deleteSelectedAccountBase()
   await refreshDiagnosticsState()
+  emit('accountsChanged')
 }
 
 async function revokeSelectedAccountAgentAuthorization(authorizationId: string) {
@@ -669,7 +767,7 @@ async function saveContact() {
     return
   }
   try {
-    await $fetch('/api/admin/contacts', {
+    await $fetch(isAdmin.value ? '/api/admin/contacts' : '/api/contacts', {
       method: 'POST',
       body: {
         email: contactForm.email,
@@ -677,7 +775,7 @@ async function saveContact() {
         company: contactForm.company,
         notes: contactForm.notes,
         labels: splitLabels(contactForm.labelsText),
-        scope: contactForm.scope,
+        scope: isAdmin.value ? contactForm.scope : 'personal',
       },
     })
     Object.assign(contactForm, {
@@ -686,7 +784,7 @@ async function saveContact() {
       company: '',
       notes: '',
       labelsText: '',
-      scope: 'shared',
+      scope: isAdmin.value ? 'shared' : 'personal',
     })
     contactsNotice.value = '联系人已保存'
     await refreshContacts()
@@ -911,7 +1009,7 @@ function defaultSystemSettings(): SystemSettings {
     maxBodyTextChars: 200_000,
     maxBodyHtmlChars: 500_000,
     largeAttachmentConfirmBytes: 10 * 1024 * 1024,
-    maxAttachmentDownloadBytes: 50 * 1024 * 1024,
+    maxAttachmentDownloadBytes: 100 * 1024 * 1024,
     orphanDraftAttachmentTtlDays: 7,
     oversizedAttachmentContentTtlDays: 30,
     agentRateLimitPerMinute: 60,
@@ -987,6 +1085,8 @@ function normalizeSectionId(value: unknown): SectionId {
   const candidate = typeof value === 'string' ? value : ''
   const validSections: SectionId[] = [
     'accounts',
+    'security',
+    'reading',
     'health',
     'system',
     'contacts',
@@ -1006,6 +1106,16 @@ function normalizeSectionId(value: unknown): SectionId {
   ]
   return validSections.includes(candidate as SectionId) ? candidate as SectionId : 'accounts'
 }
+function goBackToMailbox() {
+  if (typeof window !== 'undefined') {
+    const historyBack = typeof window.history.state?.back === 'string' ? window.history.state.back : ''
+    if (historyBack && historyBack.startsWith('/') && !historyBack.startsWith('/settings')) {
+      router.back()
+      return
+    }
+  }
+  void router.push({ name: 'mailbox' })
+}
 </script>
 
 <template>
@@ -1013,15 +1123,15 @@ function normalizeSectionId(value: unknown): SectionId {
     <!-- Dedicated Top Header Bar (Zero overlap with content buttons) -->
     <header class="flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-[var(--lumina-canvas-elevated)] px-4 md:px-5">
       <div class="flex min-w-0 flex-1 items-center gap-3 md:gap-4">
-        <RouterLink
+        <button
           v-if="!props.embedded"
-          :to="{ name: 'mailbox' }"
+          type="button"
           class="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
           aria-label="返回邮件"
-          title="返回邮件"
+          @click="goBackToMailbox"
         >
           <ArrowLeft class="size-4" />
-        </RouterLink>
+        </button>
         <h1 class="shrink-0 text-[14.5px] font-semibold tracking-tight text-foreground">偏好设置</h1>
 
         <div class="relative flex w-44 max-w-full items-center sm:w-64">
@@ -1121,10 +1231,6 @@ function normalizeSectionId(value: unknown): SectionId {
               </div>
             </header>
 
-            <div v-if="operationNotice" class="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-700 dark:text-blue-300">
-              {{ operationNotice }}
-            </div>
-
             <!-- Accounts Section: macOS Sequoia Inset List + Drill-Down Detail -->
             <section v-if="activeSection === 'accounts'" class="grid gap-5">
               <!-- 1. Accounts Overview List -->
@@ -1150,31 +1256,42 @@ function normalizeSectionId(value: unknown): SectionId {
                     :key="account.id"
                     type="button"
                     class="flex w-full items-center justify-between gap-3 border-b border-border/60 px-4 py-3.5 text-left transition-colors last:border-b-0 hover:bg-black/[0.035] dark:hover:bg-white/[0.045]"
-                    @click="openAccountDetail(account.id)"
+                    @click="openAccountDetail(account.id, hasAccountIssue(account) ? 'diagnostics' : 'config')"
                   >
                     <div class="flex min-w-0 items-center gap-3">
-                      <div
-                        class="flex size-8 shrink-0 items-center justify-center rounded-[9px] text-xs font-semibold text-white"
-                        :class="accountAvatarBg(account.id)"
-                      >
-                        {{ (account.displayName || account.email || '?').slice(0, 1).toUpperCase() }}
+                      <div class="relative flex size-9 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-[var(--lumina-sheet)] shadow-xs">
+                        <ProviderIcon :provider-key="detectAccountProvider(account).key" size="md" />
+                        <span
+                          class="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-[var(--lumina-sheet)]"
+                          :style="{ backgroundColor: resolveAccountColor(account) }"
+                        />
                       </div>
                       <div class="min-w-0">
-                        <div class="truncate text-[13.5px] font-medium text-foreground">{{ account.email }}</div>
+                        <div class="truncate text-[13.5px] font-medium text-foreground">
+                          {{ getAccountSidebarLabel(account) }}
+                        </div>
                         <div class="mt-0.5 truncate text-xs text-muted-foreground">
-                          {{ account.provider === 'gmail' ? 'Gmail' : account.provider === 'outlook' ? 'Outlook' : 'Custom IMAP / SMTP' }}
+                          <span v-if="account.alias?.trim()">{{ account.email }} · </span>
+                          {{ detectAccountProvider(account).label }}
                           <span v-if="account.isAgentDedicated"> · Agent 专属</span>
+                        </div>
+                        <div
+                          v-if="hasAccountIssue(account)"
+                          class="mt-1 flex items-center gap-1 truncate text-[11.5px] text-amber-700 dark:text-amber-300"
+                        >
+                          <AlertTriangle class="size-3 shrink-0" />
+                          <span class="truncate">{{ getAccountErrorSummary(account) }}</span>
                         </div>
                       </div>
                     </div>
 
                     <div class="flex shrink-0 items-center gap-2.5">
-                      <span class="hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
+                      <span class="hidden items-center gap-1.5 text-xs sm:inline-flex" :class="hasAccountIssue(account) ? 'font-medium text-amber-700 dark:text-amber-300' : 'text-muted-foreground'">
                         <span
                           class="size-1.5 rounded-full"
-                          :class="account.lastError || account.status === 'error' ? 'bg-amber-500' : account.syncEnabled === false ? 'bg-zinc-400' : 'bg-emerald-500'"
+                          :class="hasAccountIssue(account) ? 'bg-amber-500' : account.syncEnabled === false ? 'bg-zinc-400' : 'bg-emerald-500'"
                         />
-                        {{ account.lastError || account.status === 'error' ? '需检查' : account.idleEnabled ? 'IDLE 实时' : account.syncEnabled === false ? '已暂停' : '同步正常' }}
+                        {{ hasAccountIssue(account) ? '需检查' : account.idleEnabled ? '实时推送' : account.syncEnabled === false ? '已暂停' : '定时同步' }}
                       </span>
                       <ChevronRight class="size-4 text-muted-foreground/50" />
                     </div>
@@ -1195,7 +1312,7 @@ function normalizeSectionId(value: unknown): SectionId {
                 </div>
 
                 <p class="px-1 text-xs text-muted-foreground">
-                  支持 Gmail / Outlook OAuth 一键授权，以及任意自定义 IMAP / SMTP 邮箱服务。
+                  支持 QQ、网易 163/126、Gmail、Outlook、腾讯/阿里/网易企业邮及任意标准 IMAP / SMTP 邮箱服务。
                 </p>
               </template>
 
@@ -1234,8 +1351,48 @@ function normalizeSectionId(value: unknown): SectionId {
                     <ChevronLeft class="size-4" />
                     返回账号列表
                   </button>
-                  <h2 class="truncate text-[18px] font-semibold tracking-tight">{{ selectedAccount?.email || '邮箱详情' }}</h2>
-                  <p class="mt-0.5 text-xs text-muted-foreground">管理连接参数、同步策略、实时监听与连接诊断</p>
+                  <div class="flex items-center gap-2.5">
+                    <ProviderIcon
+                      v-if="selectedAccount"
+                      :provider-key="detectAccountProvider(selectedAccount).key"
+                      size="md"
+                    />
+                    <h2 class="truncate text-[18px] font-semibold tracking-tight">{{ selectedAccount?.alias?.trim() || selectedAccount?.email || '邮箱详情' }}</h2>
+                  </div>
+                  <p class="mt-0.5 text-xs text-muted-foreground">
+                    <span v-if="selectedAccount?.alias?.trim()">{{ selectedAccount.email }} · </span>
+                    管理外观、连接参数、同步策略与连接诊断
+                  </p>
+                </div>
+
+                <!-- Inline Issue Alert Banner when account needs attention -->
+                <div
+                  v-if="selectedAccountGuide && accountDetailTab !== 'diagnostics'"
+                  class="flex flex-wrap items-start justify-between gap-3 rounded-[13px] border border-amber-500/30 bg-amber-500/[0.08] p-3.5 text-xs"
+                >
+                  <div class="flex min-w-0 flex-1 items-start gap-2.5">
+                    <AlertTriangle class="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div class="min-w-0 space-y-1">
+                      <div class="font-semibold text-amber-900 dark:text-amber-200">{{ selectedAccountGuide.title }}</div>
+                      <div class="text-amber-900/85 dark:text-amber-100/85">{{ selectedAccountGuide.whatToCheck }}</div>
+                    </div>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      class="inline-flex h-7 items-center rounded-lg border border-amber-500/40 bg-[var(--lumina-sheet)] px-2.5 text-[11.5px] font-medium text-amber-900 transition-colors hover:bg-amber-500/10 dark:text-amber-200"
+                      @click="testSelectedAccount()"
+                    >
+                      测试 IMAP
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-flex h-7 items-center rounded-lg bg-amber-600 px-2.5 text-[11.5px] font-medium text-white transition-opacity hover:opacity-90"
+                      @click="accountDetailTab = 'diagnostics'"
+                    >
+                      查看排查步骤
+                    </button>
+                  </div>
                 </div>
 
                 <div class="flex items-end gap-5 border-b border-border/70">
@@ -1271,6 +1428,7 @@ function normalizeSectionId(value: unknown): SectionId {
                   :selected-account="selectedAccount"
                   :selected-account-id="selectedAccountId"
                   :is-saving-account-settings="isSavingAccountSettings"
+                  :is-admin="isAdmin"
                   @save="saveAccountSettings"
                   @revoke-agent="revokeSelectedAccountAgentAuthorization"
                   @update-agent-dedicated="updateSelectedAccount"
@@ -1298,12 +1456,29 @@ function normalizeSectionId(value: unknown): SectionId {
 
                 <AccountDiagnostics
                   v-else
+                  :selected-account="selectedAccount"
                   :diagnostics="diagnostics"
                   :diagnostics-issues="diagnosticsIssues"
                   :selected-watcher="selectedWatcher"
+                  :is-testing-account="isTestingAccount"
+                  :is-testing-smtp-account="isTestingSmtpAccount"
+                  :is-syncing-account="isSyncingAccount"
+                  @test-imap="testSelectedAccount"
+                  @test-smtp="testSelectedSmtpAccount"
+                  @sync="syncSelectedAccount"
+                  @go-config="accountDetailTab = 'config'"
                 />
               </template>
             </section>
+
+        <AccountSecurityPanel
+          v-else-if="activeSection === 'security'"
+          :user="authState?.user ?? null"
+        />
+
+        <ReadingPreferencesPanel
+          v-else-if="activeSection === 'reading'"
+        />
 
         <AccountHealthPanel
           v-else-if="activeSection === 'health'"
@@ -1312,9 +1487,6 @@ function normalizeSectionId(value: unknown): SectionId {
         />
 
         <section v-else-if="activeSection === 'system'" class="flex flex-col gap-5">
-          <div v-if="systemNotice" class="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-700 dark:text-blue-300">
-            {{ systemNotice }}
-          </div>
           <div v-if="systemPending" class="lumina-inset-group rounded-[13px] p-8 text-center text-xs text-muted-foreground">
             正在加载系统设置...
           </div>
@@ -1364,7 +1536,7 @@ function normalizeSectionId(value: unknown): SectionId {
                   <div class="flex items-center justify-between gap-4 px-4 py-3.5">
                     <div>
                       <div class="text-[13px] font-medium text-foreground">后台同步间隔（分钟）</div>
-                      <div class="text-xs text-muted-foreground">IMAP IDLE 之外的全局兜底轮询频率</div>
+                      <div class="text-xs text-muted-foreground">实时推送之外的全局兜底轮询频率</div>
                     </div>
                     <Input v-model.number="syncIntervalMinutes" type="number" min="1" max="1440" class="h-8 w-24 rounded-[9px] bg-[var(--lumina-sheet)] text-right text-xs tabular-nums" />
                   </div>
@@ -1576,10 +1748,6 @@ function normalizeSectionId(value: unknown): SectionId {
 
         <!-- Contacts Section: Tabbed Inset List + Drill-in Create Form -->
         <section v-else-if="activeSection === 'contacts'" class="flex flex-col gap-5">
-          <div v-if="contactsNotice" class="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-700 dark:text-blue-300">
-            {{ contactsNotice }}
-          </div>
-
           <template v-if="showCreateContact">
             <div>
               <button type="button" class="mb-2 inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground" @click="showCreateContact = false">
@@ -1705,7 +1873,6 @@ function normalizeSectionId(value: unknown): SectionId {
           :accounts="dedicatedAgentAccounts"
           :rules="rules"
           :executions="ruleExecutions"
-          :notice="rulesNotice"
           @create="createRule"
           @run="runRules"
           @delete="deleteRule"
@@ -1718,7 +1885,6 @@ function normalizeSectionId(value: unknown): SectionId {
           :accounts="accounts"
           :rules="notificationRules"
           :logs="notificationLogs"
-          :notice="notificationsNotice"
           @create="createNotificationRule"
           @request-permission="requestBrowserPermission"
           @delete="deleteNotificationRule"
@@ -1732,7 +1898,6 @@ function normalizeSectionId(value: unknown): SectionId {
           :accounts="accounts"
           :signatures="signatures"
           :templates="templates"
-          :notice="templatesNotice"
           @create-signature="createSignature"
           @delete-signature="deleteSignature"
           @create-template="createTemplate"

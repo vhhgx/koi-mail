@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { Loader2, RefreshCw } from 'lucide-vue-next'
+import { ACCOUNT_COLOR_PRESETS, resolveAccountColor } from '~/lib/account-appearance'
 import type { AccountSettingsForm, AccountSummary, FolderItem, FoldersResponse } from '~/types/mail'
 
 const accountSettings = defineModel<AccountSettingsForm>('accountSettings', { required: true })
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   selectedAccount: AccountSummary | null
   selectedAccountId: string | null
   isSavingAccountSettings: boolean
-}>()
+  isAdmin?: boolean
+}>(), {
+  isAdmin: true,
+})
 
 const emit = defineEmits<{
   save: []
@@ -87,19 +91,43 @@ function emitDedicatedUpdate(isAgentDedicated: boolean, defaultAgentAppId = sele
 function updateDefaultAgent(event: Event) {
   emitDedicatedUpdate(true, event.target instanceof HTMLSelectElement ? event.target.value : '')
 }
+
+const effectiveColor = computed(() => {
+  if (accountSettings.value.color) return accountSettings.value.color
+  return props.selectedAccount ? resolveAccountColor({ id: props.selectedAccount.id, color: null }) : ACCOUNT_COLOR_PRESETS[0].value
+})
+
+const previewLabel = computed(() => (
+  accountSettings.value.alias.trim()
+  || props.selectedAccount?.email.split('@')[0]
+  || '邮箱'
+))
 </script>
 
 <template>
   <section class="flex flex-col gap-6">
     <!-- 1. Connection & Identity -->
     <div class="grid gap-2">
-      <div class="px-1 text-xs font-medium text-muted-foreground">连接参数</div>
+      <div class="px-1 text-xs font-medium text-muted-foreground">外观与连接参数</div>
       <div class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
         <div class="grid gap-3.5 sm:grid-cols-2">
           <label class="grid gap-1.5">
-            <span class="text-xs font-medium text-foreground/85">显示名称</span>
-            <Input v-model="accountSettings.displayName" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="发件人显示名称" />
+            <span class="text-xs font-medium text-foreground/85">邮箱备注名</span>
+            <Input v-model="accountSettings.alias" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="用于首页邮件列表与左侧栏显示" />
           </label>
+          <label class="grid gap-1.5">
+            <span class="text-xs font-medium text-foreground/85">发件人显示名称</span>
+            <Input v-model="accountSettings.displayName" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="发信时展示给收件人的名称" />
+          </label>
+        </div>
+
+        <div class="grid gap-3.5 sm:grid-cols-2">
+          <AccountColorPicker
+            v-model="accountSettings.color"
+            :fallback-color="effectiveColor"
+            :preview-label="previewLabel"
+          />
+
           <label class="grid gap-1.5">
             <span class="text-xs font-medium text-foreground/85">新密码 / 授权码</span>
             <Input v-model="accountSettings.password" type="password" autocomplete="new-password" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="留空表示不修改" />
@@ -156,6 +184,18 @@ function updateDefaultAgent(event: Event) {
             </div>
             <Input v-model="accountSettings.smtpUsername" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="SMTP 用户名" />
           </div>
+        </div>
+
+        <div class="flex justify-end border-t border-border/60 pt-3">
+          <button
+            type="button"
+            class="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+            :disabled="!props.selectedAccountId || props.isSavingAccountSettings"
+            @click="emit('save')"
+          >
+            <Loader2 v-if="props.isSavingAccountSettings" class="size-3.5 animate-spin" />
+            {{ props.isSavingAccountSettings ? '保存中...' : '保存外观与连接' }}
+          </button>
         </div>
       </div>
     </div>
@@ -248,7 +288,7 @@ function updateDefaultAgent(event: Event) {
     </div>
 
     <!-- 3. Agent Dedicated & Authorizations -->
-    <div class="grid gap-2">
+    <div v-if="props.isAdmin" class="grid gap-2">
       <div class="px-1 text-xs font-medium text-muted-foreground">Agent 专属与授权</div>
       <div class="lumina-inset-group divide-y divide-border/60 rounded-[13px]">
         <div class="flex items-center justify-between gap-4 px-4 py-3.5">

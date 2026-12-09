@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import DOMPurify from 'dompurify'
+import { useReadingPreferences } from '~/composables/useReadingPreferences'
 
 const props = defineProps<{
   html: string
 }>()
 
 const isDark = useDark()
+const { resolvedBodyFontFamily } = useReadingPreferences()
 const host = ref<HTMLElement | null>(null)
 let shadowRoot: ShadowRoot | null = null
 
-function getEmailBodyStyles(dark: boolean) {
+function getEmailBodyStyles(dark: boolean, fontFamily: string) {
   const fg = dark ? '#e8e8ec' : '#18181b'
   const bg = dark ? '#19191d' : '#ffffff'
   const link = dark ? '#60a5fa' : '#2563eb'
@@ -22,7 +24,7 @@ function getEmailBodyStyles(dark: boolean) {
       min-width: 0;
       color: ${fg};
       background: ${bg};
-      font: 15px/1.82 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "PingFang SC", "Segoe UI", sans-serif;
+      font: 15px/1.8 ${fontFamily};
       letter-spacing: -0.005em;
       overflow-wrap: anywhere;
       word-break: normal;
@@ -32,11 +34,11 @@ function getEmailBodyStyles(dark: boolean) {
     .email-document { min-height: 220px; max-width: 100%; overflow-x: auto; }
     p { margin: 0 0 1rem; }
     a { color: ${link}; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
-    img { max-width: 100% !important; height: auto !important; object-fit: contain; border-radius: 6px; }
-    img[data-lumina-blocked-image="true"] { visibility: hidden; }
+    img { max-width: 100%; height: auto; vertical-align: middle; border: 0; }
+    img[data-lumina-blocked-image="true"] { display: none; }
     table { max-width: 100%; border-collapse: collapse; }
     table, tbody, thead, tfoot, tr { box-sizing: border-box; }
-    td, th { max-width: min(680px, 92vw); vertical-align: top; overflow-wrap: anywhere; }
+    td, th { vertical-align: top; }
     blockquote { margin: 0.85rem 0; padding: 0.15rem 0 0.15rem 0.9rem; border-left: 2px solid ${quoteBorder}; color: ${quote}; font-size: 13.5px; line-height: 1.65; }
     blockquote p { margin: 0 0 0.65rem; }
     blockquote p:last-child { margin-bottom: 0; }
@@ -62,7 +64,7 @@ function getEmailBodyStyles(dark: boolean) {
     pre { max-width: 100%; overflow-x: auto; }
     [width] { max-width: 100%; }
     @media (max-width: 640px) {
-      :host { font-size: 14px; line-height: 1.7; }
+      :host { font-size: 15px; line-height: 1.72; }
       td, th { max-width: 84vw; }
     }
   `
@@ -111,6 +113,36 @@ function enhanceQuotedBlocks(container: HTMLElement) {
   }
 }
 
+function enhanceImages(container: HTMLElement) {
+  const images = Array.from(container.querySelectorAll('img'))
+  for (const img of images) {
+    if (img.getAttribute('data-lumina-blocked-image') === 'true') {
+      continue
+    }
+    const attrWidth = Number.parseInt(img.getAttribute('width') || '', 10)
+    const attrHeight = Number.parseInt(img.getAttribute('height') || '', 10)
+    // Preserve explicit HTML width/height attributes so Retina 2x/3x icons & table layouts don't blow up
+    if (Number.isFinite(attrWidth) && attrWidth > 0 && !img.style.width) {
+      img.style.width = `${attrWidth}px`
+    }
+    if (Number.isFinite(attrHeight) && attrHeight > 0 && !img.style.height) {
+      img.style.height = `${attrHeight}px`
+    }
+    // If an image is wider than the container, scale height proportionally when width is constrained
+    if (Number.isFinite(attrWidth) && attrWidth > 320 && Number.isFinite(attrHeight) && attrHeight > 0) {
+      img.style.aspectRatio = `${attrWidth} / ${attrHeight}`
+      img.style.height = 'auto'
+    }
+    // Hide 1x1 tracking pixels or broken remote images gracefully
+    if (attrWidth === 1 && attrHeight === 1) {
+      img.style.display = 'none'
+    }
+    img.addEventListener('error', () => {
+      img.style.display = 'none'
+    }, { once: true })
+  }
+}
+
 function renderEmailBody() {
   if (!host.value) return
   shadowRoot ||= host.value.attachShadow({ mode: 'open' })
@@ -118,15 +150,16 @@ function renderEmailBody() {
     ADD_ATTR: ['target', 'rel', 'data-lumina-blocked-image'],
     FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form'],
   })
-  shadowRoot.innerHTML = `<style>${getEmailBodyStyles(isDark.value)}</style><div class="email-document">${cleanHtml}</div>`
+  shadowRoot.innerHTML = `<style>${getEmailBodyStyles(isDark.value, resolvedBodyFontFamily.value)}</style><div class="email-document">${cleanHtml}</div>`
   const docEl = shadowRoot.querySelector('.email-document')
   if (docEl instanceof HTMLElement) {
+    enhanceImages(docEl)
     enhanceQuotedBlocks(docEl)
   }
 }
 
 onMounted(renderEmailBody)
-watch([() => props.html, isDark], renderEmailBody)
+watch([() => props.html, isDark, resolvedBodyFontFamily], renderEmailBody)
 </script>
 
 <template>

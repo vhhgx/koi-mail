@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { FileText, Paperclip, Search, Trash2 } from 'lucide-vue-next'
+import { FileText, Loader2, Paperclip, Search, Trash2 } from 'lucide-vue-next'
 import { formatAttachmentSize, formatEmailDate } from '~/composables/useMailFormatters'
 import type { DraftMessageItem } from '~/types/mail'
 
@@ -81,7 +81,8 @@ function draftPdfCount(message: DraftMessageItem) {
             :disabled="props.deletingDraftId === message.id"
             @click="emit('delete', message)"
           >
-            <Trash2 class="size-3" />
+            <Loader2 v-if="props.deletingDraftId === message.id" class="size-3 animate-spin" />
+            <Trash2 v-else class="size-3" />
             <span>{{ props.deletingDraftId === message.id ? '删除中' : '删除' }}</span>
           </button>
         </div>

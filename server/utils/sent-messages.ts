@@ -1,7 +1,7 @@
 import type { MailAttachment, RetryJob, SentMessageAttempt } from '@prisma/client'
 import { prisma } from './prisma.js'
 
-const SENT_ATTACHMENT_DOWNLOAD_LIMIT = 50 * 1024 * 1024
+const SENT_ATTACHMENT_DOWNLOAD_LIMIT = 100 * 1024 * 1024
 
 type AttachmentMetadata = {
   id?: string

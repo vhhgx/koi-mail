@@ -9,9 +9,9 @@ import { createApiError } from './route-errors.js'
 import { getCachedSystemSettings } from './system-settings.js'
 
 export const MAX_ATTACHMENT_COUNT = 20
-export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
-export const MAX_TOTAL_ATTACHMENT_BYTES = 50 * 1024 * 1024
-export const MAX_INCOMING_STORED_ATTACHMENT_BYTES = 10 * 1024 * 1024
+export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
+export const MAX_TOTAL_ATTACHMENT_BYTES = 200 * 1024 * 1024
+export const MAX_INCOMING_STORED_ATTACHMENT_BYTES = 100 * 1024 * 1024
 export const MAX_ATTACHMENT_FILENAME_LENGTH = 255
 export const MAX_ATTACHMENT_CONTENT_TYPE_LENGTH = 120
 

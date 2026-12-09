@@ -1,21 +1,10 @@
 <script setup lang="ts">
-import { Info, Loader2, Lock, Server } from 'lucide-vue-next'
-import type { AccountSummary } from '~/types/mail'
+import { onClickOutside } from '@vueuse/core'
+import { Check, ChevronDown, ChevronUp, Info, Loader2, Lock, Server } from 'lucide-vue-next'
+import { ACCOUNT_COLOR_PRESETS } from '~/lib/account-appearance'
+import type { AccountConnectionForm, AccountSummary } from '~/types/mail'
 
-type AccountForm = {
-  email: string
-  displayName: string
-  provider: string
-  host: string
-  port: number
-  tls: boolean
-  username: string
-  password: string
-  smtpHost: string
-  smtpPort: number
-  smtpTls: boolean
-  smtpUsername: string
-}
+type AccountForm = AccountConnectionForm
 
 type ProviderPreset = {
   id: string
@@ -289,7 +278,7 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     smtpPort: 465,
     smtpTls: true,
     passwordPlaceholder: '输入 Google 应用专用密码',
-    hint: '需在 Google 账号开启两步验证并生成 16 位应用专用密码，或直接使用上方 OAuth 授权。',
+    hint: '需在 Google 账号开启两步验证并生成 16 位应用专用密码。',
     domains: ['gmail.com', 'googlemail.com'],
   },
   {
@@ -302,9 +291,9 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     tls: true,
     smtpHost: 'smtp.office365.com',
     smtpPort: 587,
-    smtpTls: true,
+    smtpTls: false,
     passwordPlaceholder: '输入应用专用密码',
-    hint: '推荐优先使用上方 Microsoft OAuth 一键授权。',
+    hint: 'Microsoft 账号请在安全设置中开启两步验证并生成应用密码（SMTP 587 走 STARTTLS）。',
     domains: ['outlook.com', 'hotmail.com', 'live.com'],
   },
   {
@@ -324,6 +313,16 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
 const personalPresets = PROVIDER_PRESETS.filter((p) => p.group === 'personal')
 const enterprisePresets = PROVIDER_PRESETS.filter((p) => p.group === 'enterprise')
 const otherPresets = PROVIDER_PRESETS.filter((p) => p.group === 'other')
+
+const QUICK_PRESET_CARDS: Array<{ id: string; title: string }> = [
+  { id: 'qq', title: 'QQ 邮箱' },
+  { id: 'netease-163', title: '网易 163' },
+  { id: 'gmail', title: 'Gmail' },
+  { id: 'outlook', title: 'Outlook' },
+  { id: 'exmail-qq', title: '腾讯企业邮' },
+  { id: 'qiye-aliyun', title: '阿里企业邮' },
+  { id: 'custom', title: '自定义 IMAP' },
+]
 
 // Keep models/props compatible with SettingsPanel bindings
 defineModel<string | null>('selectedAccountId', { required: true })
@@ -345,14 +344,24 @@ const selectedPresetId = ref<string>(
     ? 'gmail'
     : newAccount.value.provider === 'outlook'
       ? 'outlook'
-      : 'custom',
+      : 'qq',
 )
+const showAdvancedServer = ref(selectedPresetId.value === 'custom')
 const imapUsernameCustomized = ref(false)
 const smtpUsernameCustomized = ref(false)
 
 const activePreset = computed(() =>
   PROVIDER_PRESETS.find((preset) => preset.id === selectedPresetId.value) ?? PROVIDER_PRESETS[PROVIDER_PRESETS.length - 1],
 )
+
+const fixedEmailDomain = computed(() => activePreset.value.domains?.[0] ?? null)
+const emailLocalPart = ref('')
+
+const previewName = computed(() => (
+  newAccount.value.alias.trim()
+  || (fixedEmailDomain.value ? emailLocalPart.value.trim() : newAccount.value.email.trim().split('@')[0])
+  || '工作邮箱'
+))
 
 function applyPreset(presetId: string) {
   const preset = PROVIDER_PRESETS.find((item) => item.id === presetId)
@@ -366,12 +375,47 @@ function applyPreset(presetId: string) {
     newAccount.value.smtpHost = preset.smtpHost
     newAccount.value.smtpPort = preset.smtpPort
     newAccount.value.smtpTls = preset.smtpTls
+    showAdvancedServer.value = false
+  } else {
+    showAdvancedServer.value = true
   }
+
+  const nextDomain = preset.domains?.[0] ?? null
+  if (nextDomain) {
+    const currentLocal = (emailLocalPart.value || newAccount.value.email.split('@')[0] || '').trim()
+    emailLocalPart.value = currentLocal
+    newAccount.value.email = currentLocal ? `${currentLocal}@${nextDomain}` : ''
+  } else {
+    emailLocalPart.value = newAccount.value.email.split('@')[0] || ''
+  }
+}
+
+function onLocalPartInput(event: Event) {
+  const raw = (event.target as HTMLInputElement).value.trim()
+  if (raw.includes('@')) {
+    const [local, domain] = raw.split('@')
+    const matched = domain
+      ? PROVIDER_PRESETS.find((preset) => preset.domains?.includes(domain.toLowerCase()))
+      : null
+    if (matched && matched.id !== selectedPresetId.value) {
+      emailLocalPart.value = local
+      selectedPresetId.value = matched.id
+      return
+    }
+    emailLocalPart.value = local
+  } else {
+    emailLocalPart.value = raw
+  }
+
+  const domain = fixedEmailDomain.value
+  newAccount.value.email = emailLocalPart.value && domain
+    ? `${emailLocalPart.value}@${domain}`
+    : ''
 }
 
 watch(selectedPresetId, (presetId) => {
   applyPreset(presetId)
-})
+}, { immediate: true })
 
 function onImapUsernameInput() {
   imapUsernameCustomized.value = Boolean(newAccount.value.username.trim())
@@ -393,13 +437,35 @@ watch(() => newAccount.value.email, (email) => {
     newAccount.value.smtpUsername = trimmed
   }
 
-  const domain = trimmed.toLowerCase().split('@')[1]
-  if (!domain || selectedPresetId.value !== 'custom' || newAccount.value.host) return
+  if (!trimmed) {
+    emailLocalPart.value = ''
+    return
+  }
+
+  const [local, domain] = trimmed.toLowerCase().split('@')
+  if (fixedEmailDomain.value && domain === fixedEmailDomain.value) {
+    emailLocalPart.value = trimmed.split('@')[0] || ''
+    return
+  }
+
+  if (!domain) return
   const matched = PROVIDER_PRESETS.find((preset) => preset.domains?.includes(domain))
-  if (matched) {
+  if (matched && matched.id !== selectedPresetId.value) {
+    emailLocalPart.value = local || ''
     selectedPresetId.value = matched.id
   }
 })
+
+const moreMenuOpen = ref(false)
+const moreMenuRef = ref<HTMLElement | null>(null)
+onClickOutside(moreMenuRef, () => {
+  moreMenuOpen.value = false
+})
+
+function selectPresetFromMenu(id: string) {
+  selectedPresetId.value = id
+  moreMenuOpen.value = false
+}
 </script>
 
 <template>
@@ -407,17 +473,138 @@ watch(() => newAccount.value.email, (email) => {
     <!-- Title -->
     <div>
       <h2 class="text-[18px] font-semibold tracking-tight text-foreground">添加邮箱</h2>
-      <p class="mt-0.5 text-xs text-muted-foreground">输入邮箱地址或选择服务商预设，自动填充 IMAP / SMTP 参数</p>
+      <p class="mt-0.5 text-xs text-muted-foreground">选择服务商或直接输入邮箱地址，系统会自动匹配 IMAP / SMTP 服务器参数</p>
     </div>
 
-    <!-- 2. Basic Account Identity -->
+    <!-- 1. Quick Provider Picker -->
     <div class="grid gap-2">
-      <div class="px-1 text-xs font-medium text-muted-foreground">基本信息</div>
+      <div class="flex items-center justify-between gap-2 px-1">
+        <span class="text-xs font-medium text-muted-foreground">选择邮箱服务商</span>
+        <div ref="moreMenuRef" class="relative" @keydown.esc.stop="moreMenuOpen = false">
+          <button
+            type="button"
+            class="inline-flex h-7 w-auto max-w-[220px] items-center justify-between gap-2 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-[11.5px] transition-colors hover:border-foreground/25 hover:text-foreground"
+            :aria-expanded="moreMenuOpen"
+            @click="moreMenuOpen = !moreMenuOpen"
+          >
+            <span class="inline-flex min-w-0 items-center gap-1.5">
+              <ProviderIcon :provider-key="activePreset.id" size="xs" />
+              <span class="truncate text-muted-foreground">更多：{{ activePreset.label }}</span>
+            </span>
+            <ChevronDown class="size-3.5 shrink-0 text-muted-foreground transition-transform" :class="moreMenuOpen ? 'rotate-180' : ''" />
+          </button>
+
+          <Transition
+            enter-active-class="transition duration-150 ease-out"
+            enter-from-class="-translate-y-1 opacity-0 scale-95"
+            enter-to-class="translate-y-0 opacity-100 scale-100"
+            leave-active-class="transition duration-100 ease-in"
+            leave-from-class="translate-y-0 opacity-100 scale-100"
+            leave-to-class="-translate-y-1 opacity-0 scale-95"
+          >
+            <div
+              v-if="moreMenuOpen"
+              class="absolute right-0 top-full z-50 mt-1.5 max-h-80 w-64 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-border/80 bg-popover p-1 text-popover-foreground shadow-[0_12px_32px_rgba(24,24,27,0.16)]"
+            >
+              <div class="px-2 py-1.5 text-[11px] font-medium text-muted-foreground">常用个人邮箱</div>
+              <button
+                v-for="preset in personalPresets"
+                :key="preset.id"
+                type="button"
+                class="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent hover:text-accent-foreground"
+                :class="selectedPresetId === preset.id ? 'bg-accent/70 font-medium text-foreground' : 'text-foreground/90'"
+                @click="selectPresetFromMenu(preset.id)"
+              >
+                <span class="inline-flex min-w-0 items-center gap-2">
+                  <ProviderIcon :provider-key="preset.id" size="xs" />
+                  <span class="truncate">{{ preset.label }}</span>
+                </span>
+                <Check v-if="selectedPresetId === preset.id" class="size-3.5 shrink-0 text-foreground" />
+              </button>
+
+              <div class="my-1 h-px bg-border/70" />
+
+              <div class="px-2 py-1.5 text-[11px] font-medium text-muted-foreground">企业邮箱</div>
+              <button
+                v-for="preset in enterprisePresets"
+                :key="preset.id"
+                type="button"
+                class="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent hover:text-accent-foreground"
+                :class="selectedPresetId === preset.id ? 'bg-accent/70 font-medium text-foreground' : 'text-foreground/90'"
+                @click="selectPresetFromMenu(preset.id)"
+              >
+                <span class="inline-flex min-w-0 items-center gap-2">
+                  <ProviderIcon :provider-key="preset.id" size="xs" />
+                  <span class="truncate">{{ preset.label }}</span>
+                </span>
+                <Check v-if="selectedPresetId === preset.id" class="size-3.5 shrink-0 text-foreground" />
+              </button>
+
+              <div class="my-1 h-px bg-border/70" />
+
+              <div class="px-2 py-1.5 text-[11px] font-medium text-muted-foreground">海外与自定义</div>
+              <button
+                v-for="preset in otherPresets"
+                :key="preset.id"
+                type="button"
+                class="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent hover:text-accent-foreground"
+                :class="selectedPresetId === preset.id ? 'bg-accent/70 font-medium text-foreground' : 'text-foreground/90'"
+                @click="selectPresetFromMenu(preset.id)"
+              >
+                <span class="inline-flex min-w-0 items-center gap-2">
+                  <ProviderIcon :provider-key="preset.id" size="xs" />
+                  <span class="truncate">{{ preset.label }}</span>
+                </span>
+                <Check v-if="selectedPresetId === preset.id" class="size-3.5 shrink-0 text-foreground" />
+              </button>
+            </div>
+          </Transition>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+        <button
+          v-for="card in QUICK_PRESET_CARDS"
+          :key="card.id"
+          type="button"
+          class="flex flex-col items-center justify-center gap-1.5 rounded-[11px] border px-2 py-2.5 text-center transition-all"
+          :class="selectedPresetId === card.id
+            ? 'border-primary bg-primary/[0.06] text-foreground shadow-sm dark:bg-primary/[0.12]'
+            : 'border-border/70 bg-[var(--lumina-sheet)] text-muted-foreground hover:border-foreground/25 hover:text-foreground'"
+          @click="selectedPresetId = card.id"
+        >
+          <ProviderIcon :provider-key="card.id" size="md" />
+          <span class="truncate text-[11.5px] font-medium">{{ card.title }}</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 2. Core Account Credentials & Display -->
+    <div class="grid gap-2">
+      <div class="px-1 text-xs font-medium text-muted-foreground">账号与外观设置</div>
       <div class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
         <div class="grid gap-3.5 sm:grid-cols-2">
           <label class="grid gap-1.5">
-            <span class="text-xs font-medium text-foreground/85">邮箱地址</span>
+            <span class="text-xs font-medium text-foreground/85">邮箱地址 <span class="text-red-500">*</span></span>
+            <div
+              v-if="fixedEmailDomain"
+              class="flex h-9 w-full items-center overflow-hidden rounded-[9px] border border-input bg-[var(--lumina-sheet)] transition-shadow focus-within:ring-1 focus-within:ring-ring"
+            >
+              <input
+                :value="emailLocalPart"
+                type="text"
+                autocomplete="off"
+                class="h-full min-w-0 flex-1 bg-transparent px-3 text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+                placeholder="输入邮箱前缀"
+                required
+                @input="onLocalPartInput"
+              >
+              <span class="flex h-full shrink-0 items-center border-l border-border/70 bg-black/[0.03] px-2.5 text-[12.5px] font-medium text-muted-foreground select-none dark:bg-white/[0.04]">
+                @{{ fixedEmailDomain }}
+              </span>
+            </div>
             <Input
+              v-else
               v-model="newAccount.email"
               type="email"
               autocomplete="off"
@@ -427,67 +614,9 @@ watch(() => newAccount.value.email, (email) => {
             />
           </label>
           <label class="grid gap-1.5">
-            <span class="text-xs font-medium text-foreground/85">显示名称</span>
-            <Input
-              v-model="newAccount.displayName"
-              autocomplete="off"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
-              placeholder="发件人名称（可选）"
-            />
-          </label>
-        </div>
-
-        <div class="grid gap-3.5 sm:grid-cols-2">
-          <label class="grid gap-1.5">
-            <span class="text-xs font-medium text-foreground/85">服务商预设</span>
-            <Select v-model="selectedPresetId">
-              <SelectTrigger class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]">
-                <span class="truncate">{{ activePreset.label }}</span>
-              </SelectTrigger>
-              <SelectContent class="max-h-80 rounded-xl">
-                <SelectGroup>
-                  <SelectLabel class="px-2 py-1.5 text-[11px] font-medium text-muted-foreground">常用个人邮箱</SelectLabel>
-                  <SelectItem
-                    v-for="preset in personalPresets"
-                    :key="preset.id"
-                    :value="preset.id"
-                    class="cursor-pointer rounded-lg text-xs"
-                  >
-                    {{ preset.label }}
-                  </SelectItem>
-                </SelectGroup>
-                <SelectSeparator />
-                <SelectGroup>
-                  <SelectLabel class="px-2 py-1.5 text-[11px] font-medium text-muted-foreground">企业邮箱</SelectLabel>
-                  <SelectItem
-                    v-for="preset in enterprisePresets"
-                    :key="preset.id"
-                    :value="preset.id"
-                    class="cursor-pointer rounded-lg text-xs"
-                  >
-                    {{ preset.label }}
-                  </SelectItem>
-                </SelectGroup>
-                <SelectSeparator />
-                <SelectGroup>
-                  <SelectLabel class="px-2 py-1.5 text-[11px] font-medium text-muted-foreground">海外与自定义</SelectLabel>
-                  <SelectItem
-                    v-for="preset in otherPresets"
-                    :key="preset.id"
-                    :value="preset.id"
-                    class="cursor-pointer rounded-lg text-xs"
-                  >
-                    {{ preset.label }}
-                  </SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </label>
-
-          <label class="grid gap-1.5">
             <span class="flex items-center gap-1.5 text-xs font-medium text-foreground/85">
               <Lock class="size-3 text-muted-foreground" />
-              密码 / 应用专用密码
+              密码 / 授权码 <span class="text-red-500">*</span>
             </span>
             <Input
               v-model="newAccount.password"
@@ -498,6 +627,36 @@ watch(() => newAccount.value.email, (email) => {
               required
             />
           </label>
+        </div>
+
+        <div class="grid gap-3.5 sm:grid-cols-2">
+          <label class="grid gap-1.5">
+            <span class="text-xs font-medium text-foreground/85">邮箱备注名</span>
+            <Input
+              v-model="newAccount.alias"
+              autocomplete="off"
+              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+              placeholder="如：工作主邮、个人 QQ（显示在首页与左侧栏）"
+            />
+          </label>
+          <label class="grid gap-1.5">
+            <span class="text-xs font-medium text-foreground/85">发件人显示名称</span>
+            <Input
+              v-model="newAccount.displayName"
+              autocomplete="off"
+              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+              placeholder="发信时展示给收件人的名称（可选）"
+            />
+          </label>
+        </div>
+
+        <!-- Custom Color Picker + Live Preview -->
+        <div class="border-t border-border/60 pt-3.5">
+          <AccountColorPicker
+            v-model="newAccount.color"
+            :fallback-color="ACCOUNT_COLOR_PRESETS[0].value"
+            :preview-label="previewName"
+          />
         </div>
 
         <!-- Contextual Provider Tip -->
@@ -511,8 +670,38 @@ watch(() => newAccount.value.email, (email) => {
       </div>
     </div>
 
-    <!-- 3. IMAP & SMTP Server Settings -->
-    <div class="grid gap-4 lg:grid-cols-2">
+    <!-- 3. Collapsible IMAP & SMTP Server Settings -->
+    <div class="grid gap-2">
+      <button
+        type="button"
+        class="lumina-inset-group flex w-full items-center justify-between gap-3 rounded-[13px] px-4 py-3 text-left transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.03]"
+        @click="showAdvancedServer = !showAdvancedServer"
+      >
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 text-xs font-semibold text-foreground">
+            <Server class="size-3.5 text-muted-foreground" />
+            <span>IMAP / SMTP 服务器参数</span>
+            <span
+              v-if="selectedPresetId !== 'custom'"
+              class="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300"
+            >
+              已按预设填充
+            </span>
+          </div>
+          <div class="mt-0.5 truncate text-[11.5px] text-muted-foreground tabular-nums">
+            {{ newAccount.host || '未填 IMAP' }}:{{ newAccount.port }} ({{ newAccount.tls ? 'TLS' : '明文' }})
+            ·
+            {{ newAccount.smtpHost || '未填 SMTP' }}:{{ newAccount.smtpPort }} ({{ newAccount.smtpTls ? 'TLS' : 'STARTTLS/明文' }})
+          </div>
+        </div>
+        <span class="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+          {{ showAdvancedServer ? '收起' : '展开修改' }}
+          <ChevronUp v-if="showAdvancedServer" class="size-3.5" />
+          <ChevronDown v-else class="size-3.5" />
+        </span>
+      </button>
+
+      <div v-if="showAdvancedServer" class="grid gap-4 lg:grid-cols-2">
       <!-- IMAP Card -->
       <div class="lumina-inset-group flex flex-col gap-3.5 rounded-[13px] p-4">
         <div class="flex items-center justify-between gap-2">
@@ -639,6 +828,7 @@ watch(() => newAccount.value.email, (email) => {
             @input="onSmtpUsernameInput"
           />
         </label>
+      </div>
       </div>
     </div>
 

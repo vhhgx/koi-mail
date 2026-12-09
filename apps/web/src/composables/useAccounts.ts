@@ -1,4 +1,5 @@
 import { computed, ref, watch } from 'vue'
+import { confirmDialog } from '~/composables/useConfirmDialog'
 import { getErrorMessage } from '~/composables/useMailFormatters'
 import type {
   AccountConnectionForm,
@@ -30,6 +31,8 @@ function createEmptyAccountForm(): AccountConnectionForm {
   return {
     email: '',
     displayName: '',
+    alias: '',
+    color: '',
     provider: 'custom',
     host: '',
     port: 993,
@@ -46,6 +49,8 @@ function createEmptyAccountForm(): AccountConnectionForm {
 function createEmptyAccountSettings(): AccountSettingsForm {
   return {
     displayName: '',
+    alias: '',
+    color: '',
     provider: 'custom',
     host: '',
     port: 993,
@@ -67,6 +72,7 @@ function createEmptyAccountSettings(): AccountSettingsForm {
 
 export function useAccounts(options: {
   initialAccountId?: string | null
+  initialAccounts?: AccountSummary[]
   syncRouteQuery?: boolean
   setNotice?: (message: string) => void
 } = {}) {
@@ -83,7 +89,7 @@ export function useAccounts(options: {
     data: accountsData,
     refresh: refreshAccounts,
   } = useFetch<AccountsResponse>('/api/accounts', {
-    default: () => ({ accounts: [] }),
+    default: () => ({ accounts: options.initialAccounts ? [...options.initialAccounts] : [] }),
   })
 
   const accounts = computed(() => accountsData.value?.accounts ?? [])
@@ -123,6 +129,8 @@ export function useAccounts(options: {
 
       accountSettings.value = {
         displayName: account.displayName ?? '',
+        alias: account.alias ?? '',
+        color: account.color ?? '',
         provider: account.provider || 'custom',
         host: account.host ?? '',
         port: account.port ?? 993,
@@ -207,13 +215,15 @@ export function useAccounts(options: {
         method: 'PATCH',
         body: {
           displayName: accountSettings.value.displayName,
+          alias: accountSettings.value.alias,
+          color: accountSettings.value.color || null,
           provider: accountSettings.value.provider,
-          host: accountSettings.value.host,
+          ...(accountSettings.value.host.trim() || selectedAccount.value?.host ? { host: accountSettings.value.host } : {}),
           port: Number(accountSettings.value.port),
           tls: accountSettings.value.tls,
           username: accountSettings.value.username,
           ...(accountSettings.value.password ? { password: accountSettings.value.password } : {}),
-          smtpHost: accountSettings.value.smtpHost,
+          ...(accountSettings.value.smtpHost.trim() || selectedAccount.value?.smtpHost ? { smtpHost: accountSettings.value.smtpHost } : {}),
           smtpPort: Number(accountSettings.value.smtpPort),
           smtpTls: accountSettings.value.smtpTls,
           smtpUsername: accountSettings.value.smtpUsername,
@@ -252,7 +262,14 @@ export function useAccounts(options: {
 
   async function deleteSelectedAccount() {
     if (!selectedAccountId.value || !selectedAccount.value) return
-    if (!globalThis.confirm(`确定删除 ${selectedAccount.value.email}？`)) return
+    const confirmed = await confirmDialog({
+      title: '删除邮箱账号',
+      description: `确定删除「${selectedAccount.value.alias?.trim() || selectedAccount.value.email}」？删除后将移除本地同步记录与连接配置。`,
+      confirmText: '确认删除',
+      cancelText: '取消',
+      variant: 'destructive',
+    })
+    if (!confirmed) return
 
     const deletedAccountId = selectedAccountId.value
     isDeletingAccount.value = true

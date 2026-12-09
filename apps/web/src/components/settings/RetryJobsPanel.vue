@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { showToast } from '~/composables/useToast'
+
 type RetryJob = {
   id: string
   type: string
@@ -16,6 +18,12 @@ type RetryJob = {
 }
 
 const notice = ref('')
+watch(notice, (value) => {
+  if (value) {
+    showToast(value)
+    notice.value = ''
+  }
+})
 const filters = ref({
   status: 'pending',
   type: '',
@@ -90,10 +98,6 @@ function getErrorMessage(error: unknown) {
 
 <template>
   <div class="flex flex-col gap-5">
-    <div v-if="notice" class="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-700 dark:text-blue-300">
-      {{ notice }}
-    </div>
-
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex flex-wrap items-center gap-2">
         <select v-model="filters.status" class="h-8 rounded-[9px] border border-input bg-[var(--lumina-sheet-subtle)] px-2.5 text-xs text-foreground">

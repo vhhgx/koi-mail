@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { showToast } from '~/composables/useToast'
+
 type AccountOption = {
   id: string
   email: string
@@ -35,6 +37,12 @@ type ManagedUser = {
 
 const notice = ref('')
 const noticeIsError = ref(false)
+watch(notice, (value) => {
+  if (value) {
+    showToast(value, { type: noticeIsError.value ? 'error' : 'success' })
+    notice.value = ''
+  }
+})
 const newUser = ref({
   email: '',
   displayName: '',
@@ -144,16 +152,6 @@ function toggleUserExpand(id: string) {
 
 <template>
   <div class="flex flex-col gap-5">
-    <div
-      v-if="notice"
-      class="rounded-xl border px-3.5 py-2.5 text-xs"
-      :class="noticeIsError
-        ? 'border-destructive/30 bg-destructive/10 text-destructive'
-        : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'"
-    >
-      {{ notice }}
-    </div>
-
     <!-- Top Header Bar -->
     <div class="flex items-center justify-between gap-3">
       <div class="text-xs text-muted-foreground">共 {{ users.length }} 位成员</div>

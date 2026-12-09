@@ -65,7 +65,7 @@ import { assertMailSecretConsistency } from '../../../server/utils/mail-secret-c
 import { startDatabaseMaintenance, stopDatabaseMaintenance } from '../../../server/utils/database-maintenance.js'
 import { readStoredAttachmentContent, removeStoredAttachmentContents } from '../../../server/utils/attachments.js'
 import { normalizeMailHost } from '../../../server/utils/mail-host.js'
-import { syncRemoteEmailState } from '../../../server/utils/real-mail.js'
+import { markEmailsReadRemoteBatch, syncRemoteEmailState } from '../../../server/utils/real-mail.js'
 import { shouldAutoLoadRemoteImages } from '../../../server/utils/remote-image-preferences.js'
 import { deserializeCidImages, normalizeCid } from '../../../server/utils/email-images.js'
 import { fetchRemoteImage } from './remote-image-fetch.js'
@@ -76,11 +76,21 @@ const MIN_PASSWORD_LENGTH = 12
 const ALLOWED_ACCOUNT_PROVIDERS = new Set(['custom', 'gmail', 'outlook'])
 const ALLOWED_ACCOUNT_STATUSES = new Set(['demo', 'connected', 'error', 'disabled'])
 const MAX_ATTACHMENT_COUNT = 20
-const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
-const MAX_TOTAL_ATTACHMENT_BYTES = 50 * 1024 * 1024
-const MAX_ATTACHMENT_DOWNLOAD_BYTES = 50 * 1024 * 1024
+const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
+const MAX_TOTAL_ATTACHMENT_BYTES = 200 * 1024 * 1024
+const MAX_ATTACHMENT_DOWNLOAD_BYTES = 100 * 1024 * 1024
 const MAX_ATTACHMENT_FILENAME_LENGTH = 255
 const MAX_ATTACHMENT_CONTENT_TYPE_LENGTH = 120
+// 请求体上限：JSON 内联 base64 附件是唯一的大请求体场景（/api/send、/api/drafts、/api/mcp、
+// /api/agent/attachments/upload）。单文件上限 100MB，base64 膨胀 4/3 后约 133MB，含 JSON 信封开销取 140mb。
+const GLOBAL_JSON_BODY_LIMIT = '140mb'
+// 服务端没有大表单提交场景（附件走 multipart，由 multer 处理，不经过 bodyParser），2mb 足够。
+const GLOBAL_FORM_BODY_LIMIT = '2mb'
+const GLOBAL_TEXT_BODY_LIMIT = '2mb'
+// 匿名可达路由（登录、setup、登出、设备授权发起等）只需要极小的请求体。
+const ANONYMOUS_BODY_LIMIT = '64kb'
+// 匿名转发 webhook 需容纳 bodyText（20 万字符）与 bodyHtml（50 万字符）及 JSON 转义开销。
+const FORWARD_WEBHOOK_BODY_LIMIT = '4mb'
 const AGENT_DEVICE_CODE_BYTES = 32
 const AGENT_USER_CODE_BYTES = 5
 const AGENT_DEVICE_AUTH_TTL_MS = 10 * 60 * 1000
@@ -145,7 +155,37 @@ app.use(cors({
   },
   allowHeaders: ['Content-Type', 'X-Lumina-Action', 'Authorization', 'Idempotency-Key'],
 }))
-app.use(bodyParser())
+function createRequestBodyParser(limits: { json: string, form: string, text: string }) {
+  return bodyParser({
+    jsonLimit: limits.json,
+    formLimit: limits.form,
+    textLimit: limits.text,
+    onerror: (error: Error) => {
+      if (getErrorStatus(error) !== 413) throw error
+      throw createHttpError(413, '请求体超过大小限制', 'REQUEST_BODY_TOO_LARGE', { ...limits })
+    },
+  })
+}
+
+const defaultRequestBodyParser = createRequestBodyParser({
+  json: GLOBAL_JSON_BODY_LIMIT,
+  form: GLOBAL_FORM_BODY_LIMIT,
+  text: GLOBAL_TEXT_BODY_LIMIT,
+})
+const anonymousRequestBodyParser = createRequestBodyParser({
+  json: ANONYMOUS_BODY_LIMIT,
+  form: ANONYMOUS_BODY_LIMIT,
+  text: ANONYMOUS_BODY_LIMIT,
+})
+const forwardWebhookRequestBodyParser = createRequestBodyParser({
+  json: FORWARD_WEBHOOK_BODY_LIMIT,
+  form: FORWARD_WEBHOOK_BODY_LIMIT,
+  text: FORWARD_WEBHOOK_BODY_LIMIT,
+})
+
+app.use(async (ctx, next) => {
+  await resolveRequestBodyParser(ctx.path)(ctx, next)
+})
 app.use(csrfWriteProtection)
 app.use(agentIdempotencyMiddleware)
 
@@ -227,6 +267,50 @@ router.post('/api/auth/logout', async (ctx) => {
     targetType: 'user',
     targetId: user?.id ?? null,
   })
+  ctx.body = { ok: true }
+})
+
+router.post('/api/auth/change-password', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asRecord(ctx.request.body)
+  const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : ''
+  if (!currentPassword) {
+    throw createHttpError(400, '请输入当前密码', 'AUTH_CURRENT_PASSWORD_REQUIRED')
+  }
+
+  const dbUser = await prisma.user.findUnique({
+    where: { id: user.id },
+    select: { id: true, email: true, displayName: true, passwordHash: true },
+  })
+  if (!dbUser) {
+    throw createHttpError(404, '用户不存在', 'USER_NOT_FOUND')
+  }
+
+  const valid = await verifyPassword(currentPassword, dbUser.passwordHash)
+  if (!valid) {
+    throw createHttpError(400, '当前密码不正确', 'AUTH_CURRENT_PASSWORD_INVALID')
+  }
+
+  const newPassword = normalizePassword(body.newPassword, {
+    username: dbUser.email,
+    displayName: dbUser.displayName,
+  })
+  const passwordHash = await hashPassword(newPassword)
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { passwordHash },
+  })
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'auth.change_password',
+    targetType: 'user',
+    targetId: user.id,
+  })
+
   ctx.body = { ok: true }
 })
 
@@ -747,9 +831,53 @@ router.get('/api/events', async (ctx) => {
 })
 
 router.post('/api/accounts', async (ctx) => {
-  const admin = await requireAdmin(ctx)
+  const user = await requireUser(ctx)
   const payload = normalizeAccountCreatePayload(ctx.request.body)
+
+  if (user.role !== 'admin') {
+    const existing = await prisma.account.findUnique({
+      where: { email: payload.email },
+      select: { id: true },
+    })
+    if (existing) {
+      const hasWritePermission = await prisma.userMailboxPermission.findFirst({
+        where: {
+          userId: user.id,
+          accountId: existing.id,
+          canWrite: true,
+        },
+        select: { id: true },
+      })
+      if (!hasWritePermission) {
+        throw createHttpError(403, '该邮箱已被其他账号绑定，您没有修改权限', 'ACCOUNT_ALREADY_OWNED')
+      }
+    }
+  }
+
   const account = await createPasswordAccount(payload)
+
+  if (user.role !== 'admin') {
+    await prisma.userMailboxPermission.upsert({
+      where: {
+        userId_accountId: {
+          userId: user.id,
+          accountId: account.id,
+        },
+      },
+      create: {
+        userId: user.id,
+        accountId: account.id,
+        canRead: true,
+        canWrite: true,
+        canSend: true,
+      },
+      update: {
+        canRead: true,
+        canWrite: true,
+        canSend: true,
+      },
+    })
+  }
 
   if (account.syncEnabled && account.idleEnabled && process.env.DISABLE_MAIL_IDLE_WATCHERS !== 'true') {
     void startIdleWatcher(account.id).catch(() => undefined)
@@ -758,8 +886,8 @@ router.post('/api/accounts', async (ctx) => {
 
   await writeAuditLog(ctx, {
     actorType: 'user',
-    actorId: admin.id,
-    actorEmail: admin.email,
+    actorId: user.id,
+    actorEmail: user.email,
     action: 'account.create',
     targetType: 'account',
     targetId: account.id,
@@ -775,11 +903,11 @@ router.post('/api/accounts', async (ctx) => {
 })
 
 router.patch('/api/accounts/:id', async (ctx) => {
-  const admin = await requireAdmin(ctx)
   const id = String(ctx.params.id || '')
   if (!id) {
     throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
   }
+  const actor = await requireAccountPermission(ctx, id, 'canWrite')
 
   const payload = normalizeAccountPatchPayload(ctx.request.body)
   const account = await prisma.account.update({
@@ -811,8 +939,8 @@ router.patch('/api/accounts/:id', async (ctx) => {
 
   await writeAuditLog(ctx, {
     actorType: 'user',
-    actorId: admin.id,
-    actorEmail: admin.email,
+    actorId: actor.id,
+    actorEmail: actor.email,
     action: 'account.update',
     targetType: 'account',
     targetId: account.id,
@@ -827,11 +955,11 @@ router.patch('/api/accounts/:id', async (ctx) => {
 })
 
 router.delete('/api/accounts/:id', async (ctx) => {
-  const admin = await requireAdmin(ctx)
   const id = String(ctx.params.id || '')
   if (!id) {
     throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
   }
+  const actor = await requireAccountPermission(ctx, id, 'canWrite')
 
   await stopIdleWatcher(id)
   clearAccountSyncRuns(id)
@@ -850,8 +978,8 @@ router.delete('/api/accounts/:id', async (ctx) => {
 
   await writeAuditLog(ctx, {
     actorType: 'user',
-    actorId: admin.id,
-    actorEmail: admin.email,
+    actorId: actor.id,
+    actorEmail: actor.email,
     action: 'account.delete',
     targetType: 'account',
     targetId: id,
@@ -903,9 +1031,9 @@ router.delete('/api/accounts/:id/agent-permissions/:permissionId', async (ctx) =
 })
 
 router.get('/api/accounts/:id/diagnostics', async (ctx) => {
-  await requireAdmin(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  await requireAccountPermission(ctx, id, 'canRead')
 
   const account = await prisma.account.findUnique({
     where: { id },
@@ -926,16 +1054,16 @@ router.get('/api/accounts/:id/diagnostics', async (ctx) => {
 })
 
 router.post('/api/accounts/:id/test', async (ctx) => {
-  await requireAdmin(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  await requireAccountPermission(ctx, id, 'canWrite')
   ctx.body = await runAccountOpsBridge('test', id)
 })
 
 router.post('/api/accounts/:id/smtp-test', async (ctx) => {
-  await requireAdmin(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  await requireAccountPermission(ctx, id, 'canWrite')
   ctx.body = await runAccountOpsBridge('smtp-test', id)
 })
 
@@ -947,25 +1075,25 @@ router.get('/api/accounts/:id/folders', async (ctx) => {
 })
 
 router.get('/api/accounts/:id/logs', async (ctx) => {
-  await requireAdmin(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  await requireAccountPermission(ctx, id, 'canRead')
   const account = await prisma.account.findUnique({ where: { id }, select: { id: true } })
   if (!account) throw createHttpError(404, '邮箱账号不存在', 'ACCOUNT_NOT_FOUND')
   ctx.body = { logs: await runAccountOpsBridge('logs', id) }
 })
 
 router.post('/api/accounts/:id/watcher/start', async (ctx) => {
-  await requireAdmin(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  await requireAccountPermission(ctx, id, 'canWrite')
   ctx.body = { watcher: await startIdleWatcher(id) }
 })
 
 router.post('/api/accounts/:id/watcher/stop', async (ctx) => {
-  await requireAdmin(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
+  await requireAccountPermission(ctx, id, 'canWrite')
   ctx.body = { watcher: await stopIdleWatcher(id) }
 })
 
@@ -1262,8 +1390,9 @@ router.get('/api/admin/authorizations', async (ctx) => {
 })
 
 router.get('/api/admin/agents', async (ctx) => {
-  await requireAdmin(ctx)
+  const user = await requireUser(ctx)
   const agents = await prisma.agentApp.findMany({
+    where: user.role === 'admin' ? undefined : { createdByUserId: user.id },
     orderBy: { createdAt: 'desc' },
     include: adminAgentInclude(),
   })
@@ -1272,8 +1401,14 @@ router.get('/api/admin/agents', async (ctx) => {
 })
 
 router.post('/api/admin/agents', async (ctx) => {
-  const admin = await requireAdmin(ctx)
+  const user = await requireUser(ctx)
   const payload = normalizeAgentCreatePayload(ctx.request.body)
+  if (user.role !== 'admin' && payload.permissions.length) {
+    const allowedIds = new Set(await getAuthorizedAccountIds(user, 'canWrite') ?? [])
+    if (payload.permissions.some((permission) => !allowedIds.has(permission.accountId))) {
+      throw createHttpError(403, '只能为自己有权限的邮箱授权 Agent', 'AGENT_ACCOUNT_FORBIDDEN')
+    }
+  }
   const apiKey = generateAgentApiKeyLocal()
   const agent = await prisma.agentApp.create({
     data: {
@@ -1283,7 +1418,7 @@ router.post('/api/admin/agents', async (ctx) => {
       callbackUrl: payload.callbackUrl,
       requireWriteConfirmation: payload.requireWriteConfirmation,
       allowWriteWithoutConfirmation: payload.allowWriteWithoutConfirmation,
-      createdByUserId: admin.id,
+      createdByUserId: user.id,
       credentials: {
         create: {
           name: payload.credentialName || '默认密钥',
@@ -1300,8 +1435,8 @@ router.post('/api/admin/agents', async (ctx) => {
 
   await writeAuditLog(ctx, {
     actorType: 'user',
-    actorId: admin.id,
-    actorEmail: admin.email,
+    actorId: user.id,
+    actorEmail: user.email,
     action: 'admin.agent.create',
     targetType: 'agentApp',
     targetId: agent.id,
@@ -1315,15 +1450,30 @@ router.post('/api/admin/agents', async (ctx) => {
 })
 
 router.patch('/api/admin/agents/:id', async (ctx) => {
-  const admin = await requireAdmin(ctx)
+  const user = await requireUser(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, 'Agent ID 不能为空', 'AGENT_ID_REQUIRED')
+
+  if (user.role !== 'admin') {
+    const existing = await prisma.agentApp.findUnique({ where: { id }, select: { createdByUserId: true } })
+    if (!existing) throw createHttpError(404, 'Agent 不存在', 'AGENT_NOT_FOUND')
+    if (existing.createdByUserId !== user.id) {
+      throw createHttpError(403, '无权修改其他用户的 Agent', 'AGENT_FORBIDDEN')
+    }
+  }
 
   const body = asRecord(ctx.request.body)
   const data = normalizeAgentPatchPayload(body)
   const permissions = Array.isArray(body.permissions)
     ? normalizeAgentDefaultSenderLocal(normalizeAgentPermissions(body.permissions))
     : null
+
+  if (user.role !== 'admin' && permissions?.length) {
+    const allowedIds = new Set(await getAuthorizedAccountIds(user, 'canWrite') ?? [])
+    if (permissions.some((permission) => !allowedIds.has(permission.accountId))) {
+      throw createHttpError(403, '只能为自己有权限的邮箱授权 Agent', 'AGENT_ACCOUNT_FORBIDDEN')
+    }
+  }
 
   await prisma.$transaction(async (tx) => {
     await tx.agentApp.update({ where: { id }, data })
@@ -1345,8 +1495,8 @@ router.patch('/api/admin/agents/:id', async (ctx) => {
   const agent = await findAdminAgentOrThrow(id)
   await writeAuditLog(ctx, {
     actorType: 'user',
-    actorId: admin.id,
-    actorEmail: admin.email,
+    actorId: user.id,
+    actorEmail: user.email,
     action: 'admin.agent.update',
     targetType: 'agentApp',
     targetId: id,
@@ -1390,9 +1540,17 @@ router.get('/api/admin/agents/:id/audit', async (ctx) => {
 })
 
 router.post('/api/admin/agents/:id/credentials', async (ctx) => {
-  const admin = await requireAdmin(ctx)
+  const user = await requireUser(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, 'Agent ID 不能为空', 'AGENT_ID_REQUIRED')
+
+  if (user.role !== 'admin') {
+    const existing = await prisma.agentApp.findUnique({ where: { id }, select: { createdByUserId: true } })
+    if (!existing) throw createHttpError(404, 'Agent 不存在', 'AGENT_NOT_FOUND')
+    if (existing.createdByUserId !== user.id) {
+      throw createHttpError(403, '无权操作其他用户的 Agent', 'AGENT_FORBIDDEN')
+    }
+  }
 
   const body = asOptionalRecord(ctx.request.body)
   const apiKey = generateAgentApiKeyLocal()
@@ -1419,8 +1577,8 @@ router.post('/api/admin/agents/:id/credentials', async (ctx) => {
 
   await writeAuditLog(ctx, {
     actorType: 'user',
-    actorId: admin.id,
-    actorEmail: admin.email,
+    actorId: user.id,
+    actorEmail: user.email,
     action: 'admin.agent.credential.create',
     targetType: 'agentCredential',
     targetId: credential.id,
@@ -1431,7 +1589,7 @@ router.post('/api/admin/agents/:id/credentials', async (ctx) => {
 })
 
 router.delete('/api/admin/agents/:id/credentials/:credentialId', async (ctx) => {
-  const admin = await requireAdmin(ctx)
+  const user = await requireUser(ctx)
   const id = String(ctx.params.id || '')
   const credentialId = String(ctx.params.credentialId || '')
   if (!id || !credentialId) {
@@ -1441,11 +1599,14 @@ router.delete('/api/admin/agents/:id/credentials/:credentialId', async (ctx) => 
   const credential = await prisma.agentCredential.findFirst({
     where: { id: credentialId, agentAppId: id },
     include: {
-      agentApp: { select: { id: true, name: true } },
+      agentApp: { select: { id: true, name: true, createdByUserId: true } },
     },
   })
   if (!credential) {
     throw createHttpError(404, 'Agent 密钥不存在', 'AGENT_CREDENTIAL_NOT_FOUND')
+  }
+  if (user.role !== 'admin' && credential.agentApp.createdByUserId !== user.id) {
+    throw createHttpError(403, '无权撤销其他用户的 Agent 密钥', 'AGENT_FORBIDDEN')
   }
 
   await prisma.agentCredential.update({
@@ -1458,8 +1619,8 @@ router.delete('/api/admin/agents/:id/credentials/:credentialId', async (ctx) => 
 
   await writeAuditLog(ctx, {
     actorType: 'user',
-    actorId: admin.id,
-    actorEmail: admin.email,
+    actorId: user.id,
+    actorEmail: user.email,
     action: 'admin.agent.credential.revoke',
     targetType: 'agentCredential',
     targetId: credential.id,
@@ -1477,14 +1638,24 @@ router.delete('/api/admin/agents/:id/credentials/:credentialId', async (ctx) => 
 })
 
 router.get('/api/admin/agent-operations', async (ctx) => {
-  const admin = await requireAdmin(ctx)
+  const user = await requireUser(ctx)
   const status = normalizeQueryString(ctx.query.status) ?? 'pending'
-  const operations = await listAgentOperationsLocal(status)
+  const allOperations = await listAgentOperationsLocal(status)
+  let operations = allOperations
+  if (user.role !== 'admin') {
+    const ownedAgentIds = new Set(
+      (await prisma.agentApp.findMany({ where: { createdByUserId: user.id }, select: { id: true } })).map((item) => item.id),
+    )
+    const allowedAccountIds = new Set(await getAuthorizedAccountIds(user, 'canWrite') ?? [])
+    operations = allOperations.filter((op) => (
+      ownedAgentIds.has(op.agentAppId) || (op.accountId ? allowedAccountIds.has(op.accountId) : false)
+    ))
+  }
 
   await writeAuditLog(ctx, {
     actorType: 'user',
-    actorId: admin.id,
-    actorEmail: admin.email,
+    actorId: user.id,
+    actorEmail: user.email,
     action: 'admin.agentOperation.list',
     targetType: 'agentOperation',
     metadata: { status, count: operations.length },
@@ -1494,17 +1665,33 @@ router.get('/api/admin/agent-operations', async (ctx) => {
 })
 
 router.post('/api/admin/agent-operations/:id/confirm', async (ctx) => {
-  const admin = await requireAdmin(ctx)
+  const user = await requireUser(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, 'Agent 操作 ID 不能为空', 'AGENT_OPERATION_ID_REQUIRED')
-  ctx.body = await confirmAgentOperationLocal(ctx, id, admin)
+  if (user.role !== 'admin') {
+    const op = await prisma.agentOperation.findUnique({ where: { id }, select: { accountId: true, agentApp: { select: { createdByUserId: true } } } })
+    if (!op) throw createHttpError(404, 'Agent 操作不存在', 'AGENT_OPERATION_NOT_FOUND')
+    const allowedAccountIds = new Set(await getAuthorizedAccountIds(user, 'canWrite') ?? [])
+    if (op.agentApp?.createdByUserId !== user.id && !(op.accountId && allowedAccountIds.has(op.accountId))) {
+      throw createHttpError(403, '无权确认该 Agent 操作', 'AGENT_OPERATION_FORBIDDEN')
+    }
+  }
+  ctx.body = await confirmAgentOperationLocal(ctx, id, user)
 })
 
 router.post('/api/admin/agent-operations/:id/cancel', async (ctx) => {
-  const admin = await requireAdmin(ctx)
+  const user = await requireUser(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, 'Agent 操作 ID 不能为空', 'AGENT_OPERATION_ID_REQUIRED')
-  ctx.body = await cancelAgentOperationLocal(ctx, id, admin)
+  if (user.role !== 'admin') {
+    const op = await prisma.agentOperation.findUnique({ where: { id }, select: { accountId: true, agentApp: { select: { createdByUserId: true } } } })
+    if (!op) throw createHttpError(404, 'Agent 操作不存在', 'AGENT_OPERATION_NOT_FOUND')
+    const allowedAccountIds = new Set(await getAuthorizedAccountIds(user, 'canWrite') ?? [])
+    if (op.agentApp?.createdByUserId !== user.id && !(op.accountId && allowedAccountIds.has(op.accountId))) {
+      throw createHttpError(403, '无权取消该 Agent 操作', 'AGENT_OPERATION_FORBIDDEN')
+    }
+  }
+  ctx.body = await cancelAgentOperationLocal(ctx, id, user)
 })
 
 router.get('/api/admin/audit', async (ctx) => {
@@ -1656,17 +1843,22 @@ router.patch('/api/admin/system-settings', async (ctx) => {
 })
 
 router.get('/api/admin/retry-jobs', async (ctx) => {
-  const admin = await requireAdmin(ctx)
+  const user = await requireUser(ctx)
   const status = normalizeQueryString(ctx.query.status) ?? 'pending'
   const type = normalizeQueryString(ctx.query.type)
   const accountId = normalizeQueryString(ctx.query.accountId)
   const limit = normalizeQueryLimit(ctx.query.limit, 100, 200)
-  const jobs = await listRetryJobsLocal({ status, type, accountId, limit })
+  const allJobs = await listRetryJobsLocal({ status, type, accountId, limit })
+  let jobs = allJobs
+  if (user.role !== 'admin') {
+    const allowedIds = new Set(await getAuthorizedAccountIds(user, 'canRead') ?? [])
+    jobs = allJobs.filter((job) => Boolean(job.accountId && allowedIds.has(job.accountId)))
+  }
 
   await writeAuditLog(ctx, {
     actorType: 'user',
-    actorId: admin.id,
-    actorEmail: admin.email,
+    actorId: user.id,
+    actorEmail: user.email,
     action: 'admin.retryJob.list',
     targetType: 'retryJob',
     metadata: { status, type, accountId, limit, count: jobs.length },
@@ -1676,21 +1868,51 @@ router.get('/api/admin/retry-jobs', async (ctx) => {
 })
 
 router.post('/api/admin/retry-jobs/:id/run', async (ctx) => {
-  const admin = await requireAdmin(ctx)
+  const user = await requireUser(ctx)
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, 'Retry job id is required', 'RETRY_JOB_ID_REQUIRED')
-  ctx.body = await runRetryBridge('run-one', { id, actorId: admin.id, actorEmail: admin.email })
+  if (user.role !== 'admin') {
+    const job = await prisma.retryJob.findUnique({ where: { id }, select: { accountId: true } })
+    if (!job) throw createHttpError(404, '重试任务不存在', 'RETRY_JOB_NOT_FOUND')
+    const allowedIds = new Set(await getAuthorizedAccountIds(user, 'canWrite') ?? [])
+    if (!job.accountId || !allowedIds.has(job.accountId)) {
+      throw createHttpError(403, '无权执行该重试任务', 'RETRY_JOB_FORBIDDEN')
+    }
+  }
+  ctx.body = await runRetryBridge('run-one', { id, actorId: user.id, actorEmail: user.email })
 })
 
 router.post('/api/admin/retry-jobs/run-due', async (ctx) => {
-  const admin = await requireAdmin(ctx)
+  const user = await requireUser(ctx)
   const body = asOptionalRecord(ctx.request.body)
   const limit = normalizeBodyLimit(body.limit, 10, 50)
-  const result = await runRetryBridge('run-due', { limit, actorId: admin.id, actorEmail: admin.email })
+  let result: unknown
+  if (user.role === 'admin') {
+    result = await runRetryBridge('run-due', { limit, actorId: user.id, actorEmail: user.email })
+  } else {
+    const allowedIds = await getAuthorizedAccountIds(user, 'canWrite') ?? []
+    const dueJobs = allowedIds.length
+      ? await prisma.retryJob.findMany({
+          where: {
+            status: 'pending',
+            accountId: { in: allowedIds },
+            nextRunAt: { lte: new Date() },
+          },
+          orderBy: { nextRunAt: 'asc' },
+          take: limit,
+          select: { id: true },
+        })
+      : []
+    const results = []
+    for (const job of dueJobs) {
+      results.push(await runRetryBridge('run-one', { id: job.id, actorId: user.id, actorEmail: user.email }))
+    }
+    result = { results }
+  }
   await writeAuditLog(ctx, {
     actorType: 'user',
-    actorId: admin.id,
-    actorEmail: admin.email,
+    actorId: user.id,
+    actorEmail: user.email,
     action: 'admin.retryJob.runDue',
     targetType: 'retryJob',
     metadata: {
@@ -1861,12 +2083,28 @@ router.post('/api/admin/attachments/rescan', async (ctx) => {
 })
 
 router.get('/api/admin/account-health', async (ctx) => {
-  const admin = await requireAdmin(ctx)
-  const health = await buildAccountHealth(ctx)
+  const user = await requireUser(ctx)
+  const fullHealth = await buildAccountHealth(ctx)
+  let health = fullHealth
+  if (user.role !== 'admin') {
+    const allowedIds = new Set(await getAuthorizedAccountIds(user, 'canRead') ?? [])
+    const filteredAccounts = fullHealth.accounts.filter((account) => allowedIds.has(account.id))
+    health = {
+      ...fullHealth,
+      accounts: filteredAccounts,
+      summary: {
+        ...fullHealth.summary,
+        total: filteredAccounts.length,
+        healthy: filteredAccounts.filter((account) => account.healthStatus === 'healthy').length,
+        warning: filteredAccounts.filter((account) => account.healthStatus === 'warning').length,
+        blocked: filteredAccounts.filter((account) => account.healthStatus === 'blocked').length,
+      },
+    }
+  }
   await writeAuditLog(ctx, {
     actorType: 'user',
-    actorId: admin.id,
-    actorEmail: admin.email,
+    actorId: user.id,
+    actorEmail: user.email,
     action: 'admin.accountHealth.list',
     targetType: 'account',
     metadata: { count: health.accounts.length },
@@ -4456,7 +4694,7 @@ router.get('/api/emails', async (ctx) => {
   const query = normalizeEmailListQuery(ctx.query)
 
   if (query.view === 'history' && !query.accountId) {
-    ctx.body = { emails: [] }
+    ctx.body = { emails: [], hasMore: false, nextOffset: 0 }
     return
   }
 
@@ -4469,7 +4707,7 @@ router.get('/api/emails', async (ctx) => {
     : await getAuthorizedAccountIds(user, 'canRead')
 
   if (authorizedAccountIds && !authorizedAccountIds.length) {
-    ctx.body = { emails: [] }
+    ctx.body = { emails: [], hasMore: false, nextOffset: 0 }
     return
   }
 
@@ -4487,13 +4725,24 @@ router.get('/api/emails', async (ctx) => {
         .map(({ folder }) => folder)
         .filter((folder) => inferFolderRole(folder) === 'sent')
     : []
+  const archiveFolders = query.view === 'archive'
+    ? (await prisma.email.findMany({
+        where: { ...accountFilter, isDeleted: false },
+        distinct: ['folder'],
+        select: { folder: true },
+      }))
+        .map(({ folder }) => folder)
+        .filter((folder) => inferFolderRole(folder) === 'archive' || folder.toLowerCase() === 'archive')
+    : []
   const viewFilter = query.view === 'new'
     ? { isNew: true, ...accountFilter }
     : query.view === 'starred'
       ? { isFlagged: true, ...accountFilter }
       : query.view === 'sent'
         ? { folder: { in: sentFolders }, ...accountFilter }
-        : { ...accountFilter }
+        : query.view === 'archive'
+          ? { folder: { in: archiveFolders }, ...accountFilter }
+          : { ...accountFilter }
   const filters: Array<Record<string, unknown>> = []
   if (query.from) {
     filters.push({ OR: [{ fromName: { contains: query.from } }, { fromAddress: { contains: query.from } }] })
@@ -4543,10 +4792,11 @@ router.get('/api/emails', async (ctx) => {
       ? [{ agentTicketSlaAt: 'desc' as const }, { date: 'desc' as const }, { uid: 'desc' as const }]
       : [{ date: 'desc' as const }, { uid: 'desc' as const }]
 
-  const emails = await prisma.email.findMany({
+  const fetchedEmails = await prisma.email.findMany({
     where: emailWhere,
     orderBy,
-    take: query.take,
+    skip: query.offset,
+    take: query.take + 1,
     select: {
       id: true,
       accountId: true,
@@ -4581,17 +4831,25 @@ router.get('/api/emails', async (ctx) => {
           email: true,
           provider: true,
           displayName: true,
+          alias: true,
+          color: true,
+          host: true,
           isAgentDedicated: true,
         },
       },
     },
   })
 
+  const hasMore = fetchedEmails.length > query.take
+  const emails = hasMore ? fetchedEmails.slice(0, query.take) : fetchedEmails
+
   ctx.body = {
     emails: emails.map((email) => ({
       ...mapEmailRecord(email),
       account: email.account,
     })),
+    hasMore,
+    nextOffset: query.offset + emails.length,
   }
 })
 
@@ -4651,13 +4909,24 @@ router.get('/api/emails/senders', async (ctx) => {
         .map(({ folder }) => folder)
         .filter((folder) => inferFolderRole(folder) === 'sent')
     : []
+  const archiveFolders = query.view === 'archive'
+    ? (await prisma.email.findMany({
+        where: { ...accountFilter, isDeleted: false },
+        distinct: ['folder'],
+        select: { folder: true },
+      }))
+        .map(({ folder }) => folder)
+        .filter((folder) => inferFolderRole(folder) === 'archive' || folder.toLowerCase() === 'archive')
+    : []
   const viewFilter = query.view === 'new'
     ? { isNew: true, ...accountFilter }
     : query.view === 'starred'
       ? { isFlagged: true, ...accountFilter }
       : query.view === 'sent'
         ? { folder: { in: sentFolders }, ...accountFilter }
-        : { ...accountFilter }
+        : query.view === 'archive'
+          ? { folder: { in: archiveFolders }, ...accountFilter }
+          : { ...accountFilter }
 
   const filters: Array<Record<string, unknown>> = []
   if (query.from) {
@@ -4744,12 +5013,12 @@ router.get('/api/emails/senders', async (ctx) => {
 // ── AI Assistant Config & Endpoints ──
 
 router.get('/api/ai/config', async (ctx) => {
-  const user = await requireUser(ctx)
-  ctx.body = { config: await getAiConfigPublic(user.role === 'admin') }
+  await requireUser(ctx)
+  ctx.body = { config: await getAiConfigPublic(true) }
 })
 
 router.put('/api/admin/ai/config', async (ctx) => {
-  const admin = await requireAdmin(ctx)
+  const user = await requireUser(ctx)
   const body = asOptionalRecord(ctx.request.body)
   try {
     const config = await saveAiConfig({
@@ -4761,8 +5030,8 @@ router.put('/api/admin/ai/config', async (ctx) => {
     })
     await writeAuditLog(ctx, {
       actorType: 'user',
-      actorId: admin.id,
-      actorEmail: admin.email,
+      actorId: user.id,
+      actorEmail: user.email,
       action: 'ai.config.update',
       metadata: { enabled: config.enabled, model: config.model, hasApiKey: config.hasApiKey },
     })
@@ -4773,7 +5042,7 @@ router.put('/api/admin/ai/config', async (ctx) => {
 })
 
 router.post('/api/admin/ai/models', async (ctx) => {
-  await requireAdmin(ctx)
+  await requireUser(ctx)
   const body = asOptionalRecord(ctx.request.body)
   try {
     const models = await fetchAvailableAiModels({
@@ -5322,6 +5591,9 @@ router.get('/api/emails/:id', async (ctx) => {
           email: true,
           provider: true,
           displayName: true,
+          alias: true,
+          color: true,
+          host: true,
           isAgentDedicated: true,
         },
       },
@@ -5392,6 +5664,115 @@ async function findAssignmentSourceLocal(email: { assignmentSourceEmailId: strin
     email: { ...mapEmailRecord(source), account: source.account },
   }
 }
+
+router.post('/api/emails/mark-all-read', async (ctx) => {
+  const user = await requireUser(ctx)
+  const body = asRecord(ctx.request.body)
+  const accountId = typeof body.accountId === 'string' && body.accountId.trim() ? body.accountId.trim() : undefined
+  const folder = typeof body.folder === 'string' && body.folder.trim() && body.folder !== 'all' ? body.folder.trim() : undefined
+  const view = typeof body.view === 'string' ? body.view : 'all'
+
+  if (accountId) {
+    await requireAccountPermission(ctx, accountId, 'canWrite')
+  }
+
+  const authorizedAccountIds = accountId
+    ? [accountId]
+    : await getAuthorizedAccountIds(user, 'canWrite')
+
+  if (authorizedAccountIds && !authorizedAccountIds.length) {
+    ctx.body = { updatedCount: 0, remoteSyncedCount: 0, remoteErrors: [] }
+    return
+  }
+
+  const archiveFoldersForMarkRead = view === 'archive'
+    ? (await prisma.email.findMany({
+        where: {
+          isDeleted: false,
+          ...(accountId
+            ? { accountId }
+            : authorizedAccountIds
+              ? { accountId: { in: authorizedAccountIds } }
+              : {}),
+        },
+        distinct: ['folder'],
+        select: { folder: true },
+      }))
+        .map(({ folder }) => folder)
+        .filter((f) => inferFolderRole(f) === 'archive' || f.toLowerCase() === 'archive')
+    : []
+
+  const where: Record<string, unknown> = {
+    isDeleted: false,
+    isRead: false,
+    ...(accountId
+      ? { accountId }
+      : authorizedAccountIds
+        ? { accountId: { in: authorizedAccountIds } }
+        : {}),
+    ...(folder ? { folder } : {}),
+    ...(view === 'new'
+      ? { isNew: true }
+      : view === 'starred'
+        ? { isFlagged: true }
+        : view === 'archive'
+          ? { folder: { in: archiveFoldersForMarkRead } }
+          : {}),
+  }
+
+  const unreadEmails = await prisma.email.findMany({
+    where,
+    select: {
+      id: true,
+      accountId: true,
+      folder: true,
+      uid: true,
+    },
+  })
+
+  if (!unreadEmails.length) {
+    ctx.body = { updatedCount: 0, remoteSyncedCount: 0, remoteErrors: [] }
+    return
+  }
+
+  const remoteResult = await markEmailsReadRemoteBatch(unreadEmails)
+  const failedAccountIds = new Set(remoteResult.errors.map((item) => item.accountId))
+  const idsToMarkRead = unreadEmails
+    .filter((item) => !failedAccountIds.has(item.accountId))
+    .map((item) => item.id)
+
+  let updatedCount = 0
+  if (idsToMarkRead.length) {
+    const result = await prisma.email.updateMany({
+      where: { id: { in: idsToMarkRead } },
+      data: { isRead: true, isNew: false },
+    })
+    updatedCount = result.count
+  }
+
+  await writeAuditLog(ctx, {
+    actorType: 'user',
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'email.mark_all_read',
+    targetType: 'email',
+    accountId: accountId ?? null,
+    metadata: {
+      view,
+      folder: folder ?? null,
+      matchedCount: unreadEmails.length,
+      updatedCount,
+      remoteSyncedCount: remoteResult.syncedCount,
+      remoteErrorCount: remoteResult.errors.length,
+    },
+  })
+
+  ctx.body = {
+    updatedCount,
+    remoteSyncedCount: remoteResult.syncedCount,
+    remoteErrors: remoteResult.errors,
+  }
+})
 
 router.post('/api/emails/batch', async (ctx) => {
   const user = await requireUser(ctx)
@@ -5707,6 +6088,9 @@ router.patch('/api/emails/:id', async (ctx) => {
           email: true,
           provider: true,
           displayName: true,
+          alias: true,
+          color: true,
+          host: true,
           isAgentDedicated: true,
         },
       },
@@ -6010,6 +6394,8 @@ function serializeAccount(account: {
   email: string
   provider: string
   displayName: string | null
+  alias?: string | null
+  color?: string | null
   authType: string
   status: string
   lastError: string | null
@@ -6040,6 +6426,8 @@ function serializeAccount(account: {
     email: account.email,
     provider: account.provider,
     displayName: account.displayName,
+    alias: account.alias ?? null,
+    color: account.color ?? null,
     authType: account.authType,
     status: account.status,
     lastError: account.lastError,
@@ -6455,7 +6843,7 @@ const DEFAULT_SYSTEM_SETTINGS = {
   maxBodyTextChars: 200_000,
   maxBodyHtmlChars: 500_000,
   largeAttachmentConfirmBytes: 10 * 1024 * 1024,
-  maxAttachmentDownloadBytes: 50 * 1024 * 1024,
+  maxAttachmentDownloadBytes: 100 * 1024 * 1024,
   orphanDraftAttachmentTtlDays: 7,
   oversizedAttachmentContentTtlDays: 30,
   agentRateLimitPerMinute: 60,
@@ -6493,7 +6881,7 @@ function normalizeSystemSettings(input: Record<string, unknown>, fallback = DEFA
     maxBodyTextChars: normalizeSettingsInt(input.maxBodyTextChars, fallback.maxBodyTextChars, 10_000, 2_000_000, '纯文本正文保存上限'),
     maxBodyHtmlChars: normalizeSettingsInt(input.maxBodyHtmlChars, fallback.maxBodyHtmlChars, 10_000, 5_000_000, 'HTML 正文保存上限'),
     largeAttachmentConfirmBytes: normalizeSettingsInt(input.largeAttachmentConfirmBytes, fallback.largeAttachmentConfirmBytes, 1_000_000, 100 * 1024 * 1024, '大附件确认阈值'),
-    maxAttachmentDownloadBytes: normalizeSettingsInt(input.maxAttachmentDownloadBytes, fallback.maxAttachmentDownloadBytes, 1_000_000, 100 * 1024 * 1024, '附件下载上限'),
+    maxAttachmentDownloadBytes: normalizeSettingsInt(input.maxAttachmentDownloadBytes, fallback.maxAttachmentDownloadBytes, 1_000_000, 200 * 1024 * 1024, '附件下载上限'),
     orphanDraftAttachmentTtlDays: normalizeSettingsInt(input.orphanDraftAttachmentTtlDays, fallback.orphanDraftAttachmentTtlDays, 0, 3650, '未绑定草稿附件保留天数'),
     oversizedAttachmentContentTtlDays: normalizeSettingsInt(input.oversizedAttachmentContentTtlDays, fallback.oversizedAttachmentContentTtlDays, 0, 3650, '超下载上限附件内容保留天数'),
     agentRateLimitPerMinute: normalizeSettingsInt(input.agentRateLimitPerMinute, fallback.agentRateLimitPerMinute, 1, 600, 'Agent API 速率限制'),
@@ -10088,6 +10476,8 @@ async function createPasswordAccount(input: ReturnType<typeof normalizeAccountCr
   })
   const accountData = {
     displayName: input.displayName,
+    alias: input.alias ?? null,
+    color: input.color ?? null,
     provider,
     authType: input.authType || 'password',
     status: 'connected',
@@ -11071,6 +11461,8 @@ function normalizeAccountCreatePayload(input: unknown) {
   return {
     email,
     displayName: normalizeAccountOptionalString(body.displayName, '显示名称') || undefined,
+    alias: normalizeAccountOptionalString(body.alias, '邮箱备注名') || undefined,
+    color: normalizeAccountColor(body.color) || undefined,
     provider,
     authType,
     host,
@@ -11091,6 +11483,8 @@ function normalizeAccountPatchPayload(input: unknown) {
   const body = asRecord(input)
   const data: {
     displayName?: string | null
+    alias?: string | null
+    color?: string | null
     provider?: string
     status?: string
     host?: string | null
@@ -11113,6 +11507,8 @@ function normalizeAccountPatchPayload(input: unknown) {
   } = {}
 
   if (typeof body.displayName !== 'undefined') data.displayName = normalizeAccountOptionalString(body.displayName, '显示名称')
+  if (typeof body.alias !== 'undefined') data.alias = normalizeAccountOptionalString(body.alias, '邮箱备注名')
+  if (typeof body.color !== 'undefined') data.color = normalizeAccountColor(body.color)
   if (typeof body.provider !== 'undefined') data.provider = normalizeAccountProvider(body.provider)
   if (typeof body.status !== 'undefined') data.status = normalizeAccountStatus(body.status)
   if (typeof body.host !== 'undefined') data.host = normalizeNullableAccountHost(body.host, 'IMAP 主机')
@@ -11135,6 +11531,15 @@ function normalizeAccountPatchPayload(input: unknown) {
 
   validatePartialAccountServerSettings(data)
   return data
+}
+
+function normalizeAccountColor(value: unknown) {
+  const color = normalizeAccountOptionalString(value, '账号颜色')
+  if (!color) return null
+  if (!/^#[0-9a-fA-F]{6}$/.test(color)) {
+    throw createHttpError(400, '账号颜色必须是有效的十六进制色值（如 #2563eb）', 'ACCOUNT_COLOR_INVALID')
+  }
+  return color.toLowerCase()
 }
 
 function normalizeAccountSyncFolders(value: unknown) {
@@ -12772,6 +13177,43 @@ async function csrfWriteProtection(ctx: Koa.Context, next: Koa.Next) {
     metadata: { method: ctx.method },
   })
   throw createHttpError(403, '写操作需要携带 X-Lumina-Action 请求头', 'WRITE_ACTION_HEADER_REQUIRED')
+}
+
+const FORWARD_WEBHOOK_PATH = '/api/agent-dedicated/forwarded-messages/webhook'
+// 匿名可达且只需极小请求体的路径：登录、setup、登出、设备授权发起与轮询、OAuth 回调。
+const ANONYMOUS_SMALL_BODY_PATHS = new Set([
+  '/api/health',
+  '/api/auth/me',
+  '/api/auth/login',
+  '/api/auth/logout',
+  '/api/setup',
+  '/api/agent-auth/device/start',
+  '/api/agent-auth/device/poll',
+])
+const ANONYMOUS_SMALL_BODY_PATTERN = /^\/api\/oauth\/[^/]+\/callback$/
+
+function resolveRequestBodyParser(path: string) {
+  const normalizedPath = normalizeRequestBodyDispatchPath(path)
+  if (normalizedPath === FORWARD_WEBHOOK_PATH) return forwardWebhookRequestBodyParser
+  return isAnonymousSmallBodyPath(normalizedPath) ? anonymousRequestBodyParser : defaultRequestBodyParser
+}
+
+// 规范化口径与 @koa/router 保持一致：默认 sensitive=false（大小写不敏感）、trailing=true（尾斜杠可选），
+// 且路由参数会被百分号解码，因此先解一次编码再去尾斜杠、转小写，避免 /API/Auth/Login/ 之类变体绕过。
+function normalizeRequestBodyDispatchPath(path: string) {
+  const trimmed = path.replace(/\/+$/, '') || '/'
+  let decoded = trimmed
+  try {
+    decoded = decodeURIComponent(trimmed)
+  } catch {
+    return trimmed.toLowerCase()
+  }
+  return decoded.replace(/\/+$/, '').toLowerCase() || '/'
+}
+
+function isAnonymousSmallBodyPath(normalizedPath: string) {
+  return ANONYMOUS_SMALL_BODY_PATHS.has(normalizedPath)
+    || ANONYMOUS_SMALL_BODY_PATTERN.test(normalizedPath)
 }
 
 function isCsrfExemptPath(path: string) {

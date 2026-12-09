@@ -14,7 +14,7 @@ import type {
   TicketHistoryResponse,
 } from '~/types/mail'
 
-type MailboxView = 'new' | 'all' | 'history' | 'starred' | 'sent'
+type MailboxView = 'new' | 'all' | 'history' | 'starred' | 'sent' | 'archive'
 
 const MAILBOX_STATE_KEY = 'lumina-mailbox-state'
 const MAILBOX_CACHE_KEY = 'lumina-mailbox-cache-v1'
@@ -38,7 +38,7 @@ type MailboxCacheSnapshot = {
 }
 
 function normalizeMailboxView(value: unknown): MailboxView | null {
-  return value === 'new' || value === 'all' || value === 'history' || value === 'starred' || value === 'sent'
+  return value === 'new' || value === 'all' || value === 'history' || value === 'starred' || value === 'sent' || value === 'archive'
     ? value
     : null
 }
@@ -276,31 +276,46 @@ export function useMailbox() {
     default: () => ({ accounts: bootCache?.accounts ?? [] }),
   })
 
+  const EMAIL_PAGE_SIZE = 50
+  const emailsBaseQuery = computed(() => ({
+    view: mailboxView.value,
+    accountId: mailboxView.value === 'history'
+      ? selectedAccountId.value ?? undefined
+      : advancedFilters.value.accountId !== 'all'
+        ? advancedFilters.value.accountId
+        : undefined,
+    folder: mailboxView.value !== 'sent' && mailboxView.value !== 'archive' && selectedFolder.value !== 'all' ? selectedFolder.value : undefined,
+    q: searchQuery.value || undefined,
+    from: advancedFilters.value.from || undefined,
+    fromExact: (groupBySender.value && selectedSenderAddress.value) ? selectedSenderAddress.value : undefined,
+    to: advancedFilters.value.to || undefined,
+    subject: advancedFilters.value.subject || undefined,
+    dateFrom: advancedFilters.value.dateFrom || undefined,
+    dateTo: advancedFilters.value.dateTo || undefined,
+    hasAttachment: advancedFilters.value.hasAttachment !== 'all' ? advancedFilters.value.hasAttachment : undefined,
+    agentTicketStatus: agentQueueFilters.value.status !== 'all' ? agentQueueFilters.value.status : undefined,
+    agentTicketAssignee: agentQueueFilters.value.assignee || undefined,
+    assignedOnly: agentQueueFilters.value.assignedOnly ? 'true' : undefined,
+    sort: agentQueueFilters.value.sort !== 'date_desc' ? agentQueueFilters.value.sort : undefined,
+  }))
+
   const emailsFetch = useFetch<EmailsResponse>('/api/emails', {
     query: computed(() => ({
-      view: mailboxView.value,
-      accountId: mailboxView.value === 'history'
-        ? selectedAccountId.value ?? undefined
-        : advancedFilters.value.accountId !== 'all'
-          ? advancedFilters.value.accountId
-          : undefined,
-      folder: mailboxView.value !== 'sent' && selectedFolder.value !== 'all' ? selectedFolder.value : undefined,
-      q: searchQuery.value || undefined,
-      from: advancedFilters.value.from || undefined,
-      fromExact: (groupBySender.value && selectedSenderAddress.value) ? selectedSenderAddress.value : undefined,
-      to: advancedFilters.value.to || undefined,
-      subject: advancedFilters.value.subject || undefined,
-      dateFrom: advancedFilters.value.dateFrom || undefined,
-      dateTo: advancedFilters.value.dateTo || undefined,
-      hasAttachment: advancedFilters.value.hasAttachment !== 'all' ? advancedFilters.value.hasAttachment : undefined,
-      agentTicketStatus: agentQueueFilters.value.status !== 'all' ? agentQueueFilters.value.status : undefined,
-      agentTicketAssignee: agentQueueFilters.value.assignee || undefined,
-      assignedOnly: agentQueueFilters.value.assignedOnly ? 'true' : undefined,
-      sort: agentQueueFilters.value.sort !== 'date_desc' ? agentQueueFilters.value.sort : undefined,
+      ...emailsBaseQuery.value,
+      limit: EMAIL_PAGE_SIZE,
+      offset: 0,
     })),
     watch: [mailboxView, selectedAccountId, selectedFolder, searchQuery, advancedFilters, agentQueueFilters, groupBySender, selectedSenderAddress],
-    default: () => ({ emails: bootCache?.emails ?? [] }),
+    default: () => ({ emails: bootCache?.emails ?? [], hasMore: false, nextOffset: bootCache?.emails?.length ?? 0 }),
   })
+
+  const extraEmails = ref<EmailListItem[]>([])
+  const hasMoreEmails = ref(false)
+  const nextEmailsOffset = ref(0)
+  const isLoadingMoreEmails = ref(false)
+  const isMarkingAllRead = ref(false)
+  let skipNextEmailsDataReset = false
+  const emailsQuerySignature = computed(() => JSON.stringify(emailsBaseQuery.value))
 
   type SenderGroupItem = {
     fromAddress: string
@@ -327,7 +342,7 @@ export function useMailbox() {
             : advancedFilters.value.accountId !== 'all'
               ? advancedFilters.value.accountId
               : undefined,
-          folder: mailboxView.value !== 'sent' && selectedFolder.value !== 'all' ? selectedFolder.value : undefined,
+          folder: mailboxView.value !== 'sent' && mailboxView.value !== 'archive' && selectedFolder.value !== 'all' ? selectedFolder.value : undefined,
           q: searchQuery.value || undefined,
           from: advancedFilters.value.from || undefined,
           to: advancedFilters.value.to || undefined,
@@ -429,7 +444,74 @@ export function useMailbox() {
     { immediate: true },
   )
 
-  const emails = computed(() => emailsData.value?.emails ?? [])
+  watch(
+    emailsData,
+    (payload) => {
+      if (skipNextEmailsDataReset) {
+        skipNextEmailsDataReset = false
+        return
+      }
+      extraEmails.value = []
+      const pageItems = payload?.emails ?? []
+      hasMoreEmails.value = Boolean(payload?.hasMore)
+      nextEmailsOffset.value = typeof payload?.nextOffset === 'number' ? payload.nextOffset : pageItems.length
+    },
+    { immediate: true },
+  )
+
+  watch(emailsQuerySignature, () => {
+    extraEmails.value = []
+    hasMoreEmails.value = false
+    nextEmailsOffset.value = 0
+  })
+
+  async function loadMoreEmails() {
+    if (isLoadingMoreEmails.value || emailsPending.value || !hasMoreEmails.value) {
+      return
+    }
+
+    const requestSignature = emailsQuerySignature.value
+    const requestOffset = nextEmailsOffset.value
+    isLoadingMoreEmails.value = true
+    try {
+      const response = await $fetch<EmailsResponse>('/api/emails', {
+        query: {
+          ...emailsBaseQuery.value,
+          limit: EMAIL_PAGE_SIZE,
+          offset: requestOffset,
+        },
+      })
+      if (emailsQuerySignature.value !== requestSignature) {
+        return
+      }
+      const incoming = response.emails ?? []
+      if (incoming.length) {
+        extraEmails.value = [...extraEmails.value, ...incoming]
+      }
+      hasMoreEmails.value = Boolean(response.hasMore) && incoming.length > 0
+      nextEmailsOffset.value = typeof response.nextOffset === 'number'
+        ? response.nextOffset
+        : requestOffset + incoming.length
+    } catch {
+      // Keep current list intact; user can scroll again to retry.
+    } finally {
+      isLoadingMoreEmails.value = false
+    }
+  }
+
+  const emails = computed(() => {
+    const firstPage = emailsData.value?.emails ?? []
+    if (!extraEmails.value.length) return firstPage
+    const seen = new Set(firstPage.map((item) => item.id))
+    const merged = [...firstPage]
+    for (const item of extraEmails.value) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id)
+        merged.push(item)
+      }
+    }
+    return merged
+  })
 
   watch(
     emails,
@@ -484,7 +566,8 @@ export function useMailbox() {
     if (mailboxView.value === 'all') return '全部邮件'
     if (mailboxView.value === 'starred') return '星标邮件'
     if (mailboxView.value === 'sent') return '已发送'
-    return selectedAccount.value?.email ?? '邮箱'
+    if (mailboxView.value === 'archive') return '归档邮件'
+    return selectedAccount.value?.alias?.trim() || selectedAccount.value?.email || '邮箱'
   })
   const visibleEmails = computed(() => emails.value.filter((email) => !email.isDeleted))
 
@@ -574,6 +657,7 @@ export function useMailbox() {
     if (email.isDeleted) return false
     if (mailboxView.value === 'new') return email.isNew
     if (mailboxView.value === 'starred') return email.isFlagged
+    if (mailboxView.value === 'archive') return email.folder.toLowerCase().includes('archive') || email.folder.includes('归档') || email.folder.toLowerCase().includes('all mail')
     if (mailboxView.value === 'history' && selectedAccountId.value && email.accountId !== selectedAccountId.value) return false
     if (selectedFolder.value !== 'all' && email.folder !== selectedFolder.value) return false
     return true
@@ -594,30 +678,41 @@ export function useMailbox() {
     return {
       accounts: accountsData.value,
       emails: emailsData.value,
+      extraEmails: [...extraEmails.value],
       selectedEmail: selectedEmailData.value,
     }
   }
 
   function restoreMailboxSnapshot(snapshot: ReturnType<typeof takeMailboxSnapshot>) {
     accountsData.value = snapshot.accounts
+    skipNextEmailsDataReset = true
     emailsData.value = snapshot.emails
+    extraEmails.value = snapshot.extraEmails
     selectedEmailData.value = snapshot.selectedEmail
   }
 
   function patchEmailInLocalState(id: string, patch: Partial<EmailDetail>) {
     const currentList = emailsData.value?.emails ?? []
-    const previousListEmail = currentList.find((email) => email.id === id)
+    const previousFirstPageEmail = currentList.find((email) => email.id === id)
+    const previousExtraEmail = extraEmails.value.find((email) => email.id === id)
     const previousDetailEmail = selectedEmailData.value?.email?.id === id ? selectedEmailData.value.email : null
-    const previousEmail = previousListEmail ?? previousDetailEmail
+    const previousEmail = previousFirstPageEmail ?? previousExtraEmail ?? previousDetailEmail
     const updatedEmail = previousEmail ? { ...previousEmail, ...patch } : null
 
-    if (previousListEmail && updatedEmail) {
+    if (previousFirstPageEmail && updatedEmail) {
+      skipNextEmailsDataReset = true
       emailsData.value = {
         ...(emailsData.value ?? { emails: [] }),
         emails: currentList
           .map((email) => email.id === id ? { ...email, ...patch } : email)
           .filter(shouldKeepEmailInCurrentList),
       }
+    }
+
+    if (previousExtraEmail && updatedEmail) {
+      extraEmails.value = extraEmails.value
+        .map((email) => email.id === id ? { ...email, ...patch } : email)
+        .filter(shouldKeepEmailInCurrentList)
     }
 
     if (previousDetailEmail && updatedEmail && selectedEmailData.value) {
@@ -666,6 +761,60 @@ export function useMailbox() {
 
   async function refreshMailboxState() {
     await Promise.all([refreshEmails(), refreshAccounts(), refreshDetail(), refreshTicketHistory(), refreshFolders()])
+  }
+
+  async function markAllRead(): Promise<string> {
+    if (isMarkingAllRead.value) return ''
+    isMarkingAllRead.value = true
+    try {
+      const targetAccountId = mailboxView.value === 'history'
+        ? selectedAccountId.value ?? undefined
+        : advancedFilters.value.accountId !== 'all'
+          ? advancedFilters.value.accountId
+          : undefined
+      const targetFolder = mailboxView.value !== 'sent' && selectedFolder.value !== 'all'
+        ? selectedFolder.value
+        : undefined
+      const response = await $fetch<{
+        updatedCount: number
+        remoteSyncedCount: number
+        remoteErrors: Array<{ accountId: string; email?: string; error: string }>
+      }>('/api/emails/mark-all-read', {
+        method: 'POST',
+        body: {
+          view: mailboxView.value,
+          accountId: targetAccountId,
+          folder: targetFolder,
+        },
+      })
+
+      await Promise.all([refreshEmails(), refreshAccounts()])
+
+      if (response.remoteErrors?.length) {
+        const failedSummary = response.remoteErrors.map((e) => `${e.email || e.accountId}: ${e.error}`).join('；')
+        const msg = response.updatedCount
+          ? `已同步 ${response.updatedCount} 封已读，但部分邮箱远端同步失败：${failedSummary}`
+          : `远端同步失败：${failedSummary}`
+        operationNotice.value = msg
+        return msg
+      }
+      if (!response.updatedCount) {
+        const msg = '当前范围没有未读邮件'
+        operationNotice.value = msg
+        return msg
+      }
+      const msg = response.remoteSyncedCount
+        ? `已将 ${response.updatedCount} 封邮件全部标为已读，并已同步回邮箱服务器（${response.remoteSyncedCount} 封）`
+        : `已将 ${response.updatedCount} 封邮件全部标为已读`
+      operationNotice.value = msg
+      return msg
+    } catch (error) {
+      const msg = `全部已读失败：${getErrorMessage(error)}`
+      operationNotice.value = msg
+      return msg
+    } finally {
+      isMarkingAllRead.value = false
+    }
   }
 
   async function updateSelectedEmail(payload: {
@@ -944,7 +1093,10 @@ export function useMailbox() {
     const accountId = selectedAccountId.value ?? accounts.value[0]?.id
     void router.push({
       name: 'compose',
-      query: accountId ? { accountId } : {},
+      query: {
+        ...(accountId ? { accountId } : {}),
+        returnTo: route.fullPath,
+      },
     })
   }
 
@@ -960,13 +1112,32 @@ export function useMailbox() {
     }
   }
 
-  function replyToSelectedEmail() {
+  function replyToSelectedEmail(initialBodyText?: string) {
     const email = selectedEmail.value
     if (!email) {
       return
     }
 
-    void router.push({ name: 'compose', query: { replyTo: email.id } })
+    if (typeof window !== 'undefined') {
+      try {
+        if (initialBodyText && initialBodyText.trim()) {
+          sessionStorage.setItem('lumina-reply-draft', JSON.stringify({
+            emailId: email.id,
+            bodyText: initialBodyText,
+          }))
+        } else {
+          sessionStorage.removeItem('lumina-reply-draft')
+        }
+      } catch {}
+    }
+
+    void router.push({
+      name: 'compose',
+      query: {
+        replyTo: email.id,
+        returnTo: route.fullPath,
+      },
+    })
   }
 
   async function refreshLiveMailboxState() {
@@ -1028,6 +1199,12 @@ export function useMailbox() {
     operationNotice,
     accountsPending,
     emailsPending,
+    hasMoreEmails,
+    isLoadingMoreEmails,
+    isMarkingAllRead,
+    loadMoreEmails,
+    markAllRead,
+    refreshMailboxState,
     detailPending,
     isRefreshingBootCache,
     accounts,

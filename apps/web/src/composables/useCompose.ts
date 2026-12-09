@@ -217,7 +217,28 @@ export function useCompose() {
       const subject = email.subject.toLowerCase().startsWith('re:')
         ? email.subject
         : `Re: ${email.subject}`
-      const cleanedQuoteText = (email.bodyText || email.snippet || '')
+
+      let initialReplyText = ''
+      if (typeof window !== 'undefined') {
+        try {
+          const rawDraft = sessionStorage.getItem('lumina-reply-draft')
+          if (rawDraft) {
+            sessionStorage.removeItem('lumina-reply-draft')
+            const parsed = JSON.parse(rawDraft) as { emailId?: string; bodyText?: string }
+            if (parsed.emailId === email.id && typeof parsed.bodyText === 'string') {
+              initialReplyText = parsed.bodyText.replace(/\r\n?/g, '\n').trim()
+            }
+          }
+        } catch {}
+      }
+
+      const rawOriginalText = email.bodyText?.trim()
+        ? email.bodyText
+        : email.bodyHtml?.trim()
+          ? stripHtmlToPlainText(email.bodyHtml)
+          : (email.snippet || '')
+
+      const cleanedQuoteText = rawOriginalText
         .replace(/\r\n?/g, '\n')
         .replace(/\[https?:\/\/[^\]]+\](https?:\/\/\S+)/gi, '$1')
         .replace(/^[ \t]*[-_=]{6,}[ \t]*$/gm, '')
@@ -226,7 +247,14 @@ export function useCompose() {
       const quotedBodyText = cleanedQuoteText
         ? cleanedQuoteText.split('\n').map((line) => (line.trim() ? `> ${line}` : '>')).join('\n')
         : ''
-      const quotedHeader = `${formatEmailDate(email.date)}，${email.fromName ?? email.fromAddress} 写道：`
+
+      const replyBodyText = initialReplyText
+        ? (quotedBodyText ? `${initialReplyText}\n\n${quotedBodyText}` : initialReplyText)
+        : (quotedBodyText ? `\n\n${quotedBodyText}` : '')
+
+      const replyBodyHtml = initialReplyText
+        ? `${textToHtml(initialReplyText)}${cleanedQuoteText ? `<p></p><hr><blockquote>${textToHtml(cleanedQuoteText)}</blockquote>` : ''}`
+        : (cleanedQuoteText ? `<p></p><p></p><hr><blockquote>${textToHtml(cleanedQuoteText)}</blockquote>` : '')
 
       composeAccountId.value = email.accountId
       selectedAccountId.value = email.accountId
@@ -236,10 +264,8 @@ export function useCompose() {
         cc: '',
         bcc: '',
         subject,
-        bodyText: quotedBodyText ? `\n\n${quotedHeader}\n${quotedBodyText}` : '',
-        bodyHtml: cleanedQuoteText
-          ? `<p></p><p>${escapeHtml(quotedHeader)}</p><blockquote>${textToHtml(cleanedQuoteText)}</blockquote>`
-          : '',
+        bodyText: replyBodyText,
+        bodyHtml: replyBodyHtml,
         attachments: [],
         inReplyTo: email.messageId,
         references: email.messageId ? [email.messageId] : [],
@@ -436,14 +462,26 @@ export function useCompose() {
 
   async function deleteDraft(message: DraftMessageItem) {
     deletingDraftId.value = message.id
+    const previousDrafts = draftMessagesData.value
+    if (previousDrafts?.drafts) {
+      draftMessagesData.value = {
+        ...previousDrafts,
+        drafts: previousDrafts.drafts.filter((item) => item.id !== message.id),
+      }
+    }
     try {
       await $fetch(`/api/drafts/${message.id}`, { method: 'DELETE' })
       if (compose.value.draftId === message.id) {
         clearCompose()
       }
+      operationNotice.value = ''
+      await nextTick()
       operationNotice.value = '草稿已删除'
       await refreshDraftMessages()
     } catch (error) {
+      draftMessagesData.value = previousDrafts
+      operationNotice.value = ''
+      await nextTick()
       operationNotice.value = `删除草稿失败：${getErrorMessage(error)}`
     } finally {
       deletingDraftId.value = null
@@ -937,4 +975,25 @@ export function useCompose() {
     refreshSignatures,
     refreshTemplates,
   }
+}
+
+function stripHtmlToPlainText(html: string) {
+  if (!html) return ''
+  if (typeof window !== 'undefined' && typeof DOMParser !== 'undefined') {
+    try {
+      const doc = new DOMParser().parseFromString(html, 'text/html')
+      doc.querySelectorAll('style, script, head').forEach((node) => node.remove())
+      return (doc.body?.innerText || doc.body?.textContent || '').trim()
+    } catch {}
+  }
+  return html
+    .replace(/<(style|script)[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+    .trim()
 }

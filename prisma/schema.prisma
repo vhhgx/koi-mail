@@ -10,6 +10,8 @@ datasource db {
 model Account {
   id          String  @id @default(cuid())
   displayName String?
+  alias       String?
+  color       String?
   email       String  @unique
   provider    String
   authType    String  @default("password") // password, oauth

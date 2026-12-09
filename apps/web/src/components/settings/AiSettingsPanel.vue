@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { AlertCircle, CheckCircle2, Loader2, RefreshCw, Sparkles } from 'lucide-vue-next'
+import { Loader2, RefreshCw, Sparkles } from 'lucide-vue-next'
 import { getErrorMessage } from '~/composables/useMailFormatters'
+import { showToast } from '~/composables/useToast'
 
 type AiConfig = {
   enabled: boolean
@@ -23,6 +24,20 @@ const isFetchingModels = ref(false)
 const isSaving = ref(false)
 const notice = ref('')
 const errorMessage = ref('')
+
+watch(notice, (value) => {
+  if (value) {
+    showToast(value, { type: 'success' })
+    notice.value = ''
+  }
+})
+
+watch(errorMessage, (value) => {
+  if (value) {
+    showToast(value, { type: 'error' })
+    errorMessage.value = ''
+  }
+})
 
 async function loadConfig() {
   isLoading.value = true
@@ -104,15 +119,6 @@ onMounted(() => {
 
 <template>
   <section class="flex flex-col gap-5">
-    <div v-if="notice" class="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-200">
-      <CheckCircle2 class="size-4 shrink-0" />
-      <span>{{ notice }}</span>
-    </div>
-    <div v-if="errorMessage" class="flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
-      <AlertCircle class="size-4 shrink-0" />
-      <span>{{ errorMessage }}</span>
-    </div>
-
     <div v-if="isLoading" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">
       加载 AI 配置...
     </div>

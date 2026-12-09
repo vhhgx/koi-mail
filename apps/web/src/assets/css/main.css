@@ -4,6 +4,15 @@
 
 @layer base {
   :root {
+    --font-sans: var(--font-user, 'D-DIN'), 'D-DIN', 'Alibaba PuHuiTi 3.0', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+      'HarmonyOS Sans SC', 'Noto Sans SC', system-ui, sans-serif;
+    --font-puhuiti: var(--font-user, 'Alibaba PuHuiTi 3.0'), 'Alibaba PuHuiTi 3.0', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+      'HarmonyOS Sans SC', 'Noto Sans SC', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', 'IBM Plex Mono', 'Cascadia Mono', 'Fira Code', 'SF Mono', 'Consolas',
+      'Alibaba PuHuiTi 3.0', 'PingFang SC', 'Microsoft YaHei', monospace;
+    --lumina-font-scale: 1.2;
+    --lumina-body-font-size: 18px;
+
     --background: 40 16% 95%;
     --foreground: 240 10% 10%;
 
@@ -98,12 +107,30 @@
   * {
     @apply border-border;
   }
+  html {
+    zoom: var(--lumina-font-scale, 1);
+    overscroll-behavior-y: none;
+  }
+  @supports not (zoom: 1) {
+    html {
+      font-size: calc(16px * var(--lumina-font-scale, 1));
+    }
+  }
   body {
     background-color: var(--lumina-canvas);
     color: hsl(var(--foreground));
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-family: var(--font-sans);
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    overscroll-behavior-y: none;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+  .font-puhuiti {
+    font-family: var(--font-puhuiti);
   }
 }
 
@@ -169,4 +196,18 @@
 
 *:hover::-webkit-scrollbar-thumb {
   background: var(--lumina-hairline-strong);
+}
+
+@supports (zoom: 1) {
+  .h-dvh {
+    height: calc(100dvh / var(--lumina-font-scale, 1));
+  }
+  .min-h-dvh {
+    min-height: calc(100dvh / var(--lumina-font-scale, 1));
+  }
+  @media (min-width: 1024px) {
+    .lg\:h-\[660px\] {
+      height: 660px;
+    }
+  }
 }

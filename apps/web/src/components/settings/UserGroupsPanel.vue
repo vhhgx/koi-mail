@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { showToast } from '~/composables/useToast'
+
 type AccountOption = {
   id: string
   email: string
@@ -44,6 +46,12 @@ const roleTemplates = [
 ]
 
 const notice = ref('')
+watch(notice, (value) => {
+  if (value) {
+    showToast(value)
+    notice.value = ''
+  }
+})
 const newGroup = ref({
   name: '',
   description: '',
@@ -188,10 +196,6 @@ const expandedGroupId = ref<string | null>(null)
 
 <template>
   <div class="flex flex-col gap-5">
-    <div v-if="notice" class="rounded-xl border border-blue-500/20 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-700 dark:text-blue-300">
-      {{ notice }}
-    </div>
-
     <div class="flex items-center justify-between gap-3">
       <div class="text-xs text-muted-foreground">共 {{ groups.length }} 个用户组</div>
       <button
