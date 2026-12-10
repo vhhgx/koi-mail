@@ -9,6 +9,7 @@ type FetchOptions = {
   query?: unknown
   params?: unknown
   credentials?: RequestCredentials
+  timeout?: number
 }
 
 type AsyncDataOptions<T> = {
@@ -140,7 +141,25 @@ export async function $fetch<T = unknown>(request: string | URL | Request, optio
     headers.set('x-lumina-action', 'true')
   }
 
-  const response = await fetch(url, init)
+  const defaultTimeout = method === 'GET' && !url.includes('/api/ai/') && !url.includes('/export-invoices') ? 20_000 : 0
+  const timeoutMs = typeof options.timeout === 'number' ? options.timeout : defaultTimeout
+  const controller = timeoutMs > 0 ? new AbortController() : null
+  const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null
+  if (controller) {
+    init.signal = controller.signal
+  }
+
+  let response: Response
+  try {
+    response = await fetch(url, init)
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('请求超时，请稍后重试')
+    }
+    throw err
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId)
+  }
   const contentType = response.headers.get('content-type') ?? ''
   const payload = contentType.includes('application/json')
     ? await response.json().catch(() => null)

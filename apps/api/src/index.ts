@@ -1074,7 +1074,28 @@ router.get('/api/accounts/:id/folders', async (ctx) => {
   const id = String(ctx.params.id || '')
   if (!id) throw createHttpError(400, '邮箱账号 ID 不能为空', 'ACCOUNT_ID_REQUIRED')
   await requireAccountPermission(ctx, id, 'canRead')
-  ctx.body = { folders: await runAccountOpsBridge('folders', id) }
+  const forceRefresh = ctx.query.refresh === '1' || ctx.query.refresh === 'true'
+  if (!forceRefresh) {
+    const [account, cursors] = await Promise.all([
+      prisma.account.findUnique({ where: { id }, select: { syncFoldersJson: true } }),
+      prisma.syncCursor.findMany({ where: { accountId: id }, select: { folder: true } }),
+    ])
+    const savedPaths: string[] = (() => {
+      try {
+        const parsed = account?.syncFoldersJson ? JSON.parse(account.syncFoldersJson) : []
+        return Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === 'string' && p.trim().length > 0) : []
+      } catch {
+        return []
+      }
+    })()
+    const pathSet = new Set<string>(['INBOX', ...savedPaths, ...cursors.map((c) => c.folder).filter(Boolean)])
+    ctx.body = {
+      folders: Array.from(pathSet).map((path) => ({ path, name: path, flags: [], source: 'cached' })),
+      cached: true,
+    }
+    return
+  }
+  ctx.body = { folders: await runAccountOpsBridge('folders', id), cached: false }
 })
 
 router.get('/api/accounts/:id/logs', async (ctx) => {
@@ -3293,8 +3314,13 @@ router.get('/api/folders', async (ctx) => {
 })
 
 router.get('/api/watchers', async (ctx) => {
-  await requireAdmin(ctx)
-  ctx.body = { watchers: listIdleWatchers() }
+  const user = await requireUser(ctx)
+  const authorizedAccountIds = await getAuthorizedAccountIds(user)
+  const allWatchers = listIdleWatchers()
+  const watchers = authorizedAccountIds
+    ? allWatchers.filter((w) => authorizedAccountIds.includes(w.accountId))
+    : allWatchers
+  ctx.body = { watchers }
 })
 
 router.get('/api/sync-runs', async (ctx) => {

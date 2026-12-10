@@ -30,16 +30,25 @@ const dedicatedDefaultAgent = computed(() => {
   return account.agentAuthorizations?.find((authorization) => authorization.agentAppId === account.defaultAgentAppId) ?? null
 })
 
-const { data: folderData, pending: foldersPending, refresh: refreshFolders } = useAsyncData<FoldersResponse>(
+const forceRefreshFolders = ref(false)
+const { data: folderData, pending: foldersPending, refresh: refreshFoldersBase } = useAsyncData<FoldersResponse>(
   'settings-account-folders',
-  async () => props.selectedAccountId
-    ? await $fetch<FoldersResponse>(`/api/accounts/${props.selectedAccountId}/folders`)
-    : { folders: [] },
+  async () => {
+    if (!props.selectedAccountId) return { folders: [] }
+    const query = forceRefreshFolders.value ? '?refresh=1' : ''
+    forceRefreshFolders.value = false
+    return await $fetch<FoldersResponse>(`/api/accounts/${props.selectedAccountId}/folders${query}`, { timeout: 25_000 })
+  },
   {
     watch: [() => props.selectedAccountId],
     default: () => ({ folders: [] }),
   },
 )
+
+function refreshFolders() {
+  forceRefreshFolders.value = true
+  return refreshFoldersBase()
+}
 
 const folderOptions = computed<FolderItem[]>(() => {
   const remote = folderData.value?.folders ?? []

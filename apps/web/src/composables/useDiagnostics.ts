@@ -5,21 +5,31 @@ import type {
   WatchersResponse,
 } from '~/types/mail'
 
-export function useDiagnostics(selectedAccountId: Ref<string | null>) {
-  const watchersFetch = useFetch<WatchersResponse>('/api/watchers', {
-    default: () => ({ watchers: [] }),
-  })
+export function useDiagnostics(selectedAccountId: Ref<string | null>, enabled?: Ref<boolean>) {
+  const isEnabled = () => (enabled ? enabled.value : true)
+
+  const watchersFetch = useAsyncData<WatchersResponse>(
+    'settings-watchers',
+    async () => {
+      if (!isEnabled()) return { watchers: [] }
+      return await $fetch<WatchersResponse>('/api/watchers')
+    },
+    {
+      watch: enabled ? [enabled] : [],
+      default: () => ({ watchers: [] }),
+    },
+  )
   const diagnosticsFetch = useAsyncData<AccountDiagnosticsResponse | null>(
     'settings-account-diagnostics',
     async () => {
-      if (!selectedAccountId.value) {
+      if (!isEnabled() || !selectedAccountId.value) {
         return null
       }
 
       return await $fetch<AccountDiagnosticsResponse>(`/api/accounts/${selectedAccountId.value}/diagnostics`)
     },
     {
-      watch: [selectedAccountId],
+      watch: enabled ? [selectedAccountId, enabled] : [selectedAccountId],
       default: () => null,
     },
   )

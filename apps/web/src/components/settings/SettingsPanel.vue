@@ -283,12 +283,18 @@ const {
 })
 const dedicatedAgentAccounts = computed(() => accounts.value.filter((account) => account.isAgentDedicated))
 
+const accountViewMode = ref<'list' | 'detail' | 'connect'>(
+  props.initialAccountView
+  ?? (props.initialAccountTab && props.initialAccountId ? 'detail' : 'list'),
+)
+const diagnosticsEnabled = computed(() => activeSection.value === 'accounts' && accountViewMode.value === 'detail')
+
 const {
   selectedWatcher,
   diagnostics,
   diagnosticsIssues,
   refreshDiagnosticsState,
-} = useDiagnostics(selectedAccountId)
+} = useDiagnostics(selectedAccountId, diagnosticsEnabled)
 
 const {
   isTestingAccount,
@@ -498,10 +504,6 @@ watch(isAdmin, (admin) => {
 }, { immediate: true })
 
 const prefsSearch = ref('')
-const accountViewMode = ref<'list' | 'detail' | 'connect'>(
-  props.initialAccountView
-  ?? (props.initialAccountTab && props.initialAccountId ? 'detail' : 'list'),
-)
 const accountDetailTab = ref<'config' | 'sync' | 'diagnostics'>(props.initialAccountTab ?? 'config')
 const systemSubTab = ref<'general' | 'mail' | 'storage'>('general')
 const showCreateContact = ref(false)

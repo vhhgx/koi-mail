@@ -9,9 +9,17 @@ const loadSettingsPanel = () => import('~/components/settings/SettingsPanel.vue'
 const LazySettingsPanel = defineAsyncComponent({
   loader: loadSettingsPanel,
   delay: 0,
+  timeout: 15_000,
   loadingComponent: {
     render() {
       return h('div', { class: 'flex h-full items-center justify-center text-xs text-muted-foreground' }, '正在打开偏好设置...')
+    },
+  },
+  errorComponent: {
+    render() {
+      return h('div', { class: 'flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground' }, [
+        h('div', '加载偏好设置失败，请关闭后重试或刷新页面'),
+      ])
     },
   },
 })
