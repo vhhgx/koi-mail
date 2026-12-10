@@ -7,10 +7,13 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  HelpCircle,
   Inbox,
+  Languages,
   Layers,
   List,
   Loader2,
+  Mail,
   MailOpen,
   Menu,
   PanelLeftOpen,
@@ -379,6 +382,37 @@ const newRollupSubject = ref('')
 // Right-click context menu for email items
 const contextMenu = ref<{ x: number; y: number; email: EmailListItem } | null>(null)
 const contextNewRuleName = ref('')
+const contextTranslateExpanded = ref(false)
+const CONTEXT_TRANSLATE_LANGS = ['简体中文', '繁體中文', 'English', '日本語', '한국어', 'Français', 'Deutsch', 'Español']
+const SENDER_TRANSLATE_STORAGE_KEY = 'lumina:sender-translate-langs'
+
+function getRememberedSenderTranslateLang(fromAddress?: string | null): string {
+  if (!fromAddress || typeof window === 'undefined') return ''
+  try {
+    const map = JSON.parse(localStorage.getItem(SENDER_TRANSLATE_STORAGE_KEY) || '{}') as Record<string, string>
+    return map[fromAddress.toLowerCase()] || ''
+  } catch {
+    return ''
+  }
+}
+
+function triggerContextTranslate(email: EmailListItem, lang: string) {
+  if (email.fromAddress && typeof window !== 'undefined') {
+    try {
+      const map = JSON.parse(localStorage.getItem(SENDER_TRANSLATE_STORAGE_KEY) || '{}') as Record<string, string>
+      map[email.fromAddress.toLowerCase()] = lang
+      localStorage.setItem(SENDER_TRANSLATE_STORAGE_KEY, JSON.stringify(map))
+    } catch {
+      // ignore
+    }
+  }
+  emit('selectEmail', email)
+  window.dispatchEvent(new CustomEvent('lumina:trigger-translate', {
+    detail: { emailId: email.id, targetLanguage: lang },
+  }))
+  showToast(`已记住该发件人默认翻译为「${lang}」`, { type: 'success' })
+  closeContextMenu()
+}
 
 function getZoomScale(): number {
   if (typeof window === 'undefined') return 1
@@ -398,6 +432,7 @@ function openEmailContextMenu(event: MouseEvent, email: EmailListItem) {
   if (x + menuW > vw - 8) x = Math.max(8, vw - menuW - 8)
   if (y + menuH > vh - 8) y = Math.max(8, vh - menuH - 8)
   contextNewRuleName.value = ''
+  contextTranslateExpanded.value = false
   contextMenu.value = { x, y, email }
 }
 
@@ -1130,7 +1165,7 @@ function cleanSenderSnippet(snippet?: string | null) {
           <template v-for="entry in rollupPartition.timeline" :key="entry.key">
             <div
               v-if="entry.kind === 'bucket'"
-              class="mb-1.5 overflow-hidden rounded-xl border border-border/75 bg-black/[0.025] dark:bg-white/[0.03]"
+              class="overflow-hidden rounded-xl border border-border/75 bg-black/[0.025] dark:bg-white/[0.03]"
             >
               <div
                 class="flex cursor-pointer items-center gap-2 px-3 py-2.5 transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.05]"
@@ -1308,7 +1343,8 @@ function cleanSenderSnippet(snippet?: string | null) {
                   :aria-label="entry.email.isRead ? '标为未读' : '标为已读'"
                   @click.stop="$emit('emailOperation', entry.email, entry.email.isRead ? 'mark-unread' : 'mark-read')"
                 >
-                  <MailOpen class="size-3.5" />
+                  <Mail v-if="entry.email.isRead" class="size-3.5" />
+                  <MailOpen v-else class="size-3.5" />
                 </button>
               </AppTooltip>
               <AppTooltip content="归档">
@@ -1466,7 +1502,8 @@ function cleanSenderSnippet(snippet?: string | null) {
               class="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
               @click="$emit('emailOperation', contextMenu.email, contextMenu.email.isRead ? 'mark-unread' : 'mark-read'); closeContextMenu()"
             >
-              <MailOpen class="size-3.5 text-muted-foreground" />
+              <Mail v-if="contextMenu.email.isRead" class="size-3.5 text-muted-foreground" />
+              <MailOpen v-else class="size-3.5 text-muted-foreground" />
               <span>{{ contextMenu.email.isRead ? '标为未读' : '标为已读' }}</span>
             </button>
             <button
@@ -1477,6 +1514,36 @@ function cleanSenderSnippet(snippet?: string | null) {
               <Star class="size-3.5 text-muted-foreground" />
               <span>{{ contextMenu.email.isFlagged ? '取消星标' : '标为星标' }}</span>
             </button>
+            <button
+              type="button"
+              class="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
+              @click="contextTranslateExpanded = !contextTranslateExpanded"
+            >
+              <span class="inline-flex items-center gap-2">
+                <Languages class="size-3.5 text-muted-foreground" />
+                <span>翻译邮件</span>
+              </span>
+              <span class="inline-flex items-center gap-1 text-[10.5px] text-muted-foreground">
+                <span v-if="getRememberedSenderTranslateLang(contextMenu.email.fromAddress)">
+                  {{ getRememberedSenderTranslateLang(contextMenu.email.fromAddress) }}
+                </span>
+                <ChevronDown class="size-3 transition-transform" :class="contextTranslateExpanded ? 'rotate-180' : ''" />
+              </span>
+            </button>
+            <div v-if="contextTranslateExpanded" class="mb-1 flex flex-wrap gap-1 rounded-xl bg-black/[0.03] p-1.5 dark:bg-white/[0.04]">
+              <button
+                v-for="lang in CONTEXT_TRANSLATE_LANGS"
+                :key="lang"
+                type="button"
+                class="rounded-md border px-2 py-0.5 text-[11px] transition-colors"
+                :class="getRememberedSenderTranslateLang(contextMenu.email.fromAddress) === lang
+                  ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+                  : 'border-border/75 bg-[var(--lumina-sheet)] text-foreground hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'"
+                @click="triggerContextTranslate(contextMenu.email, lang)"
+              >
+                {{ lang }}
+              </button>
+            </div>
             <button
               type="button"
               class="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
@@ -1499,6 +1566,11 @@ function cleanSenderSnippet(snippet?: string | null) {
             <div class="mb-1.5 flex items-center gap-1 px-2 text-[11px] font-medium text-muted-foreground">
               <Layers class="size-3" />
               <span>收纳到折叠规则</span>
+              <AppTooltip content="将该发件人的邮件自动折叠为一个时间线分组卡片，点击可展开或一键已读，不干扰重要邮件。">
+                <span class="inline-flex cursor-help items-center text-muted-foreground/75 transition-colors hover:text-foreground">
+                  <HelpCircle class="size-3" />
+                </span>
+              </AppTooltip>
             </div>
             <div v-if="rollupRules.length" class="mb-1.5 max-h-32 space-y-0.5 overflow-y-auto">
               <button
@@ -1560,11 +1632,20 @@ function cleanSenderSnippet(snippet?: string | null) {
               </div>
             </div>
             <div class="flex shrink-0 items-center gap-2">
-              <Switch
-                :model-value="rule.enabled"
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="rule.enabled"
                 :disabled="savingRollupRules"
-                @update:model-value="(val: boolean) => toggleRollupRuleEnabled(rule.id, val)"
-              />
+                class="relative inline-flex h-[20px] w-[34px] shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-150 disabled:opacity-50"
+                :class="rule.enabled ? 'bg-zinc-900 dark:bg-zinc-100' : 'bg-black/15 dark:bg-white/20'"
+                @click="toggleRollupRuleEnabled(rule.id, !rule.enabled)"
+              >
+                <span
+                  class="pointer-events-none block size-[16px] rounded-full bg-white shadow-xs transition-transform duration-150 dark:bg-zinc-900"
+                  :class="rule.enabled ? 'translate-x-3.5' : 'translate-x-0'"
+                />
+              </button>
               <button
                 type="button"
                 class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-black/[0.06] hover:text-destructive dark:hover:bg-white/[0.08]"

@@ -13,6 +13,7 @@ import {
   Download,
   Eye,
   GripHorizontal,
+  HelpCircle,
   KeyRound,
   Languages,
   Layers,
@@ -86,6 +87,84 @@ const emit = defineEmits<{
   createLabel: [payload: { name: string; color?: string }]
   filterBySender: [email: string]
 }>()
+
+const TRANSLATE_LANG_OPTIONS = [
+  '简体中文',
+  '繁體中文',
+  'English',
+  '日本語',
+  '한국어',
+  'Français',
+  'Deutsch',
+  'Español',
+] as const
+
+const SENDER_TRANSLATE_STORAGE_KEY = 'lumina:sender-translate-langs'
+
+function readSenderTranslateLang(fromAddress?: string | null): string {
+  if (!fromAddress || typeof window === 'undefined') return ''
+  try {
+    const map = JSON.parse(localStorage.getItem(SENDER_TRANSLATE_STORAGE_KEY) || '{}') as Record<string, string>
+    return map[fromAddress.toLowerCase()] || ''
+  } catch {
+    return ''
+  }
+}
+
+function saveSenderTranslateLang(fromAddress: string | null | undefined, lang: string) {
+  if (!fromAddress || typeof window === 'undefined') return
+  try {
+    const map = JSON.parse(localStorage.getItem(SENDER_TRANSLATE_STORAGE_KEY) || '{}') as Record<string, string>
+    map[fromAddress.toLowerCase()] = lang
+    localStorage.setItem(SENDER_TRANSLATE_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const translateMenuRef = ref<HTMLElement | null>(null)
+const translateMenuOpen = ref(false)
+const rememberedSenderTranslateLang = ref('')
+let pendingExternalTranslate: { emailId: string; targetLanguage: string } | null = null
+
+onClickOutside(translateMenuRef, () => {
+  translateMenuOpen.value = false
+})
+
+watch(() => props.selectedEmail?.fromAddress, (addr) => {
+  rememberedSenderTranslateLang.value = readSenderTranslateLang(addr)
+  translateMenuOpen.value = false
+}, { immediate: true })
+
+function selectTranslateLanguage(lang: string) {
+  translateMenuOpen.value = false
+  if (props.selectedEmail?.fromAddress) {
+    saveSenderTranslateLang(props.selectedEmail.fromAddress, lang)
+    rememberedSenderTranslateLang.value = lang
+  }
+  void runAiTranslate(lang)
+}
+
+function handleExternalTranslateEvent(event: Event) {
+  const custom = event as CustomEvent<{ emailId?: string; targetLanguage?: string }>
+  const emailId = custom.detail?.emailId
+  const targetLanguage = custom.detail?.targetLanguage
+  if (!emailId || !targetLanguage) return
+  if (props.selectedEmail?.id === emailId) {
+    rememberedSenderTranslateLang.value = targetLanguage
+    void runAiTranslate(targetLanguage)
+  } else {
+    pendingExternalTranslate = { emailId, targetLanguage }
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('lumina:trigger-translate', handleExternalTranslateEvent)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('lumina:trigger-translate', handleExternalTranslateEvent)
+})
 
 const SYSTEM_LABEL_SET = new Set([
   'inbox', 'archive', 'sent', 'drafts', 'trash', 'spam', 'junk', 'starred', 'agent assigned', 'important',
@@ -713,6 +792,8 @@ const aiSummaryCollapsed = ref(false)
 const aiTranslateLoading = ref(false)
 const aiTranslateError = ref('')
 const aiTranslation = ref<{ targetLanguage: string; translatedSubject: string; translatedText: string } | null>(null)
+const isSplitTranslationActive = computed(() => Boolean((aiTranslation.value && showSavedTranslation.value) || aiTranslateLoading.value || aiTranslateError.value))
+const isTranslationHtml = computed(() => Boolean(aiTranslation.value?.translatedText && /<(p|div|h[1-6]|br|ul|ol|li|table|strong|span|a)\b/i.test(aiTranslation.value.translatedText)))
 const showSavedTranslation = ref(true)
 const autoTranslatedEmailIds = new Set<string>()
 const autoExtractedEmailIds = new Set<string>()
@@ -946,8 +1027,17 @@ watch(
       aiTranslation.value = null
     }
 
+    if (pendingExternalTranslate && pendingExternalTranslate.emailId === detail.id) {
+      const { targetLanguage } = pendingExternalTranslate
+      pendingExternalTranslate = null
+      rememberedSenderTranslateLang.value = targetLanguage
+      void runAiTranslate(targetLanguage)
+      return
+    }
+
+    const rememberedForSender = readSenderTranslateLang(detail.fromAddress)
     const targetAutoLang = detail.autoTranslateLang
-      || (detail.contactPolicy?.autoTranslateIncoming ? (detail.defaultTranslateLang || '简体中文') : null)
+      || (detail.contactPolicy?.autoTranslateIncoming ? (rememberedForSender || detail.defaultTranslateLang || '简体中文') : null)
     if (targetAutoLang && !autoTranslatedEmailIds.has(detail.id) && !aiTranslateLoading.value) {
       autoTranslatedEmailIds.add(detail.id)
       void runAiTranslate(targetAutoLang)
@@ -1118,7 +1208,8 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               :disabled="!props.selectedEmail?.isRead"
               @click="emit('markUnread')"
             >
-              <MailOpen class="size-4" />
+              <Mail v-if="props.selectedEmail?.isRead" class="size-4" />
+              <MailOpen v-else class="size-4" />
             </button>
           </AppTooltip>
 
@@ -1171,16 +1262,52 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <Sparkles v-else class="size-3.5 text-amber-600 dark:text-amber-400" />
           <span class="hidden sm:inline">AI 总结</span>
         </button>
-        <button
-          type="button"
-          class="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
-          :disabled="!props.selectedEmail || aiTranslateLoading"
-          @click="runAiTranslate(detailMeta?.defaultTranslateLang || '简体中文')"
-        >
-          <Loader2 v-if="aiTranslateLoading" class="size-3.5 animate-spin" />
-          <Languages v-else class="size-3.5" />
-          <span class="hidden sm:inline">翻译</span>
-        </button>
+        <div ref="translateMenuRef" class="relative">
+          <button
+            type="button"
+            class="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+            :class="translateMenuOpen || aiTranslation ? 'bg-black/[0.05] text-foreground dark:bg-white/[0.08]' : ''"
+            :disabled="!props.selectedEmail || aiTranslateLoading"
+            @click="translateMenuOpen = !translateMenuOpen"
+          >
+            <Loader2 v-if="aiTranslateLoading" class="size-3.5 animate-spin" />
+            <Languages v-else class="size-3.5" />
+            <span class="hidden sm:inline">翻译</span>
+            <ChevronDown class="size-3 opacity-70" />
+          </button>
+
+          <div
+            v-if="translateMenuOpen"
+            class="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-xl border border-border bg-[var(--lumina-sheet)] p-1.5 shadow-[var(--lumina-shadow-float)]"
+          >
+            <div class="px-2 py-1 text-[10.5px] text-muted-foreground">
+              选择目标语言（记住此发件人）
+            </div>
+            <button
+              v-for="lang in TRANSLATE_LANG_OPTIONS"
+              :key="lang"
+              type="button"
+              class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
+              :class="rememberedSenderTranslateLang === lang ? 'bg-black/[0.04] font-medium text-foreground dark:bg-white/[0.07]' : 'text-foreground/90'"
+              @click="selectTranslateLanguage(lang)"
+            >
+              <span>{{ lang }}</span>
+              <span v-if="rememberedSenderTranslateLang === lang" class="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
+                默认
+                <Check class="size-3 text-foreground" />
+              </span>
+            </button>
+            <button
+              v-if="aiTranslation"
+              type="button"
+              class="mt-1 flex w-full items-center justify-between border-t border-border/60 px-2 pt-1.5 pb-1 text-left text-[11.5px] text-muted-foreground hover:text-foreground"
+              @click="showSavedTranslation = false; aiTranslateError = ''; translateMenuOpen = false"
+            >
+              <span>关闭左右对照</span>
+              <X class="size-3" />
+            </button>
+          </div>
+        </div>
 
         <AppTooltip content="提取待办与日程">
           <button
@@ -1319,71 +1446,6 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
       </div>
     </Transition>
 
-    <!-- Floating AI Translation Card (Draggable, Out of Document Flow) -->
-    <Transition
-      enter-active-class="transition duration-200 ease-out"
-      enter-from-class="-translate-y-2 opacity-0 scale-95"
-      enter-to-class="translate-y-0 opacity-100 scale-100"
-      leave-active-class="transition duration-150 ease-in"
-      leave-from-class="translate-y-0 opacity-100 scale-100"
-      leave-to-class="-translate-y-2 opacity-0 scale-95"
-    >
-      <div
-        v-if="aiTranslation || aiTranslateError"
-        class="pointer-events-auto absolute right-3 z-30 max-w-[calc(100%-1.5rem)] lg:right-5"
-        :class="(aiSummary || aiSummaryError) ? 'top-[108px]' : 'top-[60px]'"
-        :style="{ transform: `translate3d(${translatePos.x}px, ${translatePos.y}px, 0)` }"
-      >
-        <button
-          v-if="aiTranslation && !showSavedTranslation"
-          type="button"
-          class="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-[var(--lumina-sheet)]/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-[0_8px_24px_rgba(24,24,27,0.14)] backdrop-blur-md transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-          @click="showSavedTranslation = true"
-        >
-          <Languages class="size-3.5" />
-          <span>显示译文（{{ aiTranslation.targetLanguage }}）</span>
-        </button>
-
-        <div
-          v-else
-          class="w-[min(420px,calc(100vw-1.5rem))] max-h-[62vh] overflow-y-auto rounded-2xl border border-border/80 bg-[var(--lumina-sheet)]/95 p-3.5 text-xs shadow-[0_14px_36px_rgba(24,24,27,0.16)] backdrop-blur-md"
-        >
-          <div
-            class="flex cursor-grab items-center justify-between gap-2 select-none active:cursor-grabbing"
-            @pointerdown="startFloatDrag('translate', $event)"
-          >
-            <div class="flex items-center gap-1.5 font-semibold text-foreground">
-              <GripHorizontal class="size-3.5 shrink-0 opacity-50" />
-              <Languages class="size-3.5 shrink-0" />
-              <span>AI 译文（{{ aiTranslation?.targetLanguage || '简体中文' }}）</span>
-              <span class="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground dark:bg-white/[0.08]">已记忆</span>
-            </div>
-            <div class="flex items-center gap-1">
-              <button
-                type="button"
-                class="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
-                @click="runAiTranslate('English')"
-              >
-                译为英文
-              </button>
-              <button
-                type="button"
-                class="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
-                @click="showSavedTranslation = false; aiTranslateError = ''"
-              >
-                收起
-              </button>
-            </div>
-          </div>
-          <div v-if="aiTranslateError" class="mt-2 text-destructive">{{ aiTranslateError }}</div>
-          <div v-else-if="aiTranslation" class="mt-2.5 grid gap-1.5">
-            <div class="font-semibold text-foreground">{{ aiTranslation.translatedSubject }}</div>
-            <div class="whitespace-pre-wrap leading-relaxed text-foreground/90">{{ aiTranslation.translatedText }}</div>
-          </div>
-        </div>
-      </div>
-    </Transition>
-
     <!-- Editorial Reading Canvas (with Mobile Vertical Swipe Prev/Next) -->
     <div
       ref="detailScrollHost"
@@ -1412,8 +1474,11 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
       <ScrollArea class="min-h-0 flex-1">
         <div
           v-if="props.selectedEmail"
-          class="mx-auto max-w-[700px] px-5 pt-6 lg:px-10 lg:pb-28 lg:pt-9"
-          :class="replyExpanded ? 'pb-6' : 'pb-10'"
+          class="mx-auto px-5 pt-6 transition-[max-width,padding] duration-200 lg:px-8 lg:pt-9"
+          :class="[
+            isSplitTranslationActive ? 'max-w-[1160px]' : 'max-w-[700px]',
+            replyExpanded ? 'pb-6 lg:pb-[260px]' : 'pb-10 lg:pb-28',
+          ]"
         >
           <h1 class="font-puhuiti mb-5 text-balance text-[20px] font-semibold leading-snug tracking-tight text-foreground lg:text-[22px]">
           {{ props.selectedEmail.subject || '(无主题)' }}
@@ -1528,6 +1593,11 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
                   <div class="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
                     <Layers class="size-3" />
                     <span>收纳到低密度聚合规则</span>
+                    <AppTooltip content="将该发件人的邮件自动折叠为一个时间线分组卡片，点击可展开或一键已读，不干扰重要邮件。">
+                      <span class="inline-flex cursor-help items-center text-muted-foreground/75 transition-colors hover:text-foreground">
+                        <HelpCircle class="size-3" />
+                      </span>
+                    </AppTooltip>
                   </div>
                   <div v-if="senderRollupRules.length" class="mb-2 flex flex-wrap gap-1.5">
                     <button
@@ -1729,8 +1799,83 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           </div>
         </div>
 
-        <!-- Email Body Directly on Paper -->
-        <div class="min-w-0">
+        <!-- Collapsed Saved Translation Re-open Strip -->
+        <div
+          v-if="aiTranslation && !showSavedTranslation && !aiTranslateLoading"
+          class="mb-4 flex items-center justify-between gap-2 rounded-xl border border-border/65 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2 text-xs text-muted-foreground"
+        >
+          <span class="inline-flex items-center gap-1.5">
+            <Languages class="size-3.5 text-foreground/80" />
+            <span>已保存 AI 译文（{{ aiTranslation.targetLanguage }}）</span>
+          </span>
+          <button
+            type="button"
+            class="font-medium text-foreground hover:underline"
+            @click="showSavedTranslation = true"
+          >
+            展开左右对照
+          </button>
+        </div>
+
+        <!-- Email Body: Side-by-Side Bilingual Mode OR Single Column -->
+        <div
+          v-if="isSplitTranslationActive"
+          class="grid grid-cols-1 gap-4 xl:grid-cols-2 xl:items-start"
+        >
+          <!-- Left Column: Original Email -->
+          <div class="min-w-0 rounded-2xl border border-border/65 bg-[var(--lumina-sheet)] p-4 sm:p-5">
+            <div class="mb-3 flex items-center justify-between border-b border-border/55 pb-2 text-[11.5px] font-medium text-muted-foreground">
+              <span>原文</span>
+              <span class="truncate opacity-75">{{ props.selectedEmail.subject || '(无主题)' }}</span>
+            </div>
+            <div class="min-w-0 overflow-x-auto">
+              <MailBody :html="props.emailBodyHtml" />
+            </div>
+          </div>
+
+          <!-- Right Column: AI Translation -->
+          <div class="min-w-0 rounded-2xl border border-border/75 bg-[var(--lumina-sheet-subtle)]/75 p-4 sm:p-5">
+            <div class="mb-3 flex items-center justify-between gap-2 border-b border-border/55 pb-2 text-[11.5px]">
+              <div class="flex min-w-0 items-center gap-1.5 font-semibold text-foreground">
+                <Languages class="size-3.5 shrink-0" />
+                <span class="truncate">AI 译文（{{ aiTranslation?.targetLanguage || rememberedSenderTranslateLang || '简体中文' }}）</span>
+                <span v-if="aiTranslation" class="shrink-0 rounded bg-black/[0.06] px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground dark:bg-white/[0.1]">已记忆</span>
+              </div>
+              <button
+                type="button"
+                class="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+                @click="showSavedTranslation = false; aiTranslateError = ''"
+              >
+                <X class="size-3" />
+                <span>收起</span>
+              </button>
+            </div>
+
+            <div v-if="aiTranslateLoading" class="flex items-center gap-2 py-12 text-xs text-muted-foreground">
+              <Loader2 class="size-4 animate-spin" />
+              <span>正在翻译整封邮件，请稍候...</span>
+            </div>
+            <div v-else-if="aiTranslateError" class="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
+              {{ aiTranslateError }}
+            </div>
+            <div v-else-if="aiTranslation" class="space-y-3">
+              <div
+                v-if="aiTranslation.translatedSubject"
+                class="font-puhuiti text-[15px] font-semibold leading-snug text-foreground"
+              >
+                {{ aiTranslation.translatedSubject }}
+              </div>
+              <div v-if="isTranslationHtml" class="min-w-0 overflow-x-auto">
+                <MailBody :html="aiTranslation.translatedText" />
+              </div>
+              <div v-else class="whitespace-pre-wrap text-[14px] leading-[1.8] text-foreground/95">
+                {{ aiTranslation.translatedText }}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div v-else class="min-w-0">
           <MailBody :html="props.emailBodyHtml" />
         </div>
 
@@ -1971,7 +2116,8 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           :disabled="!props.selectedEmail.isRead"
           @click="emit('markUnread')"
         >
-          <MailOpen class="size-[18px]" />
+          <Mail v-if="props.selectedEmail?.isRead" class="size-[18px]" />
+          <MailOpen v-else class="size-[18px]" />
           <span>未读</span>
         </button>
         <button

@@ -6742,23 +6742,45 @@ router.post('/api/ai/email/:id/translate', async (ctx) => {
   const targetLanguage = typeof body.targetLanguage === 'string' && body.targetLanguage.trim()
     ? body.targetLanguage.trim()
     : '简体中文'
+  const hasHtml = Boolean(email.bodyHtml && email.bodyHtml.trim().length > 0)
   const plainBody = email.bodyText?.trim() || stripHtmlToText(email.bodyHtml) || email.snippet || ''
+  const sourceHtml = hasHtml ? truncateText(email.bodyHtml!.trim(), 16000) : ''
 
   try {
     const raw = await runAiChat([
       {
         role: 'system',
-        content: `你是专业邮件翻译助手。将邮件准确自然地翻译成${targetLanguage}，保留段落结构，并识别原邮件的主要语言名称（如 English / 日本語 / 简体中文）。严格返回 JSON：{"detectedSourceLanguage":"原语言名称","translatedSubject":"翻译后主题","translatedText":"翻译后正文"}`,
+        content: hasHtml
+          ? `你是专业邮件翻译助手。请将邮件主题和 HTML 正文准确自然地翻译成${targetLanguage}，并识别原邮件主要语言名称（如 English / 日本語 / 简体中文）。
+排版要求（极其重要）：
+1. 必须完整保留原 HTML 的所有标签结构、段落（<p>）、标题（<h1>-<h6>）、加粗（<strong>/<b>）、代码块（<code>）、列表（<ul>/<ol>/<li>）、表格（<table>）、换行（<br>）、链接（<a href="...">）以及原有 style 属性，只翻译其中的可见文字。
+2. 绝对不要把多段合并成一段，不要丢弃换行或标题，不要修改 href 链接地址和邮箱地址。
+3. 严格返回 JSON：{"detectedSourceLanguage":"原语言名称","translatedSubject":"翻译后主题","translatedHtml":"完整保留原排版的翻译后HTML"}`
+          : `你是专业邮件翻译助手。请将邮件准确自然地翻译成${targetLanguage}，并识别原邮件主要语言名称（如 English / 日本語 / 简体中文）。
+排版要求（极其重要）：
+1. 必须严格保留原文的每一处空行、段落分隔（\\n\\n）、编号列表和落款换行，绝对不要把多段文字合并成一段。
+2. 严格返回 JSON：{"detectedSourceLanguage":"原语言名称","translatedSubject":"翻译后主题","translatedText":"严格保留段落换行的翻译后正文"}`,
       },
       {
         role: 'user',
-        content: `主题：${email.subject}\n正文：\n${truncateText(plainBody, 10000)}`,
+        content: hasHtml
+          ? `主题：${email.subject}\nHTML 正文：\n${sourceHtml}`
+          : `主题：${email.subject}\n正文：\n${truncateText(plainBody, 10000)}`,
       },
     ], { jsonMode: true, temperature: 0.2, userId: user.id, fallbackLegacy: user.role === 'admin' })
 
-    const parsed = extractJsonFromAiText<{ detectedSourceLanguage?: string; translatedSubject?: string; translatedText?: string }>(raw)
+    const parsed = extractJsonFromAiText<{
+      detectedSourceLanguage?: string
+      translatedSubject?: string
+      translatedHtml?: string
+      translatedText?: string
+    }>(raw)
     const translatedSubject = parsed?.translatedSubject?.trim() || email.subject
-    const translatedText = parsed?.translatedText?.trim() || raw.trim()
+    const translatedContent = (hasHtml ? parsed?.translatedHtml?.trim() : parsed?.translatedText?.trim())
+      || parsed?.translatedText?.trim()
+      || parsed?.translatedHtml?.trim()
+      || raw.trim()
+    const translatedText = translatedContent
     const detectedSourceLanguage = parsed?.detectedSourceLanguage?.trim() || null
 
     await prisma.email.update({
