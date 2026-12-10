@@ -568,6 +568,7 @@ onBeforeUnmount(() => {
       <TodayCenter
         @open-navigation="openMobileDrawer"
         @open-email="openEmailFromHub"
+        @draft-from-markdown="draftFromAiMarkdown"
       />
     </div>
 

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import {
+  AlertTriangle,
   BellRing,
   Calendar,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Circle,
@@ -18,8 +20,11 @@ import {
   MapPin,
   Menu,
   Paperclip,
+  PenLine,
   Pencil,
+  Plus,
   RefreshCw,
+  Sparkles,
   Star,
   Sunrise,
   Trash2,
@@ -107,7 +112,143 @@ type TodayResponse = {
 const emit = defineEmits<{
   openNavigation: []
   openEmail: [payload: { emailId: string; accountId: string }]
+  draftFromMarkdown: [payload: { subject: string; bodyText: string }]
 }>()
+
+// ── Persistent Workbench AI Review Briefing ──
+type WorkbenchBriefingResult = {
+  title: string
+  emailCount: number
+  overview: string
+  keyPoints: Array<{ topic: string; summary: string }>
+  checklist: Array<{ text: string; owner?: string; due?: string }>
+  keyFacts: string[]
+  openRisks: string[]
+  markdown: string
+}
+
+type StoredBriefing = {
+  range: 'today' | 'week' | 'month'
+  generatedAt: string
+  result: WorkbenchBriefingResult
+}
+
+const BRIEFING_STORAGE_KEY = 'lumina:workbench-ai-briefing'
+
+function loadStoredBriefing(): StoredBriefing | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = localStorage.getItem(BRIEFING_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as StoredBriefing
+    return parsed?.result ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+const storedBriefing = ref<StoredBriefing | null>(loadStoredBriefing())
+const showBriefingPanel = ref(Boolean(storedBriefing.value))
+const briefingCollapsed = ref(false)
+const briefingRange = ref<'today' | 'week' | 'month'>(storedBriefing.value?.range ?? 'week')
+const briefingFocus = ref('')
+const briefingLoading = ref(false)
+const briefingError = ref('')
+const briefingCopied = ref(false)
+const importedChecklistIndexes = ref<Set<number>>(new Set())
+
+async function runWorkbenchBriefing() {
+  briefingLoading.value = true
+  briefingError.value = ''
+  briefingCollapsed.value = false
+  showBriefingPanel.value = true
+  importedChecklistIndexes.value = new Set()
+  try {
+    const res = await $fetch<{ result: WorkbenchBriefingResult }>('/api/ai/digest', {
+      method: 'POST',
+      body: {
+        range: briefingRange.value,
+        focus: briefingFocus.value.trim() || undefined,
+      },
+    })
+    const next: StoredBriefing = {
+      range: briefingRange.value,
+      generatedAt: new Date().toISOString(),
+      result: res.result,
+    }
+    storedBriefing.value = next
+    try {
+      localStorage.setItem(BRIEFING_STORAGE_KEY, JSON.stringify(next))
+    } catch {
+      // ignore storage errors
+    }
+    showToast('AI 工作回顾已生成并保存至工作台', { type: 'success' })
+  } catch (error) {
+    briefingError.value = getErrorMessage(error) || '生成 AI 工作回顾失败'
+  } finally {
+    briefingLoading.value = false
+  }
+}
+
+function clearStoredBriefing() {
+  storedBriefing.value = null
+  briefingError.value = ''
+  showBriefingPanel.value = false
+  try {
+    localStorage.removeItem(BRIEFING_STORAGE_KEY)
+  } catch {
+    // ignore
+  }
+}
+
+async function copyBriefingMarkdown() {
+  const md = storedBriefing.value?.result?.markdown
+  if (!md) return
+  try {
+    await navigator.clipboard.writeText(md)
+    briefingCopied.value = true
+    showToast('已复制 Markdown 回顾', { type: 'success' })
+    setTimeout(() => { briefingCopied.value = false }, 1800)
+  } catch {
+    showToast('复制失败，请检查剪贴板权限', { type: 'error' })
+  }
+}
+
+function sendBriefingAsDraft() {
+  const res = storedBriefing.value?.result
+  if (!res) return
+  emit('draftFromMarkdown', {
+    subject: res.title || 'AI 工作回顾',
+    bodyText: res.markdown,
+  })
+}
+
+async function importChecklistItemToTasks(item: { text: string; owner?: string; due?: string }, index: number) {
+  const title = item.owner ? `${item.text}（${item.owner}）` : item.text
+  try {
+    const res = await $fetch<{ task: MailTaskItem }>('/api/tasks', {
+      method: 'POST',
+      body: {
+        title,
+        dueAt: item.due && Number.isFinite(new Date(item.due).getTime()) ? new Date(item.due).toISOString() : undefined,
+        notes: '来自工作台 AI 回顾',
+      },
+    })
+    allTasks.value = [res.task, ...allTasks.value]
+    const next = new Set(importedChecklistIndexes.value)
+    next.add(index)
+    importedChecklistIndexes.value = next
+    showToast('已转入工作台待办清单', { type: 'success' })
+  } catch (error) {
+    showToast(getErrorMessage(error) || '转入待办失败', { type: 'error' })
+  }
+}
+
+function briefingRangeLabel(r: 'today' | 'week' | 'month') {
+  if (r === 'today') return '今日'
+  if (r === 'month') return '近 30 天'
+  return '近 7 天'
+}
 
 const data = ref<TodayResponse>({
   verificationCodes: [],
@@ -438,15 +579,25 @@ onMounted(() => {
         </div>
       </div>
 
-      <button
-        type="button"
-        class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-        :disabled="isLoading"
-        @click="loadToday"
-      >
-        <RefreshCw class="size-3.5" :class="isLoading ? 'animate-spin' : ''" />
-        <span>刷新</span>
-      </button>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-amber-500/30 bg-amber-500/10 px-2.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-500/15 dark:text-amber-200"
+          @click="showBriefingPanel = !showBriefingPanel; if (showBriefingPanel) briefingCollapsed = false"
+        >
+          <Sparkles class="size-3.5" />
+          <span>AI 回顾</span>
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+          :disabled="isLoading"
+          @click="loadToday"
+        >
+          <RefreshCw class="size-3.5" :class="isLoading ? 'animate-spin' : ''" />
+          <span>刷新</span>
+        </button>
+      </div>
     </header>
 
     <div class="flex-1 overflow-y-auto px-4 py-4 lg:px-6">
@@ -473,6 +624,165 @@ onMounted(() => {
           <div class="lumina-inset-group rounded-xl p-3">
             <div class="text-[11px] text-muted-foreground">近 1 小时验证码</div>
             <div class="mt-1 text-xl font-semibold tabular-nums text-foreground">{{ data.stats.codeCount }}</div>
+          </div>
+        </div>
+
+        <!-- Persistent AI Work Review Briefing Card -->
+        <div
+          v-if="showBriefingPanel"
+          class="lumina-inset-group overflow-hidden rounded-2xl border border-amber-500/20"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-amber-500/[0.04] px-3.5 py-2.5">
+            <div class="flex min-w-0 items-center gap-2">
+              <Sparkles class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span class="truncate text-xs font-semibold text-foreground">
+                AI 工作回顾
+                <span v-if="storedBriefing" class="ml-1 font-normal text-muted-foreground">
+                  · {{ briefingRangeLabel(storedBriefing.range) }}（{{ storedBriefing.result.emailCount }} 封 · {{ formatEmailDate(storedBriefing.generatedAt) }}）
+                </span>
+              </span>
+            </div>
+            <div class="flex shrink-0 items-center gap-1">
+              <template v-if="storedBriefing">
+                <button
+                  type="button"
+                  class="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+                  @click="copyBriefingMarkdown"
+                >
+                  <Check v-if="briefingCopied" class="size-3 text-emerald-600" />
+                  <Copy v-else class="size-3" />
+                  <span class="hidden sm:inline">复制</span>
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+                  @click="sendBriefingAsDraft"
+                >
+                  <PenLine class="size-3" />
+                  <span class="hidden sm:inline">转草稿</span>
+                </button>
+              </template>
+              <button
+                type="button"
+                class="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+                @click="briefingCollapsed = !briefingCollapsed"
+              >
+                <ChevronDown class="size-3.5 transition-transform" :class="briefingCollapsed ? '' : 'rotate-180'" />
+              </button>
+              <button
+                type="button"
+                class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+                aria-label="关闭回顾卡片"
+                @click="storedBriefing ? (showBriefingPanel = false) : clearStoredBriefing()"
+              >
+                <X class="size-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div v-if="!briefingCollapsed" class="space-y-3 p-3.5">
+            <!-- Controls -->
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="flex items-center gap-0.5 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] p-0.5">
+                <button
+                  v-for="opt in [{ id: 'today', label: '今日' }, { id: 'week', label: '近 7 天' }, { id: 'month', label: '近 30 天' }] as const"
+                  :key="opt.id"
+                  type="button"
+                  class="h-6 rounded-md px-2 text-[11px] font-medium transition-colors"
+                  :class="briefingRange === opt.id ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'"
+                  @click="briefingRange = opt.id"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+              <input
+                v-model="briefingFocus"
+                type="text"
+                placeholder="可选：聚焦某主题或客户（如：报价、上线）..."
+                class="h-7 min-w-[160px] flex-1 rounded-lg border border-border/75 bg-[var(--lumina-sheet)] px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/35 focus:outline-none"
+                @keydown.enter.prevent="runWorkbenchBriefing"
+              >
+              <button
+                type="button"
+                class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                :disabled="briefingLoading"
+                @click="runWorkbenchBriefing"
+              >
+                <Loader2 v-if="briefingLoading" class="size-3.5 animate-spin" />
+                <Sparkles v-else class="size-3.5" />
+                <span>{{ briefingLoading ? '生成中...' : storedBriefing ? '重新生成' : '生成回顾' }}</span>
+              </button>
+              <button
+                v-if="storedBriefing"
+                type="button"
+                class="text-[11px] text-muted-foreground hover:text-destructive"
+                @click="clearStoredBriefing"
+              >
+                清空
+              </button>
+            </div>
+
+            <div v-if="briefingError" class="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              {{ briefingError }}
+            </div>
+
+            <div v-else-if="storedBriefing" class="space-y-3 text-xs">
+              <div class="rounded-xl bg-[var(--lumina-sheet)] p-3 leading-relaxed text-foreground/95">
+                {{ storedBriefing.result.overview }}
+              </div>
+
+              <div v-if="storedBriefing.result.openRisks?.length" class="rounded-xl border border-amber-500/25 bg-amber-500/[0.06] p-3">
+                <div class="mb-1.5 flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-200">
+                  <AlertTriangle class="size-3.5" />
+                  <span>风险与待跟进</span>
+                </div>
+                <ul class="space-y-1 text-foreground/90">
+                  <li v-for="(risk, idx) in storedBriefing.result.openRisks" :key="idx">• {{ risk }}</li>
+                </ul>
+              </div>
+
+              <div class="grid gap-3 md:grid-cols-2">
+                <div v-if="storedBriefing.result.keyPoints?.length" class="rounded-xl bg-[var(--lumina-sheet)] p-3">
+                  <div class="mb-1.5 font-semibold text-foreground">关键进展</div>
+                  <div class="space-y-2">
+                    <div v-for="(pt, idx) in storedBriefing.result.keyPoints" :key="idx">
+                      <div class="font-medium text-foreground">{{ pt.topic }}</div>
+                      <div class="text-[11.5px] leading-relaxed text-muted-foreground">{{ pt.summary }}</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="storedBriefing.result.checklist?.length" class="rounded-xl bg-[var(--lumina-sheet)] p-3">
+                  <div class="mb-1.5 font-semibold text-foreground">建议跟进事项</div>
+                  <div class="space-y-1.5">
+                    <div
+                      v-for="(item, idx) in storedBriefing.result.checklist"
+                      :key="idx"
+                      class="flex items-start justify-between gap-2 rounded-lg bg-[var(--lumina-sheet-subtle)] px-2.5 py-1.5"
+                    >
+                      <div class="min-w-0 flex-1">
+                        <div class="text-foreground">{{ item.text }}</div>
+                        <div v-if="item.owner || item.due" class="mt-0.5 text-[10.5px] text-muted-foreground">
+                          <span v-if="item.owner">{{ item.owner }}</span>
+                          <span v-if="item.owner && item.due"> · </span>
+                          <span v-if="item.due">{{ item.due }}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border/75 bg-[var(--lumina-sheet)] px-2 text-[10.5px] font-medium text-foreground transition-colors hover:bg-black/[0.05] disabled:opacity-50 dark:hover:bg-white/[0.08]"
+                        :disabled="importedChecklistIndexes.has(idx)"
+                        @click="importChecklistItemToTasks(item, idx)"
+                      >
+                        <Check v-if="importedChecklistIndexes.has(idx)" class="size-3 text-emerald-600" />
+                        <Plus v-else class="size-3" />
+                        <span>{{ importedChecklistIndexes.has(idx) ? '已转入' : '转入待办' }}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
