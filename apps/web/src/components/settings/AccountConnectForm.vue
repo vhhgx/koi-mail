@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onClickOutside } from '@vueuse/core'
-import { Check, ChevronDown, ChevronUp, Info, Loader2, Lock, Server } from 'lucide-vue-next'
+import { Check, ChevronDown, ChevronUp, ExternalLink, HelpCircle, Info, Loader2, Lock, Server } from 'lucide-vue-next'
 import { ACCOUNT_COLOR_PRESETS } from '~/lib/account-appearance'
 import type { AccountConnectionForm, AccountSummary } from '~/types/mail'
 
@@ -456,6 +456,197 @@ watch(() => newAccount.value.email, (email) => {
   }
 })
 
+type AuthGuide = {
+  triggerLabel: string
+  title: string
+  steps: string[]
+  note: string
+  url?: string
+  urlLabel?: string
+  stripSpaces?: boolean
+}
+
+const AUTH_GUIDES: Record<string, AuthGuide> = {
+  qq: {
+    triggerLabel: '如何获取 16 位授权码？',
+    title: 'QQ 邮箱 · 16 位授权码获取步骤',
+    steps: [
+      '浏览器打开网页版 QQ 邮箱，点击顶部「设置」→「账户」。',
+      '向下滚动找到「POP3/IMAP/SMTP/Exchange/CardDAV/CalDAV 服务」。',
+      '开启「IMAP/SMTP 服务」（如已开启则点击「管理服务」→「生成授权码」）。',
+      '按页面提示用手机发送短信验证，即可获得 16 位字母授权码。',
+    ],
+    note: '切勿填写 QQ 登录密码；如修改过 QQ 密码，旧授权码可能会失效，重新生成即可。',
+    url: 'https://mail.qq.com/',
+    urlLabel: '打开 QQ 邮箱',
+    stripSpaces: true,
+  },
+  foxmail: {
+    triggerLabel: '如何获取授权码？',
+    title: 'Foxmail · 授权码获取步骤',
+    steps: [
+      '登录网页版 QQ 邮箱（Foxmail 账号与 QQ 邮箱共用后台），进入「设置」→「账户」。',
+      '找到「POP3/IMAP/SMTP 服务」区域，开启「IMAP/SMTP 服务」。',
+      '通过短信验证生成 16 位授权码并粘贴到上方输入框。',
+    ],
+    note: 'Foxmail 邮箱密码同样填写 QQ 邮箱生成的 16 位授权码，而非登录密码。',
+    url: 'https://mail.qq.com/',
+    urlLabel: '打开 QQ 邮箱',
+    stripSpaces: true,
+  },
+  'netease-163': {
+    triggerLabel: '如何获取 16 位授权码？',
+    title: '网易 163 邮箱 · 16 位授权码获取步骤',
+    steps: [
+      '登录网页版 163 邮箱，点击顶部「设置」→「POP3/SMTP/IMAP」。',
+      '确认开启「IMAP/SMTP 服务」（建议同时开启 POP3/SMTP 以免发信受限）。',
+      '点击「新增授权密码」，完成扫码或短信验证后复制 16 位授权码。',
+    ],
+    note: '网易授权码仅在生成时完整展示一次，请直接复制粘贴到此处，不要填网页登录密码。',
+    url: 'https://mail.163.com/',
+    urlLabel: '打开 163 邮箱',
+    stripSpaces: true,
+  },
+  'netease-126': {
+    triggerLabel: '如何获取 16 位授权码？',
+    title: '网易 126 邮箱 · 16 位授权码获取步骤',
+    steps: [
+      '登录网页版 126 邮箱，点击顶部「设置」→「POP3/SMTP/IMAP」。',
+      '开启「IMAP/SMTP 服务」，然后点击「新增授权密码」。',
+      '完成安全验证后，将生成的 16 位授权密码粘贴到此处。',
+    ],
+    note: '授权密码仅展示一次，请勿填写网页登录密码。',
+    url: 'https://mail.126.com/',
+    urlLabel: '打开 126 邮箱',
+    stripSpaces: true,
+  },
+  'netease-yeah': {
+    triggerLabel: '如何获取 16 位授权码？',
+    title: '网易 yeah.net · 16 位授权码获取步骤',
+    steps: [
+      '登录网页版 yeah.net 邮箱，点击顶部「设置」→「POP3/SMTP/IMAP」。',
+      '开启「IMAP/SMTP 服务」并点击「新增授权密码」。',
+      '完成验证后复制 16 位授权密码粘贴到上方。',
+    ],
+    note: '请使用客户端授权密码而非网页登录密码；同时开启 IMAP 和 SMTP 才可正常收发。',
+    url: 'https://www.yeah.net/',
+    urlLabel: '打开 yeah.net 邮箱',
+    stripSpaces: true,
+  },
+  gmail: {
+    triggerLabel: '如何获取应用专用密码？',
+    title: 'Gmail · 16 位应用专用密码获取步骤',
+    steps: [
+      '打开 Google 账号「安全性」页面，确认已开启「两步验证」（必选前提）。',
+      '在安全页顶部搜索框输入「应用专用密码」（App passwords）并进入。',
+      '应用名称填写「Lumina Mail」，点击「创建」获得 16 位应用专用密码。',
+    ],
+    note: '直接粘贴 Google 给出的 16 位密码即可（带空格系统会自动去除）；同时需在 Gmail 设置中开启 IMAP。',
+    url: 'https://myaccount.google.com/apppasswords',
+    urlLabel: '直达 Google 应用专用密码',
+    stripSpaces: true,
+  },
+  outlook: {
+    triggerLabel: '如何获取应用密码？',
+    title: 'Outlook / Hotmail · 应用密码获取步骤',
+    steps: [
+      '打开 Microsoft 账号「安全」页面，在「高级安全选项」中开启「双重验证」。',
+      '在「应用密码」一栏点击「创建新应用密码」。',
+      '复制生成的密码并粘贴到此处。',
+    ],
+    note: '如为 Microsoft 365 企业账号，需确认管理员已在 Exchange 后台启用 IMAP/SMTP AUTH。',
+    url: 'https://account.live.com/proofs/manage/additional',
+    urlLabel: '直达 Microsoft 安全选项',
+    stripSpaces: true,
+  },
+  'exmail-qq': {
+    triggerLabel: '如何获取客户端专用密码？',
+    title: '腾讯企业邮 / 企业微信邮 · 专用密码获取步骤',
+    steps: [
+      '登录网页版企业邮箱，点击「设置」→「邮箱绑定 / 安全登录」。',
+      '开启「安全登录」后，在「客户端专用密码」处点击「生成新密码」。',
+      '复制专用密码并粘贴到此处。',
+    ],
+    note: '未开启安全登录的旧账号也可使用原密码，但官方推荐开启安全登录并使用客户端专用密码。',
+    url: 'https://exmail.qq.com/',
+    urlLabel: '打开腾讯企业邮',
+    stripSpaces: true,
+  },
+  'qiye-163': {
+    triggerLabel: '如何获取授权码？',
+    title: '网易企业邮 · 客户端授权码获取步骤',
+    steps: [
+      '登录网易企业邮网页版，进入「设置」→「邮箱安全」→「客户端授权码」。',
+      '开启客户端授权码功能并新建一条授权码。',
+      '将生成的授权码粘贴到上方输入框。',
+    ],
+    note: '如企业管理员未强制开启授权码，也可直接使用邮箱登录密码。',
+    url: 'https://qiye.163.com/',
+    urlLabel: '打开网易企业邮',
+    stripSpaces: true,
+  },
+  'qiye-aliyun': {
+    triggerLabel: '如何获取第三方客户端密码？',
+    title: '阿里云企业邮 · 客户端密码获取步骤',
+    steps: [
+      '登录阿里邮箱网页端，进入「设置」→「账户与安全」→「账户安全」。',
+      '开启「三方客户端安全密码」并点击「生成新密码」。',
+      '复制生成的安全密码粘贴到此处。',
+    ],
+    note: '若未开启三方客户端安全密码，可直接填写邮箱密码；如遇登录失败请检查是否开启了 IMAP/SMTP 服务。',
+    url: 'https://qiye.aliyun.com/',
+    urlLabel: '打开阿里云企业邮',
+    stripSpaces: true,
+  },
+  sina: {
+    triggerLabel: '如何获取授权码？',
+    title: '新浪邮箱 · 客户端授权码获取步骤',
+    steps: [
+      '登录新浪邮箱网页版，点击右上角「设置」→「客户端 POP/IMAP/SMTP」。',
+      '开启「IMAP/SMTP 服务」并点击「开启授权码」。',
+      '通过短信验证后复制授权码粘贴到此处。',
+    ],
+    note: '开启授权码后，第三方客户端必须填写授权码，原登录密码将无法通过 IMAP 验证。',
+    url: 'https://mail.sina.com.cn/',
+    urlLabel: '打开新浪邮箱',
+    stripSpaces: true,
+  },
+  huaweicloud: {
+    triggerLabel: '如何获取专有密码？',
+    title: '华为云企业邮箱 · 客户端专有密码获取步骤',
+    steps: [
+      '登录华为云企业邮箱网页端，进入「设置」→「账号安全」→「客户端专有密码」。',
+      '点击「生成新密码」并备注为 Lumina Mail。',
+      '复制生成的专有密码填入上方输入框。',
+    ],
+    note: '请勿填写网页登录密码，且需确认企业管理员已允许 IMAP/SMTP 访问。',
+    stripSpaces: true,
+  },
+}
+
+const DEFAULT_AUTH_GUIDE: AuthGuide = {
+  triggerLabel: '如何获取授权码？',
+  title: '通用邮箱 · IMAP/SMTP 授权码获取指引',
+  steps: [
+    '登录对应邮箱的网页版，进入「设置」→「安全设置 / POP3·IMAP·SMTP」。',
+    '确认已开启 IMAP 与 SMTP 服务（多数邮箱默认关闭）。',
+    '若服务商要求使用「授权码 / 客户端专用密码 / 应用密码」，请生成后填写到此处；否则填写邮箱登录密码。',
+  ],
+  note: '如提示认证失败，请优先核对：1) 是否开启了 IMAP/SMTP；2) 用户名是否为完整邮箱地址；3) 是否误填了网页登录密码。',
+}
+
+const showAuthGuide = ref(false)
+const activeAuthGuide = computed<AuthGuide>(() => AUTH_GUIDES[selectedPresetId.value] ?? DEFAULT_AUTH_GUIDE)
+
+function handleSubmit() {
+  if (newAccount.value.password) {
+    newAccount.value.password = activeAuthGuide.value.stripSpaces
+      ? newAccount.value.password.replace(/\s+/g, '')
+      : newAccount.value.password.trim()
+  }
+  emit('create')
+}
+
 const moreMenuOpen = ref(false)
 const moreMenuRef = ref<HTMLElement | null>(null)
 onClickOutside(moreMenuRef, () => {
@@ -469,7 +660,7 @@ function selectPresetFromMenu(id: string) {
 </script>
 
 <template>
-  <form class="flex flex-col gap-5" autocomplete="off" @submit.prevent="emit('create')">
+  <form class="flex flex-col gap-5" autocomplete="off" @submit.prevent="handleSubmit">
     <!-- Title -->
     <div>
       <h2 class="text-[18px] font-semibold tracking-tight text-foreground">添加邮箱</h2>
@@ -614,9 +805,20 @@ function selectPresetFromMenu(id: string) {
             />
           </label>
           <label class="grid gap-1.5">
-            <span class="flex items-center gap-1.5 text-xs font-medium text-foreground/85">
-              <Lock class="size-3 text-muted-foreground" />
-              密码 / 授权码 <span class="text-red-500">*</span>
+            <span class="flex items-center justify-between gap-2 text-xs font-medium text-foreground/85">
+              <span class="inline-flex items-center gap-1.5">
+                <Lock class="size-3 text-muted-foreground" />
+                密码 / 授权码 <span class="text-red-500">*</span>
+              </span>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[11px] font-normal text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]"
+                :aria-expanded="showAuthGuide"
+                @click.prevent="showAuthGuide = !showAuthGuide"
+              >
+                <HelpCircle class="size-3" />
+                <span>{{ showAuthGuide ? '收起指引' : activeAuthGuide.triggerLabel }}</span>
+              </button>
             </span>
             <Input
               v-model="newAccount.password"
@@ -627,6 +829,42 @@ function selectPresetFromMenu(id: string) {
               required
             />
           </label>
+        </div>
+
+        <!-- Inline Smooth Collapsible Auth Code Guide -->
+        <div
+          class="grid transition-[grid-template-rows,opacity] duration-200 ease-out"
+          :class="showAuthGuide ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'"
+        >
+          <div class="overflow-hidden">
+            <div class="rounded-[11px] border border-border/75 bg-[var(--lumina-sheet)] p-3.5 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
+                <span class="font-semibold text-foreground">{{ activeAuthGuide.title }}</span>
+                <a
+                  v-if="activeAuthGuide.url"
+                  :href="activeAuthGuide.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1 rounded-md border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                >
+                  <span>{{ activeAuthGuide.urlLabel || '前往设置页' }}</span>
+                  <ExternalLink class="size-3" />
+                </a>
+              </div>
+              <ol class="mt-2.5 grid gap-1.5 text-[11.5px] leading-relaxed text-foreground/85">
+                <li v-for="(step, idx) in activeAuthGuide.steps" :key="idx" class="flex items-start gap-2">
+                  <span class="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-black/[0.06] text-[10px] font-semibold tabular-nums text-foreground dark:bg-white/[0.1]">
+                    {{ idx + 1 }}
+                  </span>
+                  <span>{{ step }}</span>
+                </li>
+              </ol>
+              <div class="mt-2.5 flex items-start gap-1.5 rounded-lg bg-black/[0.03] px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground dark:bg-white/[0.04]">
+                <Info class="mt-0.5 size-3.5 shrink-0 text-foreground/70" />
+                <span>{{ activeAuthGuide.note }}</span>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="grid gap-3.5 sm:grid-cols-2">
