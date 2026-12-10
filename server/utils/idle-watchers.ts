@@ -159,8 +159,13 @@ export async function stopAllIdleWatchers() {
   await Promise.all(accountIds.map((accountId) => stopIdleWatcher(accountId)))
 }
 
+function isFatalAuthError(message: string): boolean {
+  return /auth|credential|password|login|invalid user|permission|denied|535|授权码/i.test(message)
+}
+
 async function runWatcher(state: WatcherState) {
   while (!state.stopRequested) {
+    let connectionBroken: ((err: Error) => void) | null = null
     try {
       state.status = state.reconnectAttempts > 0 ? 'reconnecting' : 'starting'
 
@@ -173,14 +178,42 @@ async function runWatcher(state: WatcherState) {
 
       const client = await createImapClient(account)
       state.client = client
-      client.on('error', (error) => {
-        state.lastError = error instanceof Error ? error.message : 'IMAP watcher connection failed'
+
+      const disconnectPromise = new Promise<never>((_, reject) => {
+        connectionBroken = reject
       })
+      // Prevent unhandled rejection if disconnect fires after loop exit
+      disconnectPromise.catch(() => undefined)
+
+      client.on('error', (error) => {
+        const msg = error instanceof Error ? error.message : 'IMAP watcher connection failed'
+        state.lastError = msg
+        connectionBroken?.(error instanceof Error ? error : new Error(msg))
+      })
+      client.on('close', () => {
+        if (!state.stopRequested) {
+          connectionBroken?.(new Error('IMAP IDLE connection closed'))
+        }
+      })
+
       await client.connect()
       await client.mailboxOpen('INBOX')
+
+      const wasError = account.status === 'error' || Boolean(account.lastError)
       state.status = 'idle'
       state.lastError = undefined
       state.reconnectAttempts = 0
+
+      // Restore account status in DB once IDLE reconnects cleanly
+      if (wasError) {
+        await prisma.account.update({
+          where: { id: state.accountId },
+          data: {
+            status: 'connected',
+            lastError: null,
+          },
+        }).catch(() => undefined)
+      }
 
       let syncInFlight = false
       let syncPending = false
@@ -216,19 +249,18 @@ async function runWatcher(state: WatcherState) {
         }
         const idle = (client as unknown as { idle?: () => Promise<unknown> }).idle
         if (idle) {
-          // Bound each IDLE cycle to 120s so NAT/Chinese IMAP servers cannot silently half-close the socket.
+          // ImapFlow handles DONE/NOOP/re-IDLE cleanly via maxIdleTime (90s).
+          // Race only against real socket close/error so drops trigger immediate reconnect.
           await Promise.race([
             idle.call(client),
-            delay(120_000),
+            disconnectPromise,
+          ])
+        } else {
+          await Promise.race([
+            delay(30_000),
+            disconnectPromise,
           ])
           if (!state.stopRequested && client.usable) {
-            await client.noop().catch(() => {
-              throw new Error('IMAP keepalive NOOP failed')
-            })
-          }
-        } else {
-          await delay(30_000)
-          if (!state.stopRequested) {
             await triggerIdleSync()
           }
         }
@@ -243,33 +275,39 @@ async function runWatcher(state: WatcherState) {
       state.lastError = message
       state.reconnectAttempts += 1
 
-      await prisma.account.update({
-        where: { id: state.accountId },
-        data: {
-          status: 'error',
-          lastError: message,
-        },
-      }).catch(() => undefined)
+      // Only mark account as error in DB on auth failures or >= 3 consecutive reconnect failures.
+      // Single transient ECONNRESET / NAT drops auto-reconnect silently without flapping UI to "需检查".
+      if (isFatalAuthError(message) || state.reconnectAttempts >= 3) {
+        await prisma.account.update({
+          where: { id: state.accountId },
+          data: {
+            status: 'error',
+            lastError: message,
+          },
+        }).catch(() => undefined)
 
-      await prisma.syncLog.create({
-        data: {
-          accountId: state.accountId,
-          mode: 'idle',
-          status: 'error',
-          message,
-          startedAt: new Date(),
-          endedAt: new Date(),
-        },
-      }).catch(() => undefined)
+        await prisma.syncLog.create({
+          data: {
+            accountId: state.accountId,
+            mode: 'idle',
+            status: 'error',
+            message,
+            startedAt: new Date(),
+            endedAt: new Date(),
+          },
+        }).catch(() => undefined)
+      }
 
-      const backoffMs = Math.min(60_000, 2 ** Math.min(state.reconnectAttempts, 6) * 1000)
+      const backoffSchedule = [2_000, 5_000, 10_000, 20_000, 30_000, 60_000]
+      const backoffMs = backoffSchedule[Math.min(state.reconnectAttempts - 1, backoffSchedule.length - 1)]
       await delay(backoffMs)
     } finally {
+      connectionBroken = null
       if (state.client) {
         try {
-          await state.client.logout()
+          state.client.close()
         } catch {
-          // Best effort cleanup.
+          // Best effort cleanup without blocking reconnect on a dead socket.
         }
         state.client = undefined
       }

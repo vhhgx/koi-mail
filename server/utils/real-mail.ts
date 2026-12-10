@@ -345,7 +345,8 @@ async function createImapClient(accountInput: Account) {
     secure: account.tls,
     connectionTimeout: 30_000,
     greetingTimeout: 16_000,
-    socketTimeout: 120_000,
+    socketTimeout: 300_000,
+    maxIdleTime: 90_000,
     auth: accessToken
       ? {
           user: account.username,
