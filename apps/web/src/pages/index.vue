@@ -265,14 +265,6 @@ async function handleCreateLabel(payload: { name: string; color?: string }) {
 }
 
 async function handleDeleteLabel(name: string) {
-  const confirmed = await confirmDialog({
-    title: '删除标签',
-    description: `确定删除标签「${name}」吗？相关邮件将移除该标签，不会删除邮件本身。`,
-    confirmText: '确认删除',
-    cancelText: '取消',
-    variant: 'destructive',
-  })
-  if (!confirmed) return
   try {
     await deleteUserLabel(name)
     showToast(`已删除标签「${name}」`, { type: 'success' })

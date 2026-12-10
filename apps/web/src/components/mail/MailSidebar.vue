@@ -2,7 +2,7 @@
 import {
   AlertCircle,
   Archive,
-  Calendar,
+  ChevronDown,
   Contact,
   Inbox,
   LogOut,
@@ -70,6 +70,41 @@ const emit = defineEmits<{
 
 const showNewLabelInput = ref(false)
 const newLabelName = ref('')
+const showMoreNav = ref(false)
+const isMoreNavActive = computed(() =>
+  (props.activeWorkspace === 'mail' && !props.selectedLabel && mailboxView.value === 'sent')
+  || props.activeWorkspace === 'attachments'
+  || props.activeWorkspace === 'contacts',
+)
+const deleteLabelPopover = ref<{ name: string; left: number; top: number } | null>(null)
+
+function openDeleteLabelPopover(event: MouseEvent, name: string) {
+  const target = event.currentTarget as HTMLElement | null
+  if (!target) {
+    emit('deleteLabel', name)
+    return
+  }
+  const rawZoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--lumina-font-scale').trim())
+  const scale = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1
+  const rect = target.getBoundingClientRect()
+  const vw = window.innerWidth / scale
+  const vh = window.innerHeight / scale
+  const cardW = 210
+  const cardH = 84
+  let left = rect.right / scale + 10
+  if (left + cardW > vw - 8) {
+    left = Math.max(8, rect.left / scale - cardW - 10)
+  }
+  const top = Math.min(Math.max(cardH / 2 + 8, (rect.top + rect.height / 2) / scale), vh - cardH / 2 - 8)
+  deleteLabelPopover.value = { name, left, top }
+}
+
+function confirmDeleteLabelPopover() {
+  if (!deleteLabelPopover.value) return
+  const name = deleteLabelPopover.value.name
+  deleteLabelPopover.value = null
+  emit('deleteLabel', name)
+}
 
 function submitNewLabel() {
   const trimmed = newLabelName.value.trim()
@@ -236,7 +271,23 @@ async function logout() {
         type="button"
         class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
         :class="[
-          mailboxView === 'starred'
+          props.activeWorkspace === 'mail' && !props.selectedLabel && mailboxView === 'all'
+            ? 'lumina-row-selected font-medium text-foreground'
+            : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
+          props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
+        ]"
+        title="全部邮件"
+        @click="selectMailboxView('all')"
+      >
+        <Inbox class="size-[15px] shrink-0" />
+        <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">全部邮件</span>
+      </button>
+
+      <button
+        type="button"
+        class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
+        :class="[
+          props.activeWorkspace === 'mail' && !props.selectedLabel && mailboxView === 'starred'
             ? 'lumina-row-selected font-medium text-foreground'
             : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
           props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
@@ -259,23 +310,7 @@ async function logout() {
         type="button"
         class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
         :class="[
-          mailboxView === 'sent'
-            ? 'lumina-row-selected font-medium text-foreground'
-            : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
-          props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
-        ]"
-        title="已发送"
-        @click="selectMailboxView('sent')"
-      >
-        <Send class="size-[15px] shrink-0" />
-        <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">已发送</span>
-      </button>
-
-      <button
-        type="button"
-        class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
-        :class="[
-          mailboxView === 'archive'
+          props.activeWorkspace === 'mail' && !props.selectedLabel && mailboxView === 'archive'
             ? 'lumina-row-selected font-medium text-foreground'
             : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
           props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
@@ -287,62 +322,77 @@ async function logout() {
         <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">归档</span>
       </button>
 
+      <!-- Collapsible More Navigation (Sent, Attachments, Contacts) -->
       <button
         type="button"
         class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
         :class="[
-          props.activeWorkspace === 'mail' && !props.selectedLabel && mailboxView === 'all'
+          isMoreNavActive && !showMoreNav
             ? 'lumina-row-selected font-medium text-foreground'
             : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
           props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
         ]"
-        title="全部邮件"
-        @click="selectMailboxView('all')"
+        :aria-expanded="showMoreNav"
+        @click="showMoreNav = !showMoreNav"
       >
-        <Inbox class="size-[15px] shrink-0" />
-        <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">全部邮件</span>
+        <ChevronDown
+          class="size-[15px] shrink-0 transition-transform duration-150"
+          :class="showMoreNav ? 'rotate-180' : ''"
+        />
+        <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">更多</span>
       </button>
 
-      <button
-        type="button"
-        class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
-        :class="[
-          props.activeWorkspace === 'attachments'
-            ? 'lumina-row-selected font-medium text-foreground'
-            : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
-          props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
-        ]"
-        @click="emit('openAttachments'); emit('closeNavigation')"
+      <div
+        v-if="showMoreNav"
+        class="flex flex-col gap-0.5"
+        :class="props.collapsed ? '' : 'pl-3'"
       >
-        <Paperclip class="size-[15px] shrink-0" />
-        <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">全部附件</span>
-      </button>
+        <button
+          type="button"
+          class="flex h-[32px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[12.5px] transition-all"
+          :class="[
+            props.activeWorkspace === 'mail' && !props.selectedLabel && mailboxView === 'sent'
+              ? 'lumina-row-selected font-medium text-foreground'
+              : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
+            props.collapsed ? 'lg:mx-auto lg:size-[34px] lg:justify-center lg:px-0' : '',
+          ]"
+          title="已发送"
+          @click="selectMailboxView('sent')"
+        >
+          <Send class="size-[14px] shrink-0" />
+          <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">已发送</span>
+        </button>
 
-      <button
-        type="button"
-        class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
-        :class="[
-          props.activeWorkspace === 'contacts'
-            ? 'lumina-row-selected font-medium text-foreground'
-            : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
-          props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
-        ]"
-        @click="emit('openContacts'); emit('closeNavigation')"
-      >
-        <Contact class="size-[15px] shrink-0" />
-        <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">联系人</span>
-      </button>
+        <button
+          type="button"
+          class="flex h-[32px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[12.5px] transition-all"
+          :class="[
+            props.activeWorkspace === 'attachments'
+              ? 'lumina-row-selected font-medium text-foreground'
+              : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
+            props.collapsed ? 'lg:mx-auto lg:size-[34px] lg:justify-center lg:px-0' : '',
+          ]"
+          @click="emit('openAttachments'); emit('closeNavigation')"
+        >
+          <Paperclip class="size-[14px] shrink-0" />
+          <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">全部附件</span>
+        </button>
 
-      <button
-        type="button"
-        class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] text-muted-foreground transition-all hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]"
-        :class="props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : ''"
-        title="AI 工作回顾"
-        @click="emit('openAiReview'); emit('closeNavigation')"
-      >
-        <Sparkles class="size-[15px] shrink-0 text-amber-600 dark:text-amber-400" />
-        <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">AI 工作回顾</span>
-      </button>
+        <button
+          type="button"
+          class="flex h-[32px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[12.5px] transition-all"
+          :class="[
+            props.activeWorkspace === 'contacts'
+              ? 'lumina-row-selected font-medium text-foreground'
+              : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
+            props.collapsed ? 'lg:mx-auto lg:size-[34px] lg:justify-center lg:px-0' : '',
+          ]"
+          @click="emit('openContacts'); emit('closeNavigation')"
+        >
+          <Contact class="size-[14px] shrink-0" />
+          <span class="truncate" :class="props.collapsed ? 'lg:hidden' : ''">联系人</span>
+        </button>
+      </div>
     </nav>
 
     <!-- Fixed Mailboxes List + Independently Scrollable Labels -->
@@ -489,9 +539,10 @@ async function logout() {
             </span>
             <button
               type="button"
-              class="hidden size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.06] hover:text-destructive group-hover:inline-flex dark:hover:bg-white/[0.08]"
+              class="size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.06] hover:text-destructive dark:hover:bg-white/[0.08]"
+              :class="deleteLabelPopover?.name === label.name ? 'inline-flex bg-black/[0.06] text-destructive dark:bg-white/[0.08]' : 'hidden group-hover:inline-flex'"
               aria-label="删除标签"
-              @click.stop="emit('deleteLabel', label.name)"
+              @click.stop="openDeleteLabelPopover($event, label.name)"
             >
               <X class="size-3" />
             </button>
@@ -545,5 +596,44 @@ async function logout() {
         </AppTooltip>
       </div>
     </div>
+
+    <!-- Lightweight Right-Side Delete Label Popover -->
+    <Teleport to="body">
+      <div
+        v-if="deleteLabelPopover"
+        class="fixed inset-0 z-50"
+        @click="deleteLabelPopover = null"
+        @contextmenu.prevent="deleteLabelPopover = null"
+      >
+        <div
+          class="fixed w-[210px] -translate-y-1/2 rounded-xl border border-border bg-[var(--lumina-sheet)] p-3 shadow-[var(--lumina-shadow-float)]"
+          :style="{ left: `${deleteLabelPopover.left}px`, top: `${deleteLabelPopover.top}px` }"
+          @click.stop
+        >
+          <div class="text-xs font-medium text-foreground">
+            删除标签「{{ deleteLabelPopover.name }}」？
+          </div>
+          <div class="mt-0.5 text-[11px] text-muted-foreground">
+            仅移除标签，不会删除邮件。
+          </div>
+          <div class="mt-2.5 flex justify-end gap-1.5">
+            <button
+              type="button"
+              class="h-6 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+              @click="deleteLabelPopover = null"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="h-6 rounded-md bg-destructive px-2.5 text-[11px] font-medium text-destructive-foreground transition-opacity hover:opacity-90"
+              @click="confirmDeleteLabelPopover"
+            >
+              删除
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </aside>
 </template>

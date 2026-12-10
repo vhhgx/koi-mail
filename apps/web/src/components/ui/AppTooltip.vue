@@ -18,6 +18,21 @@ const isOpen = ref(false)
 const effectiveSide = ref<'top' | 'right' | 'bottom' | 'left'>(props.side)
 const pos = ref({ left: 0, top: 0 })
 let openTimer: ReturnType<typeof setTimeout> | null = null
+let lastTouchAt = 0
+
+function canShowHoverTooltip(): boolean {
+  if (typeof window === 'undefined') return false
+  if (Date.now() - lastTouchAt < 1200) return false
+  if (window.matchMedia('(hover: none)').matches || window.matchMedia('(pointer: coarse)').matches) {
+    return false
+  }
+  return true
+}
+
+function onTouchStart() {
+  lastTouchAt = Date.now()
+  closeTooltip()
+}
 
 function getZoomScale() {
   if (typeof window === 'undefined') return 1
@@ -76,12 +91,19 @@ function updatePosition() {
 }
 
 function scheduleOpen() {
-  if (!props.content || props.disabled) return
+  if (!props.content || props.disabled || !canShowHoverTooltip()) return
   if (openTimer) clearTimeout(openTimer)
   openTimer = setTimeout(() => {
+    if (!canShowHoverTooltip()) return
     updatePosition()
     isOpen.value = true
   }, 200)
+}
+
+function onFocusIn(event: FocusEvent) {
+  const target = event.target as HTMLElement | null
+  if (!target || !target.matches?.(':focus-visible')) return
+  scheduleOpen()
 }
 
 function closeTooltip() {
@@ -121,9 +143,10 @@ onBeforeUnmount(() => {
     class="contents"
     @mouseenter="scheduleOpen"
     @mouseleave="closeTooltip"
-    @focusin="scheduleOpen"
+    @focusin="onFocusIn"
     @focusout="closeTooltip"
     @mousedown="closeTooltip"
+    @touchstart.passive="onTouchStart"
   >
     <slot />
     <Teleport to="body">
