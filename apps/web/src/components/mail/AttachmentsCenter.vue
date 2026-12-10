@@ -6,15 +6,19 @@ import {
   Eye,
   FileArchive,
   FileImage,
+  FileSpreadsheet,
   FileText,
+  LayoutGrid,
+  List,
   Loader2,
   Menu,
   Paperclip,
+  Receipt,
   Search,
   X,
 } from 'lucide-vue-next'
 import { formatAttachmentSize, formatEmailDate } from '~/composables/useMailFormatters'
-import { getAccountSidebarLabel, resolveAccountColor } from '~/lib/account-appearance'
+import { getAccountCardLabel, resolveAccountColor } from '~/lib/account-appearance'
 import type { AccountSummary } from '~/types/mail'
 
 type AttachmentCenterItem = {
@@ -77,6 +81,7 @@ const searchInput = ref('')
 const activeCategory = ref<(typeof categories)[number]['id']>('all')
 const activeAccountId = ref('all')
 const sortOrder = ref<'desc' | 'asc'>('desc')
+const viewMode = ref<'grid' | 'list'>('grid')
 const items = ref<AttachmentCenterItem[]>([])
 const total = ref(0)
 const hasMore = ref(false)
@@ -84,6 +89,7 @@ const nextOffset = ref(0)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const previewItem = ref<AttachmentCenterItem | null>(null)
+const brokenThumbIds = ref<Set<string>>(new Set())
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -139,26 +145,48 @@ function canPreview(item: AttachmentCenterItem) {
   return item.category === 'image' || item.category === 'pdf'
 }
 
-function categoryIcon(category: AttachmentCenterItem['category']) {
-  if (category === 'image') return FileImage
-  if (category === 'archive') return FileArchive
+function isInvoiceLike(item: AttachmentCenterItem) {
+  const hay = `${item.filename} ${item.email?.subject || ''}`.toLowerCase()
+  return /invoice|receipt|billing|statement|发票|账单|收据|报销|对账/.test(hay)
+}
+
+function markThumbBroken(id: string) {
+  const next = new Set(brokenThumbIds.value)
+  next.add(id)
+  brokenThumbIds.value = next
+}
+
+function categoryIcon(item: AttachmentCenterItem) {
+  if (isInvoiceLike(item)) return Receipt
+  if (item.category === 'image') return FileImage
+  if (item.category === 'archive') return FileArchive
+  if (/\.(xlsx?|csv)$/i.test(item.filename)) return FileSpreadsheet
   return FileText
 }
 
-function categoryBadge(category: AttachmentCenterItem['category']) {
-  if (category === 'pdf') return 'PDF'
-  if (category === 'image') return 'IMG'
-  if (category === 'doc') return 'DOC'
-  if (category === 'archive') return 'ZIP'
-  return 'FILE'
+function categoryBadge(item: AttachmentCenterItem) {
+  if (isInvoiceLike(item)) return '发票 / 账单'
+  if (item.category === 'pdf') return 'PDF'
+  if (item.category === 'image') return '图片'
+  if (item.category === 'doc') return '文档'
+  if (item.category === 'archive') return '压缩包'
+  return '文件'
+}
+
+function coverToneClass(item: AttachmentCenterItem) {
+  if (isInvoiceLike(item)) return 'bg-amber-500/[0.08] text-amber-700 dark:bg-amber-400/10 dark:text-amber-300'
+  if (item.category === 'pdf') return 'bg-rose-500/[0.08] text-rose-700 dark:bg-rose-400/10 dark:text-rose-300'
+  if (item.category === 'doc') return 'bg-blue-500/[0.08] text-blue-700 dark:bg-blue-400/10 dark:text-blue-300'
+  if (item.category === 'archive') return 'bg-violet-500/[0.08] text-violet-700 dark:bg-violet-400/10 dark:text-violet-300'
+  return 'bg-black/[0.04] text-muted-foreground dark:bg-white/[0.06]'
 }
 </script>
 
 <template>
   <section class="lumina-sheet flex h-full min-h-0 flex-1 flex-col overflow-hidden lg:rounded-2xl">
-    <!-- Top Header -->
+    <!-- Compact Unified Top Header -->
     <header class="shrink-0 border-b border-border/60 px-4 py-3 lg:px-6">
-      <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
         <div class="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
@@ -176,12 +204,12 @@ function categoryBadge(category: AttachmentCenterItem['category']) {
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          <div class="relative flex w-52 items-center sm:w-64">
+          <div class="relative flex w-48 items-center sm:w-60">
             <Search class="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground" />
             <input
               v-model="searchInput"
               type="text"
-              class="h-8 w-full rounded-[9px] border border-border/70 bg-[var(--lumina-sheet-subtle)] pl-8 pr-7 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
+              class="h-8 w-full rounded-[9px] border border-transparent bg-black/[0.045] pl-8 pr-7 text-xs text-foreground placeholder:text-muted-foreground transition-all focus:border-border focus:bg-[var(--lumina-sheet)] focus:outline-none dark:bg-white/[0.055]"
               placeholder="搜索文件名、主题或发件人..."
             >
             <button
@@ -194,11 +222,37 @@ function categoryBadge(category: AttachmentCenterItem['category']) {
             </button>
           </div>
 
+          <!-- Grid / List View Switcher -->
+          <div class="flex items-center rounded-[9px] border border-border/70 bg-[var(--lumina-sheet-subtle)] p-0.5">
+            <AppTooltip content="网格视图">
+              <button
+                type="button"
+                class="inline-flex size-7 items-center justify-center rounded-[7px] transition-colors"
+                :class="viewMode === 'grid' ? 'bg-[var(--lumina-sheet)] text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
+                aria-label="网格视图"
+                @click="viewMode = 'grid'"
+              >
+                <LayoutGrid class="size-3.5" />
+              </button>
+            </AppTooltip>
+            <AppTooltip content="列表视图">
+              <button
+                type="button"
+                class="inline-flex size-7 items-center justify-center rounded-[7px] transition-colors"
+                :class="viewMode === 'list' ? 'bg-[var(--lumina-sheet)] text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
+                aria-label="列表视图"
+                @click="viewMode = 'list'"
+              >
+                <List class="size-3.5" />
+              </button>
+            </AppTooltip>
+          </div>
+
           <a
             href="/api/attachments/export-invoices"
-            class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.05]"
           >
-            <Download class="size-3.5" />
+            <Download class="size-3.5 text-muted-foreground" />
             <span>打包发票</span>
           </a>
 
@@ -215,7 +269,7 @@ function categoryBadge(category: AttachmentCenterItem['category']) {
 
       <!-- Category & Account Filter Bar -->
       <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <div class="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
           <button
             v-for="cat in categories"
             :key="cat.id"
@@ -230,7 +284,7 @@ function categoryBadge(category: AttachmentCenterItem['category']) {
           </button>
         </div>
 
-        <div v-if="props.accounts.length > 1" class="flex items-center gap-1.5 overflow-x-auto">
+        <div v-if="props.accounts.length > 1" class="no-scrollbar flex items-center gap-1 overflow-x-auto">
           <button
             type="button"
             class="shrink-0 rounded-lg px-2 py-1 text-[11.5px] transition-colors"
@@ -248,93 +302,223 @@ function categoryBadge(category: AttachmentCenterItem['category']) {
             @click="activeAccountId = account.id"
           >
             <span class="size-2 rounded-full" :style="{ backgroundColor: resolveAccountColor(account) }" />
-            <span class="max-w-[110px] truncate">{{ getAccountSidebarLabel(account) }}</span>
+            <span class="max-w-[110px] truncate">{{ getAccountCardLabel(account) }}</span>
           </button>
         </div>
       </div>
     </header>
 
-    <!-- Attachment List -->
-    <div class="flex-1 overflow-y-auto px-4 py-4 lg:px-6">
+    <!-- Content Area -->
+    <div class="flex-1 overflow-y-auto px-4 py-4 lg:px-6 lg:py-5">
       <div v-if="isLoading" class="flex h-48 items-center justify-center gap-2 text-xs text-muted-foreground">
         <Loader2 class="size-4 animate-spin" />
         <span>正在加载附件...</span>
       </div>
 
       <div v-else-if="!items.length" class="flex h-56 flex-col items-center justify-center gap-2 text-center">
-        <Paperclip class="size-8 text-muted-foreground/40" />
+        <Paperclip class="size-8 text-muted-foreground/35" />
         <div class="text-sm font-medium text-foreground">暂无匹配的附件</div>
         <div class="text-xs text-muted-foreground">可尝试切换文件类型或清空搜索词</div>
       </div>
 
-      <div v-else class="grid gap-2">
+      <template v-else>
+        <!-- GRID VIEW (Finder / Drive Style with Real Image Thumbnails) -->
         <div
-          v-for="item in items"
-          :key="item.id"
-          class="group flex flex-col gap-2.5 rounded-xl border border-border/70 bg-[var(--lumina-sheet-subtle)]/70 px-3.5 py-3 transition-colors hover:border-foreground/20 hover:bg-[var(--lumina-sheet-subtle)] sm:flex-row sm:items-center sm:justify-between"
+          v-if="viewMode === 'grid'"
+          class="mx-auto grid max-w-[1360px] grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
         >
-          <div class="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
-            <div class="flex size-10 shrink-0 flex-col items-center justify-center rounded-xl border border-border/70 bg-[var(--lumina-sheet)] text-muted-foreground">
-              <component :is="categoryIcon(item.category)" class="size-4" />
-              <span class="mt-0.5 text-[9px] font-semibold tracking-wider">{{ categoryBadge(item.category) }}</span>
+          <div
+            v-for="item in items"
+            :key="item.id"
+            class="group flex flex-col overflow-hidden rounded-2xl border border-border/70 bg-[var(--lumina-sheet)] transition-all duration-150 hover:border-foreground/25 hover:shadow-sm"
+          >
+            <!-- 16:10 Visual Cover / Thumbnail -->
+            <div
+              class="relative aspect-[16/10] w-full overflow-hidden border-b border-border/55"
+              :class="canPreview(item) ? 'cursor-pointer' : ''"
+              @click="canPreview(item) && (previewItem = item)"
+            >
+              <img
+                v-if="item.category === 'image' && !brokenThumbIds.has(item.id)"
+                :src="`/api/attachments/${item.id}?inline=1`"
+                :alt="item.filename"
+                loading="lazy"
+                class="size-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                @error="markThumbBroken(item.id)"
+              >
+              <div
+                v-else
+                class="flex size-full flex-col items-center justify-center gap-2"
+                :class="coverToneClass(item)"
+              >
+                <component :is="categoryIcon(item)" class="size-8 stroke-[1.6]" />
+                <span class="rounded-full bg-[var(--lumina-sheet)]/85 px-2.5 py-0.5 text-[10.5px] font-semibold tracking-wide">
+                  {{ categoryBadge(item) }}
+                </span>
+              </div>
+
+              <!-- Hover Glass Actions Pill -->
+              <div class="lumina-glass-pill absolute right-2 top-2 flex items-center gap-0.5 rounded-lg p-0.5 opacity-0 shadow-sm transition-opacity group-hover:opacity-100">
+                <AppTooltip v-if="canPreview(item)" content="预览">
+                  <button
+                    type="button"
+                    class="inline-flex size-7 items-center justify-center rounded-md text-foreground hover:bg-black/[0.08] dark:hover:bg-white/[0.12]"
+                    @click.stop="previewItem = item"
+                  >
+                    <Eye class="size-3.5" />
+                  </button>
+                </AppTooltip>
+                <AppTooltip content="下载">
+                  <a
+                    :href="`/api/attachments/${item.id}?download=1`"
+                    class="inline-flex size-7 items-center justify-center rounded-md text-foreground hover:bg-black/[0.08] dark:hover:bg-white/[0.12]"
+                    @click.stop
+                  >
+                    <Download class="size-3.5" />
+                  </a>
+                </AppTooltip>
+                <AppTooltip v-if="item.emailId" content="查看原邮件">
+                  <button
+                    type="button"
+                    class="inline-flex size-7 items-center justify-center rounded-md text-foreground hover:bg-black/[0.08] dark:hover:bg-white/[0.12]"
+                    @click.stop="emit('openEmail', { emailId: item.emailId!, accountId: item.accountId })"
+                  >
+                    <ExternalLink class="size-3.5" />
+                  </button>
+                </AppTooltip>
+              </div>
             </div>
 
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="truncate text-[13.5px] font-medium text-foreground">{{ item.filename }}</span>
-                <span class="shrink-0 text-[11.5px] tabular-nums text-muted-foreground">{{ formatAttachmentSize(item.size) }}</span>
-              </div>
-              <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                <span v-if="item.account" class="inline-flex items-center gap-1">
-                  <span class="size-1.5 rounded-full" :style="{ backgroundColor: resolveAccountColor(item.account) }" />
-                  <span class="max-w-[120px] truncate">{{ getAccountSidebarLabel(item.account) }}</span>
-                </span>
-                <span v-if="item.email" class="truncate">
+            <!-- Card Footer Meta -->
+            <div class="flex flex-1 flex-col justify-between gap-2 p-3">
+              <div class="min-w-0">
+                <div class="truncate text-[13px] font-medium text-foreground" :title="item.filename">
+                  {{ item.filename }}
+                </div>
+                <div v-if="item.email" class="mt-0.5 truncate text-[11.5px] text-muted-foreground">
                   {{ item.email.fromName || item.email.fromAddress }} · {{ item.email.subject || '(无主题)' }}
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between gap-2 border-t border-border/45 pt-2 text-[11px] text-muted-foreground">
+                <span v-if="item.account" class="inline-flex min-w-0 items-center gap-1.5">
+                  <span class="size-1.5 shrink-0 rounded-full" :style="{ backgroundColor: resolveAccountColor(item.account) }" />
+                  <span class="truncate">{{ getAccountCardLabel(item.account) }}</span>
+                </span>
+                <span class="shrink-0 tabular-nums">
+                  {{ formatAttachmentSize(item.size) }} · {{ formatEmailDate(item.email?.date || item.createdAt) }}
                 </span>
               </div>
-            </div>
-          </div>
-
-          <div class="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
-            <span class="text-[11.5px] tabular-nums text-muted-foreground">
-              {{ formatEmailDate(item.email?.date || item.createdAt) }}
-            </span>
-            <div class="flex items-center gap-1">
-              <AppTooltip v-if="canPreview(item)" content="预览附件">
-                <button
-                  type="button"
-                  class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
-                  aria-label="预览附件"
-                  @click="previewItem = item"
-                >
-                  <Eye class="size-4" />
-                </button>
-              </AppTooltip>
-              <AppTooltip content="下载附件">
-                <a
-                  :href="`/api/attachments/${item.id}?download=1`"
-                  class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
-                  aria-label="下载附件"
-                >
-                  <Download class="size-4" />
-                </a>
-              </AppTooltip>
-              <AppTooltip v-if="item.emailId" content="查看原邮件">
-                <button
-                  type="button"
-                  class="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
-                  aria-label="查看原邮件"
-                  @click="emit('openEmail', { emailId: item.emailId!, accountId: item.accountId })"
-                >
-                  <ExternalLink class="size-4" />
-                </button>
-              </AppTooltip>
             </div>
           </div>
         </div>
 
-        <div v-if="hasMore" class="flex justify-center pt-3">
+        <!-- LIST VIEW (Clean Aligned Multi-Column Table, Zero Wasted Center Whitespace) -->
+        <div
+          v-else
+          class="mx-auto max-w-[1360px] overflow-hidden rounded-2xl border border-border/70 bg-[var(--lumina-sheet)]"
+        >
+          <div class="hidden grid-cols-[minmax(200px,2.2fr)_minmax(180px,2fr)_110px_88px_112px_104px] items-center gap-3 border-b border-border/60 bg-[var(--lumina-sheet-subtle)] px-4 py-2 text-[11px] font-medium text-muted-foreground md:grid">
+            <span>文件名</span>
+            <span>来源邮件</span>
+            <span>所属邮箱</span>
+            <span class="text-right">大小</span>
+            <span class="text-right">时间</span>
+            <span class="text-right">操作</span>
+          </div>
+
+          <div class="divide-y divide-border/55">
+            <div
+              v-for="item in items"
+              :key="item.id"
+              class="grid grid-cols-1 items-center gap-2 px-4 py-2.5 transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.035] md:grid-cols-[minmax(200px,2.2fr)_minmax(180px,2fr)_110px_88px_112px_104px] md:gap-3"
+            >
+              <!-- Filename + mini thumb/icon -->
+              <div class="flex min-w-0 items-center gap-2.5">
+                <div
+                  class="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border/60"
+                  :class="item.category === 'image' && !brokenThumbIds.has(item.id) ? 'bg-black/[0.03]' : coverToneClass(item)"
+                >
+                  <img
+                    v-if="item.category === 'image' && !brokenThumbIds.has(item.id)"
+                    :src="`/api/attachments/${item.id}?inline=1`"
+                    :alt="item.filename"
+                    loading="lazy"
+                    class="size-full object-cover"
+                    @error="markThumbBroken(item.id)"
+                  >
+                  <component :is="categoryIcon(item)" v-else class="size-4" />
+                </div>
+                <button
+                  type="button"
+                  class="min-w-0 truncate text-left text-[13px] font-medium text-foreground hover:underline"
+                  @click="canPreview(item) && (previewItem = item)"
+                >
+                  {{ item.filename }}
+                </button>
+              </div>
+
+              <!-- Source Email -->
+              <div class="min-w-0 truncate text-xs text-muted-foreground">
+                <template v-if="item.email">
+                  <span class="font-medium text-foreground/80">{{ item.email.fromName || item.email.fromAddress }}</span>
+                  <span> · {{ item.email.subject || '(无主题)' }}</span>
+                </template>
+                <span v-else>-</span>
+              </div>
+
+              <!-- Account -->
+              <div class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                <template v-if="item.account">
+                  <span class="size-1.5 shrink-0 rounded-full" :style="{ backgroundColor: resolveAccountColor(item.account) }" />
+                  <span class="truncate">{{ getAccountCardLabel(item.account) }}</span>
+                </template>
+              </div>
+
+              <!-- Size -->
+              <div class="text-xs tabular-nums text-muted-foreground md:text-right">
+                {{ formatAttachmentSize(item.size) }}
+              </div>
+
+              <!-- Date -->
+              <div class="text-xs tabular-nums text-muted-foreground md:text-right">
+                {{ formatEmailDate(item.email?.date || item.createdAt) }}
+              </div>
+
+              <!-- Actions -->
+              <div class="flex items-center justify-end gap-1">
+                <AppTooltip v-if="canPreview(item)" content="预览附件">
+                  <button
+                    type="button"
+                    class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+                    @click="previewItem = item"
+                  >
+                    <Eye class="size-3.5" />
+                  </button>
+                </AppTooltip>
+                <AppTooltip content="下载附件">
+                  <a
+                    :href="`/api/attachments/${item.id}?download=1`"
+                    class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+                  >
+                    <Download class="size-3.5" />
+                  </a>
+                </AppTooltip>
+                <AppTooltip v-if="item.emailId" content="查看原邮件">
+                  <button
+                    type="button"
+                    class="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+                    @click="emit('openEmail', { emailId: item.emailId!, accountId: item.accountId })"
+                  >
+                    <ExternalLink class="size-3.5" />
+                  </button>
+                </AppTooltip>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="hasMore" class="flex justify-center pt-4">
           <button
             type="button"
             class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-4 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50 dark:hover:bg-white/[0.05]"
@@ -345,14 +529,34 @@ function categoryBadge(category: AttachmentCenterItem['category']) {
             <span>{{ isLoadingMore ? '加载中...' : '加载更多附件' }}</span>
           </button>
         </div>
-      </div>
+      </template>
     </div>
 
-    <!-- Inline Preview Modal -->
+    <!-- In-App Preview Modal -->
     <Dialog :open="Boolean(previewItem)" @update:open="(open) => { if (!open) previewItem = null }">
       <DialogContent class="max-w-4xl rounded-2xl">
         <DialogHeader>
-          <DialogTitle class="truncate text-sm">{{ previewItem?.filename }}</DialogTitle>
+          <div class="flex items-center justify-between gap-3 pr-6">
+            <DialogTitle class="truncate text-sm">{{ previewItem?.filename }}</DialogTitle>
+            <div v-if="previewItem" class="flex shrink-0 items-center gap-1.5">
+              <a
+                :href="`/api/attachments/${previewItem.id}?download=1`"
+                class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/75 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-foreground hover:bg-black/[0.04]"
+              >
+                <Download class="size-3.5" />
+                <span>下载</span>
+              </a>
+              <button
+                v-if="previewItem.emailId"
+                type="button"
+                class="inline-flex h-7 items-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+                @click="emit('openEmail', { emailId: previewItem.emailId!, accountId: previewItem.accountId }); previewItem = null"
+              >
+                <ExternalLink class="size-3.5" />
+                <span>原邮件</span>
+              </button>
+            </div>
+          </div>
         </DialogHeader>
         <div v-if="previewItem" class="mt-2 flex max-h-[75vh] items-center justify-center overflow-auto rounded-xl bg-black/[0.03] p-2 dark:bg-white/[0.03]">
           <img
