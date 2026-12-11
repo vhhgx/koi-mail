@@ -574,7 +574,7 @@ onMounted(() => {
         </button>
         <Sunrise class="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
         <div class="min-w-0">
-          <h2 class="truncate text-[15px] font-semibold tracking-tight text-foreground">{{ greetingText }}，工作台</h2>
+          <h2 class="truncate text-[15px] font-semibold tracking-tight text-foreground">{{ greetingText }}</h2>
           <p class="truncate text-[11.5px] text-muted-foreground">{{ todayDateText }}</p>
         </div>
       </div>

@@ -88,6 +88,7 @@ const hasMore = ref(false)
 const nextOffset = ref(0)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
+const loadError = ref('')
 const previewItem = ref<AttachmentCenterItem | null>(null)
 const brokenThumbIds = ref<Set<string>>(new Set())
 
@@ -116,11 +117,29 @@ async function fetchAttachments(append = false) {
     total.value = res.total
     hasMore.value = res.hasMore
     nextOffset.value = res.nextOffset
+    loadError.value = ''
+  } catch (error) {
+    // 失败必须可见：此前无 catch，请求出错会静默显示"暂无匹配的附件"，
+    // 看起来像没数据，且只有手动切换筛选才会重试。
+    loadError.value = getErrorMessage(error) || '附件加载失败'
+    if (!append) {
+      items.value = []
+      total.value = 0
+      hasMore.value = false
+      nextOffset.value = 0
+    }
   } finally {
     isLoading.value = false
     isLoadingMore.value = false
   }
 }
+
+// 账户列表可能在挂载之后才就绪；此时补一次加载，避免首屏空白要手动切换邮箱才出数据。
+watch(() => props.accounts.length, (length, previous) => {
+  if (length > 0 && !previous) {
+    void fetchAttachments(false)
+  }
+})
 
 watch([activeCategory, activeAccountId, sortOrder], () => {
   void fetchAttachments(false)
@@ -313,6 +332,19 @@ function coverToneClass(item: AttachmentCenterItem) {
       <div v-if="isLoading" class="flex h-48 items-center justify-center gap-2 text-xs text-muted-foreground">
         <Loader2 class="size-4 animate-spin" />
         <span>正在加载附件...</span>
+      </div>
+
+      <div v-else-if="loadError" class="flex h-56 flex-col items-center justify-center gap-2 text-center">
+        <Paperclip class="size-8 text-muted-foreground/35" />
+        <div class="text-sm font-medium text-foreground">附件加载失败</div>
+        <div class="max-w-md text-xs text-muted-foreground">{{ loadError }}</div>
+        <button
+          type="button"
+          class="mt-1 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-3 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+          @click="fetchAttachments(false)"
+        >
+          重试
+        </button>
       </div>
 
       <div v-else-if="!items.length" class="flex h-56 flex-col items-center justify-center gap-2 text-center">

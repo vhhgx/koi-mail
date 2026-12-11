@@ -136,6 +136,101 @@ watch(() => props.selectedEmail?.fromAddress, (addr) => {
   translateMenuOpen.value = false
 }, { immediate: true })
 
+function extractBlockElements(root: HTMLElement): HTMLElement[] {
+  const children = Array.from(root.children).filter((el): el is HTMLElement => {
+    if (!(el instanceof HTMLElement)) return false
+    return Boolean(el.textContent?.trim() || el.querySelector('img, table, hr'))
+  })
+  // Unwrap single wrapper <div>/<section>/<article> so inner <p>/<ol>/<ul> paragraphs align cleanly.
+  if (children.length === 1 && ['DIV', 'SECTION', 'ARTICLE', 'MAIN'].includes(children[0]!.tagName)) {
+    const inner = extractBlockElements(children[0]!)
+    if (inner.length > 0) return inner
+  }
+  return children
+}
+
+function buildInterleavedBilingualHtml(originalHtml: string, translatedContent: string): string {
+  if (typeof DOMParser === 'undefined') return originalHtml
+  const parser = new DOMParser()
+  const origDoc = parser.parseFromString(`<div>${originalHtml}</div>`, 'text/html')
+  const origRoot = origDoc.body.firstElementChild as HTMLElement | null
+  if (!origRoot) return originalHtml
+
+  const isTransHtml = /<[a-z][\s\S]*>/i.test(translatedContent)
+  const transHtml = isTransHtml
+    ? translatedContent
+    : translatedContent
+        .split(/\n{2,}/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .map((p) => `<p>${p.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>')}</p>`)
+        .join('')
+
+  const transDoc = parser.parseFromString(`<div>${transHtml}</div>`, 'text/html')
+  const transRoot = transDoc.body.firstElementChild as HTMLElement | null
+  if (!transRoot) return originalHtml
+
+  const origBlocks = extractBlockElements(origRoot)
+  const transBlocks = extractBlockElements(transRoot)
+
+  if (!origBlocks.length || !transBlocks.length) {
+    return `${originalHtml}<hr style="margin:1.25em 0;border:none;border-top:1px dashed rgba(120,120,128,0.28);" />${transHtml}`
+  }
+
+  const transStyle = 'margin-top:0.25em;margin-bottom:1.15em;opacity:0.78;'
+  const listTransStyle = 'display:block;margin-top:0.25em;opacity:0.78;'
+
+  // Interleave paragraph by paragraph when block structures align (or differ by at most 2 blocks).
+  if (Math.abs(origBlocks.length - transBlocks.length) <= 2) {
+    const out: string[] = []
+    const count = Math.max(origBlocks.length, transBlocks.length)
+    for (let i = 0; i < count; i += 1) {
+      const ob = origBlocks[i]
+      const tb = transBlocks[i]
+      if (ob && tb && (ob.tagName === 'OL' || ob.tagName === 'UL') && (tb.tagName === 'OL' || tb.tagName === 'UL')) {
+        const cloned = ob.cloneNode(true) as HTMLElement
+        const origItems = Array.from(cloned.children).filter((el) => el.tagName === 'LI')
+        const transItems = Array.from(tb.children).filter((el) => el.tagName === 'LI')
+        if (origItems.length === transItems.length && origItems.length > 0) {
+          origItems.forEach((li, idx) => {
+            const sub = origDoc.createElement('span')
+            sub.setAttribute('style', listTransStyle)
+            sub.innerHTML = transItems[idx]!.innerHTML
+            li.appendChild(sub)
+          })
+          out.push(cloned.outerHTML)
+          continue
+        }
+      }
+      if (ob) {
+        const clonedOrig = ob.cloneNode(true) as HTMLElement
+        if (tb) {
+          const prevStyle = clonedOrig.getAttribute('style') || ''
+          clonedOrig.setAttribute('style', `${prevStyle}${prevStyle && !prevStyle.trim().endsWith(';') ? ';' : ''}margin-bottom:0.25em;`)
+        }
+        out.push(clonedOrig.outerHTML)
+      }
+      if (tb) {
+        const clonedTrans = tb.cloneNode(true) as HTMLElement
+        const prevStyle = clonedTrans.getAttribute('style') || ''
+        clonedTrans.setAttribute('style', `${prevStyle}${prevStyle && !prevStyle.trim().endsWith(';') ? ';' : ''}${transStyle}`)
+        out.push(clonedTrans.outerHTML)
+      }
+    }
+    return out.join('\n')
+  }
+
+  // Fallback for complex multi-table layouts: render translated body directly below with identical styling.
+  return `${originalHtml}<div style="margin-top:1.25em;padding-top:1em;border-top:1px dashed rgba(120,120,128,0.28);${transStyle}">${transHtml}</div>`
+}
+
+const bilingualBodyHtml = computed(() => {
+  if (!isSplitTranslationActive.value || !aiTranslation.value?.translatedText) {
+    return props.emailBodyHtml
+  }
+  return buildInterleavedBilingualHtml(props.emailBodyHtml, aiTranslation.value.translatedText)
+})
+
 function selectTranslateLanguage(lang: string) {
   translateMenuOpen.value = false
   if (props.selectedEmail?.fromAddress) {
@@ -1253,27 +1348,27 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 
         <button
           type="button"
-          class="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+          class="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
           title="AI 总结邮件"
           :disabled="!props.selectedEmail || aiSummaryLoading"
           @click="runAiSummarize"
         >
-          <Loader2 v-if="aiSummaryLoading" class="size-3.5 animate-spin" />
-          <Sparkles v-else class="size-3.5 text-amber-600 dark:text-amber-400" />
+          <Loader2 v-if="aiSummaryLoading" class="size-3.5 shrink-0 animate-spin" />
+          <Sparkles v-else class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
           <span class="hidden sm:inline">AI 总结</span>
         </button>
-        <div ref="translateMenuRef" class="relative">
+        <div ref="translateMenuRef" class="relative shrink-0">
           <button
             type="button"
-            class="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+            class="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
             :class="translateMenuOpen || aiTranslation ? 'bg-black/[0.05] text-foreground dark:bg-white/[0.08]' : ''"
             :disabled="!props.selectedEmail || aiTranslateLoading"
             @click="translateMenuOpen = !translateMenuOpen"
           >
-            <Loader2 v-if="aiTranslateLoading" class="size-3.5 animate-spin" />
-            <Languages v-else class="size-3.5" />
+            <Loader2 v-if="aiTranslateLoading" class="size-3.5 shrink-0 animate-spin" />
+            <Languages v-else class="size-3.5 shrink-0" />
             <span class="hidden sm:inline">翻译</span>
-            <ChevronDown class="size-3 opacity-70" />
+            <ChevronDown class="size-3 shrink-0 opacity-70" />
           </button>
 
           <div
@@ -1303,7 +1398,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               class="mt-1 flex w-full items-center justify-between border-t border-border/60 px-2 pt-1.5 pb-1 text-left text-[11.5px] text-muted-foreground hover:text-foreground"
               @click="showSavedTranslation = false; aiTranslateError = ''; translateMenuOpen = false"
             >
-              <span>关闭左右对照</span>
+              <span>关闭双语对照</span>
               <X class="size-3" />
             </button>
           </div>
@@ -1312,25 +1407,25 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <AppTooltip content="提取待办与日程">
           <button
             type="button"
-            class="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+            class="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
             :disabled="!props.selectedEmail || isExtractingTasks"
             @click="runExtractTasksEvents(false)"
           >
-            <Loader2 v-if="isExtractingTasks" class="size-3.5 animate-spin" />
-            <CalendarPlus v-else class="size-3.5" />
+            <Loader2 v-if="isExtractingTasks" class="size-3.5 shrink-0 animate-spin" />
+            <CalendarPlus v-else class="size-3.5 shrink-0" />
             <span class="hidden md:inline">提取事项</span>
           </button>
         </AppTooltip>
 
-        <div ref="snoozeMenuRef" class="relative">
+        <div ref="snoozeMenuRef" class="relative shrink-0">
           <AppTooltip content="稍后提醒">
             <button
               type="button"
-              class="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
+              class="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground disabled:opacity-40 dark:hover:bg-white/[0.06]"
               :disabled="!props.selectedEmail"
               @click="snoozeMenuOpen = !snoozeMenuOpen"
             >
-              <Clock class="size-3.5" />
+              <Clock class="size-3.5 shrink-0" />
               <span class="hidden xl:inline">稍后</span>
             </button>
           </AppTooltip>
@@ -1474,15 +1569,20 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
       <ScrollArea class="min-h-0 flex-1">
         <div
           v-if="props.selectedEmail"
-          class="mx-auto px-5 pt-6 transition-[max-width,padding] duration-200 lg:px-8 lg:pt-9"
+          class="mx-auto max-w-[700px] px-5 pt-6 transition-[max-width,padding] duration-200 lg:px-8 lg:pt-9"
           :class="[
-            isSplitTranslationActive ? 'max-w-[1160px]' : 'max-w-[700px]',
             replyExpanded ? 'pb-6 lg:pb-[260px]' : 'pb-10 lg:pb-28',
           ]"
         >
-          <h1 class="font-puhuiti mb-5 text-balance text-[20px] font-semibold leading-snug tracking-tight text-foreground lg:text-[22px]">
+          <h1 class="font-puhuiti text-balance text-[20px] font-semibold leading-snug tracking-tight text-foreground lg:text-[22px]" :class="isSplitTranslationActive && aiTranslation?.translatedSubject ? 'mb-1.5' : 'mb-5'">
           {{ props.selectedEmail.subject || '(无主题)' }}
         </h1>
+        <p
+          v-if="isSplitTranslationActive && aiTranslation?.translatedSubject"
+          class="font-puhuiti mb-5 text-balance text-[16px] font-medium leading-snug text-foreground/75 lg:text-[17px]"
+        >
+          {{ aiTranslation.translatedSubject }}
+        </p>
 
         <!-- Clean Sender Metadata Row -->
         <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -1813,70 +1913,41 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             class="font-medium text-foreground hover:underline"
             @click="showSavedTranslation = true"
           >
-            展开左右对照
+            展开双语对照
           </button>
         </div>
 
-        <!-- Email Body: Side-by-Side Bilingual Mode OR Single Column -->
+        <!-- Paragraph-by-Paragraph Bilingual Translation Bar -->
         <div
           v-if="isSplitTranslationActive"
-          class="grid grid-cols-1 gap-4 xl:grid-cols-2 xl:items-start"
+          class="mb-4 flex items-center justify-between gap-2 rounded-xl border border-border/65 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2 text-xs"
         >
-          <!-- Left Column: Original Email -->
-          <div class="min-w-0 rounded-2xl border border-border/65 bg-[var(--lumina-sheet)] p-4 sm:p-5">
-            <div class="mb-3 flex items-center justify-between border-b border-border/55 pb-2 text-[11.5px] font-medium text-muted-foreground">
-              <span>原文</span>
-              <span class="truncate opacity-75">{{ props.selectedEmail.subject || '(无主题)' }}</span>
-            </div>
-            <div class="min-w-0 overflow-x-auto">
-              <MailBody :html="props.emailBodyHtml" />
-            </div>
+          <div class="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+            <Languages class="size-3.5 shrink-0 text-muted-foreground" />
+            <span class="truncate">段落双语对照（{{ aiTranslation?.targetLanguage || rememberedSenderTranslateLang || '简体中文' }}）</span>
+            <span v-if="aiTranslation" class="shrink-0 whitespace-nowrap rounded bg-black/[0.06] px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground dark:bg-white/[0.1]">已记忆</span>
           </div>
-
-          <!-- Right Column: AI Translation -->
-          <div class="min-w-0 rounded-2xl border border-border/75 bg-[var(--lumina-sheet-subtle)]/75 p-4 sm:p-5">
-            <div class="mb-3 flex items-center justify-between gap-2 border-b border-border/55 pb-2 text-[11.5px]">
-              <div class="flex min-w-0 items-center gap-1.5 font-semibold text-foreground">
-                <Languages class="size-3.5 shrink-0" />
-                <span class="truncate">AI 译文（{{ aiTranslation?.targetLanguage || rememberedSenderTranslateLang || '简体中文' }}）</span>
-                <span v-if="aiTranslation" class="shrink-0 rounded bg-black/[0.06] px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground dark:bg-white/[0.1]">已记忆</span>
-              </div>
-              <button
-                type="button"
-                class="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
-                @click="showSavedTranslation = false; aiTranslateError = ''"
-              >
-                <X class="size-3" />
-                <span>收起</span>
-              </button>
-            </div>
-
-            <div v-if="aiTranslateLoading" class="flex items-center gap-2 py-12 text-xs text-muted-foreground">
-              <Loader2 class="size-4 animate-spin" />
-              <span>正在翻译整封邮件，请稍候...</span>
-            </div>
-            <div v-else-if="aiTranslateError" class="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
-              {{ aiTranslateError }}
-            </div>
-            <div v-else-if="aiTranslation" class="space-y-3">
-              <div
-                v-if="aiTranslation.translatedSubject"
-                class="font-puhuiti text-[15px] font-semibold leading-snug text-foreground"
-              >
-                {{ aiTranslation.translatedSubject }}
-              </div>
-              <div v-if="isTranslationHtml" class="min-w-0 overflow-x-auto">
-                <MailBody :html="aiTranslation.translatedText" />
-              </div>
-              <div v-else class="whitespace-pre-wrap text-[14px] leading-[1.8] text-foreground/95">
-                {{ aiTranslation.translatedText }}
-              </div>
-            </div>
-          </div>
+          <button
+            type="button"
+            class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+            @click="showSavedTranslation = false; aiTranslateError = ''"
+          >
+            <X class="size-3 shrink-0" />
+            <span>收起译文</span>
+          </button>
         </div>
 
-        <div v-else class="min-w-0">
-          <MailBody :html="props.emailBodyHtml" />
+        <div v-if="isSplitTranslationActive && aiTranslateLoading" class="mb-4 flex items-center gap-2 rounded-xl border border-border/60 bg-[var(--lumina-sheet-subtle)]/60 px-3.5 py-3 text-xs text-muted-foreground">
+          <Loader2 class="size-3.5 shrink-0 animate-spin" />
+          <span>正在生成段落对照译文，请稍候...</span>
+        </div>
+        <div v-else-if="isSplitTranslationActive && aiTranslateError" class="mb-4 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
+          {{ aiTranslateError }}
+        </div>
+
+        <!-- Unified Email Body (Single-column original OR paragraph-interleaved bilingual with identical typography) -->
+        <div class="min-w-0">
+          <MailBody :html="bilingualBodyHtml" />
         </div>
 
         <!-- Sleek Attachments Strip -->

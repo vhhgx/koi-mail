@@ -76,6 +76,7 @@ const props = defineProps<{
   emailsPending: boolean
   hasMoreEmails?: boolean
   isLoadingMoreEmails?: boolean
+  loadedEmailCapReached?: boolean
   isMarkingAllRead?: boolean
   isSyncing?: boolean
   isRefreshingBootCache: boolean
@@ -1168,37 +1169,38 @@ function cleanSenderSnippet(snippet?: string | null) {
               class="overflow-hidden rounded-xl border border-border/75 bg-black/[0.025] dark:bg-white/[0.03]"
             >
               <div
-                class="flex cursor-pointer items-center gap-2 px-3 py-2.5 transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.05]"
+                class="flex cursor-pointer flex-col gap-1 px-3 py-2.5 transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.05]"
                 @click="toggleRollupExpand(entry.rule.id)"
               >
-                <Layers class="size-3.5 shrink-0 text-muted-foreground" />
-                <span class="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
-                  {{ entry.rule.name }}
-                </span>
-                <span class="shrink-0 text-[10.5px] tabular-nums text-muted-foreground/80">
-                  {{ formatEmailDate(entry.latestDate) }}
-                </span>
-                <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                  {{ entry.emails.length }} 封
-                </span>
-                <span
-                  v-if="entry.unreadCount"
-                  class="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-zinc-900 px-1 text-[10px] font-semibold leading-none text-white tabular-nums dark:bg-zinc-100 dark:text-zinc-900"
-                >
-                  {{ entry.unreadCount }}
-                </span>
-                <button
-                  v-if="entry.unreadCount"
-                  type="button"
-                  class="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.1]"
-                  @click.stop="markRollupBucketRead(entry.emails)"
-                >
-                  已读
-                </button>
-                <ChevronDown
-                  class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
-                  :class="expandedRollupIds.has(entry.rule.id) ? 'rotate-180' : ''"
-                />
+                <div class="flex items-center gap-2">
+                  <Layers class="size-3.5 shrink-0 text-muted-foreground" />
+                  <span class="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
+                    {{ entry.rule.name }}
+                  </span>
+                  <span
+                    v-if="entry.unreadCount"
+                    class="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-zinc-900 px-1.5 text-[10px] font-semibold leading-none text-white tabular-nums dark:bg-zinc-100 dark:text-zinc-900"
+                  >
+                    {{ entry.unreadCount }}
+                  </span>
+                  <ChevronDown
+                    class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
+                    :class="expandedRollupIds.has(entry.rule.id) ? 'rotate-180' : ''"
+                  />
+                </div>
+                <div class="flex items-center justify-between gap-2 pl-[22px]">
+                  <span class="truncate text-[11px] tabular-nums text-muted-foreground/85">
+                    已折叠 {{ entry.emails.length }} 封 · {{ formatEmailDate(entry.latestDate) }}
+                  </span>
+                  <button
+                    v-if="entry.unreadCount"
+                    type="button"
+                    class="shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.1]"
+                    @click.stop="markRollupBucketRead(entry.emails)"
+                  >
+                    全部已读
+                  </button>
+                </div>
               </div>
 
               <div v-if="expandedRollupIds.has(entry.rule.id)" class="border-t border-border/60 bg-[var(--lumina-sheet)]/70 p-1">
@@ -1389,6 +1391,9 @@ function cleanSenderSnippet(snippet?: string | null) {
             >
               加载更多邮件
             </button>
+            <span v-else-if="props.loadedEmailCapReached" class="px-3 text-center text-muted-foreground/70">
+              已加载前 {{ visibleEmails.length }} 封邮件，请用搜索或筛选缩小范围
+            </span>
             <span v-else-if="visibleEmails.length >= 20" class="text-muted-foreground/70">
               已加载全部 {{ visibleEmails.length }} 封邮件
             </span>

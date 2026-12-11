@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { AlertCircle, BellRing, CheckCircle2, Clock, Download, Eye, Languages, Loader2, Mail, Maximize2, Minimize2, Paperclip, RotateCcw, Send, ShieldAlert, ShieldCheck, Sparkles, Upload, X } from 'lucide-vue-next'
+import { onClickOutside } from '@vueuse/core'
+import { AlertCircle, BellRing, Check, CheckCircle2, ChevronDown, Clock, Download, Eye, Languages, Loader2, Mail, Maximize2, Minimize2, Paperclip, RotateCcw, Send, ShieldAlert, ShieldCheck, Sparkles, Upload, X } from 'lucide-vue-next'
 import { formatAccountStatus, formatAttachmentSize, getErrorMessage } from '~/composables/useMailFormatters'
 import { showToast } from '~/composables/useToast'
 import RichTextEditor from './RichTextEditor.vue'
@@ -51,9 +52,138 @@ const richTextEditor = ref<InstanceType<typeof RichTextEditor> | null>(null)
 
 // Scheduled Send, Follow-up Reminder, Pre-send Guard & Back-Translate
 const scheduleEnabled = ref(false)
+const schedulePopoverOpen = ref(false)
+const schedulePopoverRef = ref<HTMLElement | null>(null)
 const followUpEnabled = ref(false)
-const followUpPreset = ref<'1d' | '3d' | '7d' | 'custom'>('3d')
-const followUpCustomTime = ref('')
+const followUpPopoverOpen = ref(false)
+const followUpPopoverRef = ref<HTMLElement | null>(null)
+const followUpPreset = ref<'1d' | '3d' | '7d' | '14d'>('3d')
+const customScheduleDayOffset = ref(1)
+const customScheduleHour = ref(9)
+const customScheduleMinute = ref(0)
+
+onClickOutside(schedulePopoverRef, () => {
+  schedulePopoverOpen.value = false
+})
+onClickOutside(followUpPopoverRef, () => {
+  followUpPopoverOpen.value = false
+})
+
+function toLocalIsoMinute(date: Date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+}
+
+function buildSchedulePresets() {
+  const now = new Date()
+  const in1h = new Date(now.getTime() + 60 * 60 * 1000)
+  in1h.setSeconds(0, 0)
+
+  const todayEvening = new Date(now)
+  todayEvening.setHours(18, 0, 0, 0)
+  if (todayEvening.getTime() <= now.getTime() + 15 * 60 * 1000) {
+    todayEvening.setDate(todayEvening.getDate() + 1)
+  }
+
+  const tomorrowMorning = new Date(now)
+  tomorrowMorning.setDate(tomorrowMorning.getDate() + 1)
+  tomorrowMorning.setHours(9, 0, 0, 0)
+
+  const nextMonday = new Date(now)
+  const diff = (8 - nextMonday.getDay()) % 7 || 7
+  nextMonday.setDate(nextMonday.getDate() + diff)
+  nextMonday.setHours(9, 0, 0, 0)
+
+  return [
+    { key: '1h', label: '1 小时后', sub: formatShortDateTime(in1h), date: in1h },
+    { key: '18h', label: todayEvening.getDate() === now.getDate() ? '今天 18:00' : '明天 18:00', sub: formatShortDateTime(todayEvening), date: todayEvening },
+    { key: 'tmr9', label: '明早 09:00', sub: formatShortDateTime(tomorrowMorning), date: tomorrowMorning },
+    { key: 'mon9', label: '下周一 09:00', sub: formatShortDateTime(nextMonday), date: nextMonday },
+  ]
+}
+
+const schedulePresets = computed(() => buildSchedulePresets())
+
+const scheduleDayChoices = computed(() => {
+  const weekNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+  const base = new Date()
+  return Array.from({ length: 5 }, (_, offset) => {
+    const d = new Date(base)
+    d.setDate(base.getDate() + offset)
+    const label = offset === 0 ? '今天' : offset === 1 ? '明天' : `${d.getMonth() + 1}/${d.getDate()} ${weekNames[d.getDay()]}`
+    return { offset, label }
+  })
+})
+
+function formatShortDateTime(date: Date) {
+  const m = date.getMonth() + 1
+  const d = date.getDate()
+  const hh = String(date.getHours()).padStart(2, '0')
+  const mm = String(date.getMinutes()).padStart(2, '0')
+  return `${m}月${d}日 ${hh}:${mm}`
+}
+
+const scheduleDisplayLabel = computed(() => {
+  if (!scheduleEnabled.value || !compose.value.scheduledAt) return '定时发送'
+  const parsed = new Date(compose.value.scheduledAt)
+  if (!Number.isFinite(parsed.getTime())) return '定时发送'
+  return formatShortDateTime(parsed)
+})
+
+function applyScheduleDate(date: Date) {
+  scheduleEnabled.value = true
+  compose.value.scheduledAt = toLocalIsoMinute(date)
+  schedulePopoverOpen.value = false
+}
+
+function applyCustomSchedule() {
+  const target = new Date()
+  target.setDate(target.getDate() + customScheduleDayOffset.value)
+  target.setHours(customScheduleHour.value, customScheduleMinute.value, 0, 0)
+  if (target.getTime() <= Date.now() + 60_000) {
+    showToast('定时时间需晚于当前时间', { type: 'error' })
+    return
+  }
+  applyScheduleDate(target)
+}
+
+function stepScheduleHour(delta: number) {
+  customScheduleHour.value = (customScheduleHour.value + delta + 24) % 24
+}
+
+function stepScheduleMinute(delta: number) {
+  customScheduleMinute.value = (customScheduleMinute.value + delta + 60) % 60
+}
+
+function clearSchedule() {
+  scheduleEnabled.value = false
+  compose.value.scheduledAt = ''
+  schedulePopoverOpen.value = false
+}
+
+const FOLLOW_UP_OPTIONS: Array<{ value: '1d' | '3d' | '7d' | '14d'; label: string; desc: string }> = [
+  { value: '1d', label: '24 小时后', desc: '次日未回复即提醒' },
+  { value: '3d', label: '3 天后', desc: '常规商务跟进节奏' },
+  { value: '7d', label: '7 天后', desc: '一周内未回复提醒' },
+  { value: '14d', label: '14 天后', desc: '长周期事项提醒' },
+]
+
+const followUpDisplayLabel = computed(() => {
+  if (!followUpEnabled.value) return '未回复提醒'
+  const hit = FOLLOW_UP_OPTIONS.find((item) => item.value === followUpPreset.value)
+  return hit ? `${hit.label}未回提醒` : '未回复提醒'
+})
+
+function selectFollowUpPreset(value: '1d' | '3d' | '7d' | '14d') {
+  followUpPreset.value = value
+  followUpEnabled.value = true
+  followUpPopoverOpen.value = false
+}
+
+function clearFollowUp() {
+  followUpEnabled.value = false
+  compose.value.followUpAt = ''
+  followUpPopoverOpen.value = false
+}
 
 const matchedContactPolicies = ref<Array<{
   email: string
@@ -113,17 +243,12 @@ function syncFollowUpTimestamp() {
     compose.value.followUpAt = ''
     return
   }
-  if (followUpPreset.value === 'custom') {
-    compose.value.followUpAt = followUpCustomTime.value || ''
-    return
-  }
-  const days = followUpPreset.value === '1d' ? 1 : followUpPreset.value === '7d' ? 7 : 3
+  const days = followUpPreset.value === '1d' ? 1 : followUpPreset.value === '7d' ? 7 : followUpPreset.value === '14d' ? 14 : 3
   const target = new Date(Date.now() + days * 24 * 60 * 60 * 1000)
-  const localIso = new Date(target.getTime() - target.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
-  compose.value.followUpAt = localIso
+  compose.value.followUpAt = toLocalIsoMinute(target)
 }
 
-watch([followUpEnabled, followUpPreset, followUpCustomTime], () => {
+watch([followUpEnabled, followUpPreset], () => {
   syncFollowUpTimestamp()
 })
 
@@ -1086,42 +1211,137 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
 
     <!-- Pinned Action Footer -->
     <div class="sticky bottom-0 z-10 flex shrink-0 flex-col gap-2.5 rounded-b-2xl border-t border-border/60 bg-[var(--lumina-sheet)]/95 px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-2.5 backdrop-blur-md sm:px-5 sm:py-3">
-      <!-- Schedule Send & Follow-up Options Bar -->
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
-        <label class="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground hover:text-foreground">
-          <input v-model="scheduleEnabled" type="checkbox" class="size-3.5 accent-zinc-900 dark:accent-zinc-100">
-          <Clock class="size-3.5" />
-          <span>定时发送</span>
-        </label>
-        <input
-          v-if="scheduleEnabled"
-          v-model="compose.scheduledAt"
-          type="datetime-local"
-          class="h-7 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-[11.5px] text-foreground"
-        >
+      <!-- Schedule Send & Follow-up Options Bar (Custom Popover Pills, No Native Controls) -->
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <!-- Custom Scheduled Send Popover -->
+        <div ref="schedulePopoverRef" class="relative">
+          <button
+            type="button"
+            class="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-medium transition-colors"
+            :class="scheduleEnabled
+              ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+              : 'border-border/80 bg-[var(--lumina-sheet)] text-muted-foreground hover:border-border hover:text-foreground'"
+            @click="schedulePopoverOpen = !schedulePopoverOpen; followUpPopoverOpen = false"
+          >
+            <Clock class="size-3.5 shrink-0" />
+            <span>{{ scheduleDisplayLabel }}</span>
+            <ChevronDown class="size-3 shrink-0 opacity-75" />
+          </button>
 
-        <label class="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground hover:text-foreground">
-          <input v-model="followUpEnabled" type="checkbox" class="size-3.5 accent-zinc-900 dark:accent-zinc-100">
-          <BellRing class="size-3.5" />
-          <span>未回复提醒</span>
-        </label>
-        <template v-if="followUpEnabled">
-          <select
-            v-model="followUpPreset"
-            class="h-7 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-[11.5px] text-foreground"
+          <div
+            v-if="schedulePopoverOpen"
+            class="absolute bottom-full left-0 z-40 mb-2 w-[310px] rounded-2xl border border-border bg-[var(--lumina-sheet)] p-3 shadow-[var(--lumina-shadow-float)]"
           >
-            <option value="1d">1 天后</option>
-            <option value="3d">3 天后</option>
-            <option value="7d">7 天后</option>
-            <option value="custom">自定义时间</option>
-          </select>
-          <input
-            v-if="followUpPreset === 'custom'"
-            v-model="followUpCustomTime"
-            type="datetime-local"
-            class="h-7 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-[11.5px] text-foreground"
+            <div class="mb-2 flex items-center justify-between">
+              <span class="text-xs font-semibold text-foreground">定时发送时间</span>
+              <button
+                v-if="scheduleEnabled"
+                type="button"
+                class="text-[11px] text-muted-foreground hover:text-destructive"
+                @click="clearSchedule"
+              >
+                取消定时
+              </button>
+            </div>
+            <div class="grid grid-cols-2 gap-1.5">
+              <button
+                v-for="preset in schedulePresets"
+                :key="preset.key"
+                type="button"
+                class="flex flex-col items-start rounded-xl border border-border/70 bg-[var(--lumina-sheet-subtle)] px-2.5 py-2 text-left transition-colors hover:border-foreground/30 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                @click="applyScheduleDate(preset.date)"
+              >
+                <span class="text-[12px] font-medium text-foreground">{{ preset.label }}</span>
+                <span class="mt-0.5 text-[10.5px] tabular-nums text-muted-foreground">{{ preset.sub }}</span>
+              </button>
+            </div>
+
+            <div class="mt-2.5 border-t border-border/60 pt-2.5">
+              <div class="mb-1.5 text-[11px] font-medium text-muted-foreground">自定义日期与时间</div>
+              <div class="flex flex-wrap gap-1">
+                <button
+                  v-for="day in scheduleDayChoices"
+                  :key="day.offset"
+                  type="button"
+                  class="rounded-lg border px-2 py-1 text-[11px] transition-colors"
+                  :class="customScheduleDayOffset === day.offset
+                    ? 'border-zinc-900 bg-zinc-900 font-medium text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+                    : 'border-border/70 bg-[var(--lumina-sheet-subtle)] text-foreground/85 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'"
+                  @click="customScheduleDayOffset = day.offset"
+                >
+                  {{ day.label }}
+                </button>
+              </div>
+              <div class="mt-2 flex items-center justify-between gap-2">
+                <div class="inline-flex items-center gap-1 rounded-xl border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2 py-1">
+                  <button type="button" class="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]" @click="stepScheduleHour(-1)">−</button>
+                  <span class="w-6 text-center text-xs font-semibold tabular-nums text-foreground">{{ String(customScheduleHour).padStart(2, '0') }}</span>
+                  <button type="button" class="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]" @click="stepScheduleHour(1)">+</button>
+                  <span class="px-0.5 text-xs font-semibold text-muted-foreground">:</span>
+                  <button type="button" class="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]" @click="stepScheduleMinute(-15)">−</button>
+                  <span class="w-6 text-center text-xs font-semibold tabular-nums text-foreground">{{ String(customScheduleMinute).padStart(2, '0') }}</span>
+                  <button type="button" class="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]" @click="stepScheduleMinute(15)">+</button>
+                </div>
+                <button
+                  type="button"
+                  class="h-7 rounded-lg bg-zinc-900 px-3 text-[11.5px] font-medium text-white transition-opacity hover:opacity-90 dark:bg-zinc-100 dark:text-zinc-900"
+                  @click="applyCustomSchedule"
+                >
+                  确定
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Custom Follow-up Reminder Popover -->
+        <div ref="followUpPopoverRef" class="relative">
+          <button
+            type="button"
+            class="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-medium transition-colors"
+            :class="followUpEnabled
+              ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+              : 'border-border/80 bg-[var(--lumina-sheet)] text-muted-foreground hover:border-border hover:text-foreground'"
+            @click="followUpPopoverOpen = !followUpPopoverOpen; schedulePopoverOpen = false"
           >
-        </template>
+            <BellRing class="size-3.5 shrink-0" />
+            <span>{{ followUpDisplayLabel }}</span>
+            <ChevronDown class="size-3 shrink-0 opacity-75" />
+          </button>
+
+          <div
+            v-if="followUpPopoverOpen"
+            class="absolute bottom-full left-0 z-40 mb-2 w-[236px] rounded-2xl border border-border bg-[var(--lumina-sheet)] p-2 shadow-[var(--lumina-shadow-float)]"
+          >
+            <div class="mb-1 flex items-center justify-between px-2 py-1">
+              <span class="text-xs font-semibold text-foreground">未回复提醒</span>
+              <button
+                v-if="followUpEnabled"
+                type="button"
+                class="text-[11px] text-muted-foreground hover:text-destructive"
+                @click="clearFollowUp"
+              >
+                关闭
+              </button>
+            </div>
+            <div class="space-y-0.5">
+              <button
+                v-for="opt in FOLLOW_UP_OPTIONS"
+                :key="opt.value"
+                type="button"
+                class="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
+                :class="followUpEnabled && followUpPreset === opt.value ? 'bg-black/[0.04] dark:bg-white/[0.07]' : ''"
+                @click="selectFollowUpPreset(opt.value)"
+              >
+                <div>
+                  <div class="text-[12px] font-medium text-foreground">{{ opt.label }}</div>
+                  <div class="text-[10.5px] text-muted-foreground">{{ opt.desc }}</div>
+                </div>
+                <Check v-if="followUpEnabled && followUpPreset === opt.value" class="size-3.5 shrink-0 text-foreground" />
+              </button>
+            </div>
+          </div>
+        </div>
 
         <div class="ml-auto flex flex-wrap items-center gap-1.5">
           <button
