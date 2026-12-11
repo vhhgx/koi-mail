@@ -49,7 +49,7 @@ export default defineConfig({
             'formatSentStatus',
             'getErrorMessage',
           ],
-          '~/composables/useMailbox': ['useMailbox'],
+          '~/composables/useMailbox': ['useMailbox', 'clearMailboxClientCache'],
           '~/composables/useMailSync': ['useMailSync'],
         },
       ],

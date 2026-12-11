@@ -8,6 +8,7 @@ export {}
 declare global {
   const $fetch: typeof import('#nuxt-compat').$fetch
   const EffectScope: typeof import('vue').EffectScope
+  const clearMailboxClientCache: typeof import('~/composables/useMailbox').clearMailboxClientCache
   const computed: typeof import('vue').computed
   const createApp: typeof import('vue').createApp
   const customRef: typeof import('vue').customRef
@@ -108,6 +109,7 @@ declare module 'vue' {
   interface ComponentCustomProperties {
     readonly $fetch: UnwrapRef<typeof import('#nuxt-compat')['$fetch']>
     readonly EffectScope: UnwrapRef<typeof import('vue')['EffectScope']>
+    readonly clearMailboxClientCache: UnwrapRef<typeof import('~/composables/useMailbox')['clearMailboxClientCache']>
     readonly computed: UnwrapRef<typeof import('vue')['computed']>
     readonly createApp: UnwrapRef<typeof import('vue')['createApp']>
     readonly customRef: UnwrapRef<typeof import('vue')['customRef']>

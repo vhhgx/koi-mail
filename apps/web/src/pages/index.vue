@@ -75,6 +75,7 @@ const {
   accountsPending,
   emailsPending,
   hasMoreEmails,
+  loadedEmailCapReached,
   isLoadingMoreEmails,
   isMarkingAllRead,
   loadMoreEmails,
@@ -96,6 +97,7 @@ const {
   viewTitle,
   visibleEmails,
   selectEmail,
+  selectEmailById,
   toggleBatchEmail,
   clearBatchSelection,
   runBatchOperation,
@@ -300,7 +302,8 @@ function openEmailFromHub(payload: { emailId: string; accountId: string }) {
   activeWorkspace.value = 'mail'
   selectLabel(null)
   mailboxView.value = 'all'
-  selectedEmailId.value = payload.emailId
+  // 必须带上 accountId：附件可能属于其它邮箱，只设 emailId 会被列表 watcher 改写成第一封。
+  selectEmailById(payload.emailId, payload.accountId)
   if (typeof window !== 'undefined' && window.innerWidth < 1024) {
     mobilePane.value = 'detail'
     pushOverlayHistory('detail')
@@ -598,6 +601,7 @@ onBeforeUnmount(() => {
           :accounts-pending="accountsPending"
           :emails-pending="emailsPending"
           :has-more-emails="hasMoreEmails"
+          :loaded-email-cap-reached="loadedEmailCapReached"
           :is-loading-more-emails="isLoadingMoreEmails"
           :is-marking-all-read="isMarkingAllRead"
           :is-syncing="isSyncing"

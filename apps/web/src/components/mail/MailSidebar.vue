@@ -23,6 +23,7 @@ import {
   Tag,
   X,
 } from 'lucide-vue-next'
+import { clearMailboxClientCache } from '~/composables/useMailbox'
 import type { UserLabelItem } from '~/composables/useMailbox'
 import type { AccountSummary } from '~/types/mail'
 import {
@@ -157,6 +158,7 @@ async function logout() {
   } catch {
     // Session may already be expired; still clear client state and redirect.
   } finally {
+    clearMailboxClientCache()
     useState('auth-me').value = { user: null, setupRequired: false }
     await refreshNuxtData('mail-sidebar-auth').catch(() => undefined)
     await router.push({ name: 'login' })

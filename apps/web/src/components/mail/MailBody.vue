@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import DOMPurify from 'dompurify'
+import { linkifyElement } from '~/lib/linkify'
 import { useReadingPreferences } from '~/composables/useReadingPreferences'
 
 const props = defineProps<{
@@ -11,12 +12,18 @@ const { resolvedBodyFontFamily } = useReadingPreferences()
 const host = ref<HTMLElement | null>(null)
 let shadowRoot: ShadowRoot | null = null
 
+function safeFontFamily(value: string) {
+  // 字体名来自用户设置并直接拼进 <style>，必须剔除可闭合标签或改写 CSS 的字符。
+  return value.replace(/[^a-zA-Z0-9\s,'"\-_.\u4e00-\u9fa5]/g, '')
+}
+
 function getEmailBodyStyles(dark: boolean, fontFamily: string) {
   const fg = dark ? '#e8e8ec' : '#18181b'
   const bg = dark ? '#19191d' : '#ffffff'
   const link = dark ? '#60a5fa' : '#2563eb'
   const quote = dark ? '#a1a1aa' : '#52525b'
   const quoteBorder = dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(24, 22, 18, 0.14)'
+  const font = safeFontFamily(fontFamily)
 
   return `
     :host {
@@ -24,7 +31,7 @@ function getEmailBodyStyles(dark: boolean, fontFamily: string) {
       min-width: 0;
       color: ${fg};
       background: ${bg};
-      font: 15px/1.8 ${fontFamily};
+      font: 15px/1.8 ${font};
       letter-spacing: -0.005em;
       overflow-wrap: anywhere;
       word-break: normal;
@@ -153,6 +160,8 @@ function renderEmailBody() {
   shadowRoot.innerHTML = `<style>${getEmailBodyStyles(isDark.value, resolvedBodyFontFamily.value)}</style><div class="email-document">${cleanHtml}</div>`
   const docEl = shadowRoot.querySelector('.email-document')
   if (docEl instanceof HTMLElement) {
+    // 顺序固定：先净化 → 再在已解析的 DOM 上补链接 → 最后增强图片/引用。
+    linkifyElement(docEl)
     enhanceImages(docEl)
     enhanceQuotedBlocks(docEl)
   }

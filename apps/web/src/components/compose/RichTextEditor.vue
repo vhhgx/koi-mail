@@ -26,6 +26,7 @@ import {
   Unlink,
 } from 'lucide-vue-next'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
+import DOMPurify from 'dompurify'
 import StarterKit from '@tiptap/starter-kit'
 import LinkExtension from '@tiptap/extension-link'
 import Underline from '@tiptap/extension-underline'
@@ -57,7 +58,10 @@ const isLinkDialogOpen = ref(false)
 const linkUrl = ref('')
 const linkError = ref('')
 const previewMode = ref<'edit' | 'html' | 'text'>('edit')
-const previewHtml = computed(() => bodyHtml.value || textToHtml(bodyText.value))
+const previewHtml = computed(() => DOMPurify.sanitize(bodyHtml.value || textToHtml(bodyText.value), {
+  ADD_ATTR: ['target', 'rel', 'data-lumina-blocked-image'],
+  FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form'],
+}))
 const previewText = computed(() => bodyText.value || htmlToPlainText(bodyHtml.value))
 
 const editor = useEditor({
@@ -774,7 +778,7 @@ defineExpose({
       <EditorContent v-if="editor" :editor="editor" class="flex flex-1 flex-col [&_.ProseMirror]:flex-1 [&_.ProseMirror]:min-h-full" />
     </div>
     <div
-      v-show="previewMode === 'html'"
+      v-if="previewMode === 'html'"
       :class="[
         props.minHeightClass,
         'prose prose-sm max-w-none overflow-auto px-3 py-2 dark:prose-invert',

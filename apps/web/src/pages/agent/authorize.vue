@@ -92,7 +92,8 @@ async function loadRequest() {
     request.value = response.request
     agentName.value = response.request.requestedAgentName
     accounts.value = response.accounts
-    selectedByAccountId.value = Object.fromEntries(response.accounts.map((account) => [account.id, true]))
+    // 默认不勾选任何邮箱：一键确认不应把全部共享邮箱授予 Agent，必须显式选择。
+    selectedByAccountId.value = Object.fromEntries(response.accounts.map((account) => [account.id, false]))
     permissionsByAccountId.value = Object.fromEntries(response.accounts.map((account) => [
       account.id,
       { ...account.defaultPermissions },

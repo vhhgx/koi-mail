@@ -342,8 +342,9 @@ export async function runLimitedAttachmentUploads(total: number, upload: (index:
 }
 
 export function textToHtml(value: string) {
-  const escaped = escapeHtml(value)
-  if (!escaped.trim()) return ''
+  // 与后端 real-mail.ts 的 textToHtmlBlocks 保持同规则（含 CRLF 归一化与首尾修剪）。
+  const escaped = escapeHtml(value.replace(/\r\n?/g, '\n').trim())
+  if (!escaped) return ''
   return escaped.split(/\n{2,}/).map((block) => `<p>${block.replace(/\n/g, '<br>')}</p>`).join('')
 }
 

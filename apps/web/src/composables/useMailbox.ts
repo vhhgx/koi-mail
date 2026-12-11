@@ -1,6 +1,7 @@
 import { useDebounceFn, useIntervalFn } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
-import { escapeHtml, getErrorMessage } from '~/composables/useMailFormatters'
+import { getErrorMessage } from '~/composables/useMailFormatters'
+import { textToHtml } from '~/composables/compose-utils'
 import type {
   AccountSummary,
   AccountsResponse,
@@ -38,6 +39,7 @@ type MailboxStateSnapshot = {
 type MailboxCacheSnapshot = {
   version: typeof MAILBOX_CACHE_VERSION
   savedAt: string
+  ownerUserId: string | null
   state: MailboxStateSnapshot
   accounts: AccountSummary[]
   emails: EmailListItem[]
@@ -84,6 +86,12 @@ function readStoredMailboxCache(expectedState: MailboxStateSnapshot): MailboxCac
       return null
     }
 
+    // 缓存必须属于当前登录用户：会话过期后直接换账号登录（未点登出）时，
+    // 不能把上一用户的邮件列表闪现出来。
+    if ((parsed.ownerUserId ?? null) !== currentAuthUserId()) {
+      return null
+    }
+
     if (
       parsed.state?.view !== expectedState.view
       || (parsed.state.accountId ?? null) !== expectedState.accountId
@@ -98,6 +106,7 @@ function readStoredMailboxCache(expectedState: MailboxStateSnapshot): MailboxCac
     return {
       version: MAILBOX_CACHE_VERSION,
       savedAt: parsed.savedAt,
+      ownerUserId: parsed.ownerUserId ?? null,
       state: expectedState,
       accounts: parsed.accounts,
       emails: parsed.emails,
@@ -108,7 +117,7 @@ function readStoredMailboxCache(expectedState: MailboxStateSnapshot): MailboxCac
   }
 }
 
-function writeStoredMailboxCache(snapshot: Omit<MailboxCacheSnapshot, 'version' | 'savedAt'>) {
+function writeStoredMailboxCache(snapshot: Omit<MailboxCacheSnapshot, 'version' | 'savedAt' | 'ownerUserId'>) {
   if (!import.meta.client) {
     return
   }
@@ -117,6 +126,7 @@ function writeStoredMailboxCache(snapshot: Omit<MailboxCacheSnapshot, 'version' 
     localStorage.setItem(MAILBOX_CACHE_KEY, JSON.stringify({
       version: MAILBOX_CACHE_VERSION,
       savedAt: new Date().toISOString(),
+      ownerUserId: currentAuthUserId(),
       state: snapshot.state,
       accounts: snapshot.accounts,
       emails: snapshot.emails.slice(0, MAILBOX_CACHE_MAX_EMAILS),
@@ -125,6 +135,23 @@ function writeStoredMailboxCache(snapshot: Omit<MailboxCacheSnapshot, 'version' 
   } catch {
     // Browser storage may be disabled or full; the live API path remains authoritative.
   }
+}
+
+export function clearMailboxClientCache() {
+  if (!import.meta.client) return
+  try {
+    // 缓存里含主题/发件人/摘要，登出必须清除，否则共享浏览器上下一用户会看到上一用户的邮件。
+    localStorage.removeItem(MAILBOX_CACHE_KEY)
+    localStorage.removeItem(MAILBOX_STATE_KEY)
+    sessionStorage.removeItem('lumina-reply-draft')
+    sessionStorage.removeItem('lumina-ai-draft')
+  } catch {
+    // Storage may be unavailable; nothing to clear.
+  }
+}
+
+function currentAuthUserId(): string | null {
+  return useState<{ user?: { id?: string } | null } | null>('auth-me').value?.user?.id ?? null
 }
 
 export function useMailbox() {
@@ -181,6 +208,9 @@ export function useMailbox() {
   })
   const selectedAccountId = ref<string | null>(initialAccountId)
   const selectedEmailId = ref<string | null>(initialEmailId)
+  // 从附件中心/联系人等外部入口跳转时，目标邮件可能不在当前列表页内。
+  // 钉住这个 id，避免列表 watcher 把选中项改写成 list[0]。
+  const pinnedEmailId = ref<string | null>(initialEmailId)
   const selectedBatchEmailIds = ref<Set<string>>(new Set())
   const selectedFolder = ref(initialFolder)
   const isSyncing = ref(false)
@@ -224,6 +254,8 @@ export function useMailbox() {
       selectedAccountId.value = query.accountId
     }
     if (typeof query.emailId === 'string' && query.emailId !== selectedEmailId.value) {
+      // 深链进入时目标邮件可能不在当前邮箱列表里，同样需要钉住。
+      pinnedEmailId.value = query.emailId
       selectedEmailId.value = query.emailId
     }
     if (typeof query.folder === 'string' && query.folder !== selectedFolder.value) {
@@ -301,6 +333,7 @@ export function useMailbox() {
   const refreshLabels = labelsFetch.refresh
 
   const EMAIL_PAGE_SIZE = 50
+  const MAX_LOADED_EMAILS = 600
   const emailsBaseQuery = computed(() => ({
     view: mailboxView.value,
     accountId: mailboxView.value === 'history'
@@ -336,6 +369,7 @@ export function useMailbox() {
 
   const extraEmails = ref<EmailListItem[]>([])
   const hasMoreEmails = ref(false)
+  const loadedEmailCapReached = ref(false)
   const nextEmailsOffset = ref(0)
   const isLoadingMoreEmails = ref(false)
   const isMarkingAllRead = ref(false)
@@ -487,11 +521,18 @@ export function useMailbox() {
   watch(emailsQuerySignature, () => {
     extraEmails.value = []
     hasMoreEmails.value = false
+    loadedEmailCapReached.value = false
     nextEmailsOffset.value = 0
   })
 
   async function loadMoreEmails() {
     if (isLoadingMoreEmails.value || emailsPending.value || !hasMoreEmails.value) {
+      return
+    }
+    // DOM 无虚拟化，累积渲染上千行会卡顿；在数据层设硬上限并如实告知用户。
+    if (emails.value.length >= MAX_LOADED_EMAILS) {
+      hasMoreEmails.value = false
+      loadedEmailCapReached.value = true
       return
     }
 
@@ -513,7 +554,9 @@ export function useMailbox() {
       if (incoming.length) {
         extraEmails.value = [...extraEmails.value, ...incoming]
       }
-      hasMoreEmails.value = Boolean(response.hasMore) && incoming.length > 0
+      const reachedCap = emails.value.length >= MAX_LOADED_EMAILS
+      loadedEmailCapReached.value = reachedCap
+      hasMoreEmails.value = !reachedCap && Boolean(response.hasMore) && incoming.length > 0
       nextEmailsOffset.value = typeof response.nextOffset === 'number'
         ? response.nextOffset
         : requestOffset + incoming.length
@@ -543,6 +586,10 @@ export function useMailbox() {
     (list) => {
       const visibleIds = new Set(list.map((email) => email.id))
       selectedBatchEmailIds.value = new Set([...selectedBatchEmailIds.value].filter((id) => visibleIds.has(id)))
+      // 外部跳转的目标邮件由详情接口按 id 独立加载，不依赖它出现在列表里。
+      if (pinnedEmailId.value && selectedEmailId.value === pinnedEmailId.value) {
+        return
+      }
       if (!list.length) {
         if (!emailsPending.value) {
           selectedEmailId.value = null
@@ -557,6 +604,13 @@ export function useMailbox() {
     },
     { immediate: true },
   )
+
+  // 详情按 id 加载完成后解除钉住，后续列表变化恢复正常的自动选中行为。
+  watch(selectedEmailData, (detail) => {
+    if (detail?.email?.id && detail.email.id === pinnedEmailId.value) {
+      pinnedEmailId.value = null
+    }
+  })
 
   const selectedAccount = computed(() => accounts.value.find((account) => account.id === selectedAccountId.value) ?? null)
   const dedicatedAgentAccounts = computed(() => accounts.value.filter((account) => account.isAgentDedicated))
@@ -582,7 +636,8 @@ export function useMailbox() {
 
     return email.bodyHtml?.trim()
       ? email.bodyHtml
-      : `<p>${escapeHtml(email.bodyText ?? email.snippet ?? '暂无内容。')}</p>`
+      // 纯文本邮件也要保留换行，否则阅读时整封挤成一行。
+      : textToHtml(email.bodyText ?? email.snippet ?? '') || '<p>暂无内容。</p>'
   })
   const totalUnread = computed(() => accounts.value.reduce((sum, account) => sum + account.unreadCount, 0))
   const starredCount = computed(() => emails.value.filter((email) => email.isFlagged).length)
@@ -904,6 +959,15 @@ export function useMailbox() {
 
     operationNotice.value = '处理状态已更新'
     await refreshMailboxState()
+  }
+
+  /** 外部入口（附件中心、联系人）按 id 跳转：必须同时切到邮件所属邮箱，否则列表里没有它。 */
+  function selectEmailById(emailId: string, accountId?: string | null) {
+    if (accountId) {
+      selectedAccountId.value = accountId
+    }
+    pinnedEmailId.value = emailId
+    selectedEmailId.value = emailId
   }
 
   async function selectEmail(email: EmailListItem) {
@@ -1270,6 +1334,7 @@ export function useMailbox() {
     accountsPending,
     emailsPending,
     hasMoreEmails,
+    loadedEmailCapReached,
     isLoadingMoreEmails,
     isMarkingAllRead,
     loadMoreEmails,
@@ -1291,6 +1356,7 @@ export function useMailbox() {
     viewTitle,
     visibleEmails,
     selectEmail,
+    selectEmailById,
     toggleBatchEmail,
     clearBatchSelection,
     runBatchOperation,

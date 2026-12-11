@@ -69,12 +69,27 @@ watch(sharedAuthState, (next) => {
   writeCachedAuth(next)
 })
 
+// 本次页面加载内是否已用实时接口确认过身份。缓存命中不算，
+// 管理员路由必须建立在实时确认之上。
+let authIsFresh = false
+let inflightAuthRequest: Promise<AuthMe> | null = null
+
+// 前台守卫与后台重验共用同一个 in-flight 请求，避免冷启动重复打 /api/auth/me。
+function fetchFreshAuth() {
+  inflightAuthRequest ??= $fetch<AuthMe>('/api/auth/me', { credentials: 'include' })
+    .finally(() => {
+      inflightAuthRequest = null
+    })
+  return inflightAuthRequest
+}
+
 function revalidateAuthInBackground() {
   if (authRevalidationStarted) return
   authRevalidationStarted = true
-  void $fetch<AuthMe>('/api/auth/me', { credentials: 'include' })
+  void fetchFreshAuth()
     .then((fresh) => {
       sharedAuthState.value = fresh
+      authIsFresh = true
       const current = router.currentRoute.value
       const publicRoutes = new Set(['/login', '/setup'])
       const isPublic = publicRoutes.has(current.path) || Boolean(current.meta.public)
@@ -101,17 +116,28 @@ router.beforeEach(async (to) => {
     if (cached?.user) {
       auth = cached
       sharedAuthState.value = cached
+      authIsFresh = false
       revalidateAuthInBackground()
     } else {
       try {
-        auth = await $fetch<AuthMe>('/api/auth/me', {
-          credentials: 'include',
-        })
-        sharedAuthState.value = auth
+        auth = await fetchFreshAuth()
       } catch {
         auth = { user: null, setupRequired: false }
       }
+      sharedAuthState.value = auth
+      authIsFresh = true
     }
+  }
+
+  // 管理员路由不能只信缓存或上一次导航留下的状态：会话/角色被吊销后必须立即拦截。
+  if (to.meta.admin && !authIsFresh) {
+    try {
+      auth = await fetchFreshAuth()
+    } catch {
+      auth = { user: null, setupRequired: false }
+    }
+    sharedAuthState.value = auth
+    authIsFresh = true
   }
 
   const user = auth?.user ?? null
