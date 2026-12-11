@@ -1,6 +1,6 @@
 import { auditFailure, auditSuccess, errorSummary } from './audit'
 import { prisma } from './prisma'
-import { markRetryJobFailure, markRetryJobRunning, markRetryJobSuccess, parseRetryPayload } from './retry-queue'
+import { RETRY_LOCK_STALE_MS, markRetryJobFailure, markRetryJobRunning, markRetryJobSuccess, parseRetryPayload } from './retry-queue'
 import { retrySentMessage, syncAccount, syncRemoteEmailState } from './real-mail'
 
 type RetryRunnerActor = {
@@ -11,6 +11,9 @@ type RetryRunnerActor = {
 
 export async function runRetryJob(id: string, actor: RetryRunnerActor = {}) {
   const job = await markRetryJobRunning(id)
+  if (!job) {
+    return { job: null, result: null, skipped: true as const }
+  }
 
   try {
     const payload = parseRetryPayload(job.payloadJson)
@@ -86,10 +89,16 @@ function normalizeRemoteStatePayload(payload: Record<string, unknown>) {
 }
 
 export async function runDueRetryJobs(limit = 10) {
+  const now = new Date()
   const jobs = await prisma.retryJob.findMany({
     where: {
-      status: 'pending',
-      nextRunAt: { lte: new Date() },
+      nextRunAt: { lte: now },
+      OR: [
+        { status: 'pending' },
+        // 进程崩溃会留下 running 残锁，必须能被定时恢复，否则任务永久卡死。
+        { status: 'running', lockedAt: { lt: new Date(now.getTime() - RETRY_LOCK_STALE_MS) } },
+        { status: 'running', lockedAt: null },
+      ],
     },
     orderBy: [{ nextRunAt: 'asc' }, { createdAt: 'asc' }],
     take: Math.min(Math.max(limit, 1), 50),
@@ -98,7 +107,12 @@ export async function runDueRetryJobs(limit = 10) {
   const results = []
   for (const job of jobs) {
     try {
-      results.push({ id: job.id, ok: true, ...(await runRetryJob(job.id)) })
+      const outcome = await runRetryJob(job.id)
+      if (outcome.skipped) {
+        results.push({ id: job.id, ok: true, skipped: true })
+        continue
+      }
+      results.push({ id: job.id, ok: true, job: outcome.job, result: outcome.result })
     } catch (error) {
       results.push({ id: job.id, ok: false, error: errorSummary(error) })
     }

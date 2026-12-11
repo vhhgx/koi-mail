@@ -36,6 +36,11 @@ function delay(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function resolveMaxIdleWatchers() {
+  const configured = Number(process.env.LUMINA_MAX_IDLE_WATCHERS ?? 50)
+  return Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : 50
+}
+
 function serializeWatcher(state: WatcherState) {
   return {
     accountId: state.accountId,
@@ -81,6 +86,11 @@ export async function startIdleWatcher(accountId: string) {
   const existing = watchers.get(accountId)
   if (existing && existing.status !== 'stopped' && !existing.stopRequested) {
     return serializeWatcher(existing)
+  }
+
+  // 每个账户一条 IMAP 长连接，账户多时必须设帽，超出部分退回轮询同步。
+  if (watchers.size >= resolveMaxIdleWatchers()) {
+    return stoppedWatcher(accountId, 'idle-watcher-capacity')
   }
 
   const state: WatcherState = {

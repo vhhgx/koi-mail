@@ -14,6 +14,7 @@ import {
   prepareIncomingAttachments,
   replaceEmailAttachments,
   replaceSentAttachments,
+  MAX_INCOMING_MESSAGE_BYTES,
   type OutgoingAttachment,
 } from './attachments.js'
 import { enqueueRetryJob } from './retry-queue.js'
@@ -670,20 +671,69 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
       highestSeenUid = cursorLastUid
       const fallbackSince = new Date(Date.now() - account.syncInitialDays * 24 * 60 * 60 * 1000)
       const since = cursorLastUid ? null : fallbackSince
+      // 第一阶段只取信封与大小，不取 source：否则 ImapFlow 会先把整封超大邮件
+      // 下进内存，循环里的 size 判断根本来不及拦截。
       const fetchSource = cursorLastUid
-        ? client.fetch(`${cursorLastUid + 1}:*`, { uid: true, envelope: true, source: true, flags: true }, { uid: true })
-        : client.fetch({ since: since ?? fallbackSince }, { uid: true, envelope: true, source: true, flags: true })
+        ? client.fetch(`${cursorLastUid + 1}:*`, { uid: true, envelope: true, flags: true, size: true }, { uid: true })
+        : client.fetch({ since: since ?? fallbackSince }, { uid: true, envelope: true, flags: true, size: true })
 
-      let processedCount = 0
+      // 必须先把元数据流消费完再逐封取正文：在 FETCH 流进行中插入 fetchOne
+      // 会与外层命令的未标记响应交错。
+      const pendingMessages = []
       for await (const message of fetchSource) {
-        if (!message.uid || !message.source) {
-          continue
-        }
-        if (processedCount >= account.syncMaxMessages) break
-        processedCount += 1
+        if (!message.uid) continue
+        if (pendingMessages.length >= account.syncMaxMessages) break
+        pendingMessages.push(message)
+      }
+
+      for (const message of pendingMessages) {
         highestSeenUid = Math.max(highestSeenUid, message.uid)
 
-        const parsed = await simpleParser(message.source)
+        // 超大邮件只登记信封，不做 simpleParser，避免整封原始邮件与附件把内存和数据库打爆。
+        if (typeof message.size === 'number' && message.size > MAX_INCOMING_MESSAGE_BYTES) {
+          const envelope = message.envelope
+          const oversizedMessageId = envelope?.messageId || `${account.id}:${message.uid}`
+          const alreadyStored = await prisma.email.findFirst({
+            where: {
+              accountId,
+              folder: folderPath,
+              OR: [{ uid: message.uid }, { messageId: oversizedMessageId }],
+            },
+            select: { id: true },
+          })
+          if (!alreadyStored) {
+            const note = `邮件原始大小 ${Math.round(message.size / 1024 / 1024)} MB，超过同步上限 ${Math.round(MAX_INCOMING_MESSAGE_BYTES / 1024 / 1024)} MB，正文与附件未同步，请到原邮箱查看。`
+            await prisma.email.create({
+              data: {
+                accountId,
+                uid: message.uid,
+                messageId: oversizedMessageId,
+                folder: folderPath,
+                subject: envelope?.subject || '(No subject)',
+                fromName: envelope?.from?.[0]?.name || null,
+                fromAddress: envelope?.from?.[0]?.address || '',
+                to: envelope?.to?.map((item) => item.address).filter(Boolean).join(', ') || account.email,
+                cc: envelope?.cc?.map((item) => item.address).filter(Boolean).join(', ') || null,
+                date: envelope?.date || new Date(),
+                isRead: hasImapFlag(message.flags, '\\Seen'),
+                isFlagged: hasImapFlag(message.flags, '\\Flagged'),
+                isDeleted: hasImapFlag(message.flags, '\\Deleted'),
+                labelsJson: JSON.stringify([folderPath]),
+                snippet: note,
+                bodyText: note,
+              },
+            })
+            newCount += 1
+          }
+          continue
+        }
+
+        // 第二阶段：只对通过大小预检的邮件单独取正文。
+        const bodyMessage = await client.fetchOne(String(message.uid), { source: true }, { uid: true })
+        if (!bodyMessage || !bodyMessage.source) {
+          continue
+        }
+        const parsed = await simpleParser(bodyMessage.source)
         const messageId = parsed.messageId || `${account.id}:${message.uid}`
         const existing = await prisma.email.findFirst({
           where: {
@@ -753,20 +803,16 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
               updatedAt: new Date(),
             },
           })
-          const attachmentMetadata = await replaceEmailAttachments(updatedEmail.id, account.id, attachments)
-          await prisma.email.update({
-            where: { id: updatedEmail.id },
-            data: { attachmentsJson: JSON.stringify(attachmentMetadata) },
-          })
+          await replaceEmailAttachments(updatedEmail.id, account.id, attachments)
         } else {
-          const createdEmail = await prisma.email.create({ data })
-          const attachmentMetadata = await replaceEmailAttachments(createdEmail.id, account.id, attachments)
-          await prisma.email.update({
-            where: { id: createdEmail.id },
-            data: { attachmentsJson: JSON.stringify(attachmentMetadata) },
-          })
+          // 先建空附件清单，附件行与 attachmentsJson 由 replaceEmailAttachments 同事务写入。
+          const createdEmail = await prisma.email.create({ data: { ...data, attachmentsJson: '[]' } })
+          await replaceEmailAttachments(createdEmail.id, account.id, attachments)
           await applyRulesForEmail(createdEmail.id)
-          await triggerNotificationsForEmail(createdEmail.id)
+          // 通知里含最长 8 秒的 webhook 请求，不能串在同步主循环里拖慢整账户入库。
+          void triggerNotificationsForEmail(createdEmail.id).catch((error) => {
+            console.error('[mail-sync] notification dispatch failed', error)
+          })
           newCount += 1
         }
       }
@@ -1045,7 +1091,7 @@ export async function sendMail(input: {
       },
     }).catch(() => undefined)
 
-    return { ok: true, messageId: info.messageId, remoteAppend: appendResult }
+    return { ok: true, messageId: info.messageId, sentMessageId, remoteAppend: appendResult }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Send failed'
     const failedData = {
@@ -1458,12 +1504,12 @@ async function resolveMoveTarget(client: ImapFlow, folder: string) {
   return resolveSpecialFolder(folders, 'archive') || 'Archive'
 }
 
-function withBodyFallback<T extends {
+export function withBodyFallback<T extends {
   bodyText?: string
   bodyHtml?: string
 }>(input: T): T {
   const text = input.bodyText || stripHtml(input.bodyHtml || '')
-  const html = input.bodyHtml || (text ? `<p>${escapeHtml(text)}</p>` : '')
+  const html = input.bodyHtml || textToHtmlBlocks(text)
   return {
     ...input,
     ...(text ? { bodyText: text } : {}),
@@ -1549,7 +1595,7 @@ function buildRawMessage(account: Account, input: {
   ].filter(Boolean)
 
   const text = input.bodyText || stripHtml(input.bodyHtml || '')
-  const html = input.bodyHtml || `<p>${escapeHtml(text)}</p>`
+  const html = input.bodyHtml || textToHtmlBlocks(text)
   const alternativeBody = [
     `--${alternativeBoundary}`,
     'Content-Type: text/plain; charset=utf-8',
@@ -1705,6 +1751,21 @@ function escapeHtml(value: string) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;')
+}
+
+/**
+ * 纯文本转 HTML，必须与前端 compose-utils.ts 的 textToHtml 同规则：
+ * 空行分段、段内单换行转 <br>。否则只传 bodyText 的入口（回复小窗、Agent 发信）
+ * 生成的 HTML 会把换行折叠成空格，而收件客户端优先渲染 HTML alternative。
+ */
+export function textToHtmlBlocks(value: string) {
+  const normalized = value.replace(/\r\n?/g, '\n').trim()
+  const escaped = escapeHtml(normalized)
+  if (!escaped) return ''
+  return escaped
+    .split(/\n{2,}/)
+    .map((block) => `<p>${block.replace(/\n/g, '<br>')}</p>`)
+    .join('')
 }
 
 function buildSnippet(textBody: string, htmlBody: string) {

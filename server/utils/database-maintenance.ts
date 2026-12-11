@@ -61,6 +61,9 @@ export async function runDatabaseMaintenance(now = new Date()) {
     prisma.syncLease.deleteMany({ where: { expiresAt: { lte: now } } }),
   ])
   const attachmentFiles = await cleanupOrphanedAttachmentFiles({ now })
+  const remoteImagesEvicted = await evictRemoteImageCacheOverflow(
+    readRetentionBytes('REMOTE_IMAGE_CACHE_MAX_BYTES', 256 * 1024 * 1024),
+  )
 
   return {
     sessions: sessions.count,
@@ -68,12 +71,51 @@ export async function runDatabaseMaintenance(now = new Date()) {
     syncLogs: syncLogs.count,
     agentOperations: agentOperations.count,
     remoteImages: remoteImages.count,
+    remoteImagesEvicted,
     auditLogs: auditLogs.count,
     idempotencyRecords: idempotencyRecords.count,
     syncLeases: syncLeases.count,
     attachmentFiles: attachmentFiles.removedFiles,
     attachmentBytes: attachmentFiles.removedBytes,
   }
+}
+
+/**
+ * 图片缓存按 TTL 清理不足以设帽：单条 ≤5MB，但条数无上限。
+ * 超出总容量时按 updatedAt 从旧到新淘汰。
+ */
+async function evictRemoteImageCacheOverflow(maxBytes: number) {
+  const [aggregate] = await prisma.$queryRaw<Array<{ total: number | bigint }>>`
+    SELECT COALESCE(SUM(LENGTH(content)), 0) AS total FROM "RemoteImageCache"
+  `
+  let overflow = Number(aggregate?.total ?? 0) - maxBytes
+  if (overflow <= 0) return 0
+
+  const rows = await prisma.$queryRaw<Array<{ urlHash: string, bytes: number | bigint }>>`
+    SELECT urlHash, LENGTH(content) AS bytes FROM "RemoteImageCache"
+    WHERE content IS NOT NULL ORDER BY updatedAt ASC
+  `
+  const hashes: string[] = []
+  for (const row of rows) {
+    if (overflow <= 0) break
+    hashes.push(row.urlHash)
+    overflow -= Number(row.bytes)
+  }
+  if (!hashes.length) return 0
+  // SQLite 绑定参数有上限（旧版 999），必须分批删除。
+  let removedCount = 0
+  for (let index = 0; index < hashes.length; index += 500) {
+    const removed = await prisma.remoteImageCache.deleteMany({
+      where: { urlHash: { in: hashes.slice(index, index + 500) } },
+    })
+    removedCount += removed.count
+  }
+  return removedCount
+}
+
+function readRetentionBytes(name: string, fallback: number) {
+  const value = Number(process.env[name])
+  return Number.isFinite(value) && value >= 1024 * 1024 ? Math.floor(value) : fallback
 }
 
 function daysBefore(now: Date, days: number) {

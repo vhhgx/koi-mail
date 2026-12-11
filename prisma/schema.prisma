@@ -62,6 +62,8 @@ model Account {
   agentPermissions AgentMailboxPermission[]
   attachments      MailAttachment[]
   mailSignatures   MailSignature[]
+  assignedMailRules MailRule[]         @relation("MailRuleAssignToAgent")
+  notificationRules NotificationRule[]
 
   @@index([isAgentDedicated])
   @@index([defaultAgentAppId])
@@ -87,6 +89,9 @@ model User {
   mailTemplates          MailTemplate[]
   mailRules              MailRule[]
   notificationRules      NotificationRule[]
+  mailTasks              MailTask[]
+  mailEvents             MailEvent[]
+  scheduledSentMessages  SentMessage[]      @relation("SentMessageScheduledBy")
 
   @@index([role])
   @@index([status])
@@ -503,6 +508,7 @@ model MailRule {
 
   user       User                @relation(fields: [userId], references: [id], onDelete: Cascade)
   executions MailRuleExecution[]
+  assignToAgentAccount Account? @relation("MailRuleAssignToAgent", fields: [assignToAgentAccountId], references: [id], onDelete: SetNull)
 
   @@index([userId, status])
   @@index([assignToAgentAccountId])
@@ -540,6 +546,7 @@ model NotificationRule {
 
   user User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   logs NotificationLog[]
+  account Account?       @relation(fields: [accountId], references: [id], onDelete: SetNull)
 
   @@index([userId, status])
   @@index([accountId])
@@ -617,6 +624,8 @@ model Email {
   attachments      MailAttachment[]
   ruleExecutions   MailRuleExecution[]
   notificationLogs NotificationLog[]
+  mailTasks        MailTask[]
+  mailEvents       MailEvent[]
 
   @@unique([accountId, folder, uid])
   @@index([accountId, date(sort: Desc)])
@@ -689,10 +698,12 @@ model SentMessage {
   error          String?
   sentAt         DateTime  @default(now())
   scheduledAt    DateTime?
+  scheduledByUserId String?
   followUpAt     DateTime?
   followUpStatus String?   // pending, replied, dismissed
 
   account     Account          @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  scheduledBy User?            @relation("SentMessageScheduledBy", fields: [scheduledByUserId], references: [id], onDelete: SetNull)
   attachments MailAttachment[]
   attempts    SentMessageAttempt[]
 
@@ -789,6 +800,9 @@ model MailTask {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
+  user        User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sourceEmail Email? @relation(fields: [sourceEmailId], references: [id], onDelete: SetNull)
+
   @@index([userId, status, createdAt(sort: Desc)])
   @@index([userId, sourceEmailId])
 }
@@ -807,6 +821,9 @@ model MailEvent {
   notes         String?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
+
+  user        User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sourceEmail Email? @relation(fields: [sourceEmailId], references: [id], onDelete: SetNull)
 
   @@index([userId, startAt(sort: Asc)])
   @@index([userId, sourceEmailId])
