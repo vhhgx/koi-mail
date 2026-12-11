@@ -87,7 +87,8 @@ const serverLogs = []
 
 try {
   writeFileSync(dbPath, '', { flag: 'a' })
-  execFileSync('npx', ['prisma', 'db', 'push', '--skip-generate'], { env })
+  // Windows 上 npx 是 npx.cmd，直接 spawn 'npx' 会 ENOENT。
+  execFileSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['prisma', 'db', 'push', '--skip-generate'], { env, shell: process.platform === 'win32' })
   process.env.DATABASE_URL = databaseUrl
   prisma = new PrismaClient()
   const oauthAccount = await prisma.account.create({

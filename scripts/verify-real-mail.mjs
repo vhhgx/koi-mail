@@ -700,8 +700,19 @@ async function waitForIdleWatcher(accountId, timeoutMs) {
 }
 
 const failed = results.filter((result) => !result.ok)
-console.log(`\n${results.length - failed.length}/${results.length} checks passed.`)
+const skipped = results.filter((result) => result.ok && result.skipped)
+const passed = results.filter((result) => result.ok && !result.skipped)
+console.log(`\n${passed.length} passed, ${skipped.length} skipped, ${failed.length} failed (total ${results.length}).`)
 
 if (failed.length) {
+  process.exitCode = 1
+}
+
+// 跳过不等于通过：默认把跳过视为未完成验证，避免绿色结果掩盖根本没跑的关键检查。
+if (skipped.length && process.env.VERIFY_ALLOW_SKIP !== '1') {
+  console.error('Skipped checks must be resolved, or set VERIFY_ALLOW_SKIP=1 to accept them explicitly:')
+  for (const item of skipped) {
+    console.error(`  - ${item.name}: ${item.reason}`)
+  }
   process.exitCode = 1
 }

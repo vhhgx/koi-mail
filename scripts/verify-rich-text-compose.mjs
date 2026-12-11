@@ -31,13 +31,14 @@ assertIncludes(editor, 'const content = sanitizePastedHtml(value)', 'inserted ht
 assertIncludes(editor, 'defineExpose({', 'editor exposes insert helpers')
 assertIncludes(editor, 'insertHtml,', 'insert html is exposed')
 assertIncludes(editor, "const previewMode = ref<'edit' | 'html' | 'text'>('edit')", 'editor preview mode state')
-assertIncludes(editor, 'const previewHtml = computed(() => bodyHtml.value || textToHtml(bodyText.value))', 'html preview source')
+assertIncludes(editor, 'const previewHtml = computed(() => DOMPurify.sanitize(bodyHtml.value || textToHtml(bodyText.value)', 'html preview source is sanitized')
+assertIncludes(editor, "FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form']", 'html preview forbids active tags')
 assertIncludes(editor, 'const previewText = computed(() => bodyText.value || htmlToPlainText(bodyHtml.value))', 'plain text preview source')
 assertIncludes(editor, 'function htmlToPlainText(value: string)', 'html to text preview helper')
 assertIncludes(editor, "previewMode.value = 'edit'", 'insert returns to edit mode')
 assertIncludes(editor, "aria-label=\"HTML 预览\"", 'html preview control')
 assertIncludes(editor, "aria-label=\"纯文本预览\"", 'plain text preview control')
-assertIncludes(editor, "v-show=\"previewMode === 'html'\"", 'html preview panel')
+assertIncludes(editor, "v-if=\"previewMode === 'html'\"", 'html preview panel is not mounted while hidden')
 assertIncludes(editor, "v-show=\"previewMode === 'text'\"", 'plain text preview panel')
 assertIncludes(editor, 'v-html="previewHtml"', 'rendered html preview')
 
@@ -55,8 +56,8 @@ assertIncludes(templatesPage, 'contentHtml: signatureForm.contentHtml', 'signatu
 assertIncludes(templatesPage, 'bodyHtml: templateForm.bodyHtml', 'template form posts html')
 assertIncludes(templatesPage, 'v-model:body-html="props.signatureForm.contentHtml"', 'signature rich editor binding')
 assertIncludes(templatesPage, 'v-model:body-html="props.templateForm.bodyHtml"', 'template rich editor binding')
-assertIncludes(templatesPage, 'v-html="signature.contentHtml"', 'signature html preview')
-assertIncludes(templatesPage, 'v-html="template.bodyHtml"', 'template html preview')
+assertIncludes(templatesPage, 'v-html="sanitizePreviewHtml(signature.contentHtml)"', 'signature html preview is sanitized')
+assertIncludes(templatesPage, 'v-html="sanitizePreviewHtml(template.bodyHtml)"', 'template html preview is sanitized')
 
 console.log('rich text compose verification ok')
 

@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  typecheck-and-build:
+  verify:
     runs-on: ubuntu-latest
 
     steps:
@@ -29,5 +29,14 @@ jobs:
       - name: Typecheck web, api, and agent-cli
         run: npm run typecheck
 
+      - name: Unit and integration tests
+        run: npm test
+
+      - name: Security regression assertions
+        run: npm run verify:project-audit
+
       - name: Build web, api, and agent-cli
         run: npm run build && npm run build:agent-cli
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org
