@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 
 const algorithm = 'aes-256-gcm'
 const developmentSecret = 'lumina-mail-development-secret'
+const MIN_PRODUCTION_SECRET_LENGTH = 32
 const placeholderSecrets = new Set([
   '',
   'replace-with-a-long-random-secret',
@@ -10,7 +11,10 @@ const placeholderSecrets = new Set([
 
 export function isMailSecretConfigured() {
   const secret = process.env.MAIL_SECRET?.trim() || ''
-  return !placeholderSecrets.has(secret)
+  if (placeholderSecrets.has(secret)) return false
+  // 密钥由裸 SHA-256 派生，没有 KDF 拉伸，短口令可被离线暴力破解，
+  // 因此生产环境必须要求足够长度。
+  return secret.length >= MIN_PRODUCTION_SECRET_LENGTH
 }
 
 export function getMailSecretFingerprint() {
@@ -56,11 +60,22 @@ export function decryptSecret(value: string | null | undefined) {
     return value
   }
 
-  const decipher = createDecipheriv(algorithm, getKey(), Buffer.from(ivValue, 'base64'))
-  decipher.setAuthTag(Buffer.from(tagValue, 'base64'))
+  const iv = Buffer.from(ivValue, 'base64')
+  const tag = Buffer.from(tagValue, 'base64')
+  if (iv.length !== 12 || tag.length !== 16) {
+    throw new Error('存储的凭据密文格式无效，无法解密')
+  }
 
-  return Buffer.concat([
-    decipher.update(Buffer.from(encryptedValue, 'base64')),
-    decipher.final(),
-  ]).toString('utf8')
+  try {
+    const decipher = createDecipheriv(algorithm, getKey(), iv)
+    decipher.setAuthTag(tag)
+    return Buffer.concat([
+      decipher.update(Buffer.from(encryptedValue, 'base64')),
+      decipher.final(),
+    ]).toString('utf8')
+  } catch {
+    // GCM 校验失败几乎总是 MAIL_SECRET 被更换或密文被篡改，
+    // 抛出可读原因而不是底层 OpenSSL 错误，便于运维定位。
+    throw new Error('凭据解密失败：MAIL_SECRET 与加密时不一致，或密文已损坏')
+  }
 }

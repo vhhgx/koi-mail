@@ -1,7 +1,16 @@
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto'
+import { createCipheriv, createDecipheriv, randomBytes, scrypt as scryptCallback } from 'node:crypto'
 import { prisma } from './prisma.js'
 import { decryptSecret, encryptSecret } from './crypto.js'
 import { readStoredAttachmentContent } from './attachments.js'
+
+function scrypt(password: string, salt: Buffer, keylen: number, options: { N: number, r: number, p: number, maxmem: number }) {
+  return new Promise<Buffer>((resolve, reject) => {
+    scryptCallback(password, salt, keylen, options, (error, derivedKey) => {
+      if (error) reject(error)
+      else resolve(derivedKey)
+    })
+  })
+}
 
 export const DATA_EXPORT_SCHEMA_VERSION = 1
 
@@ -39,6 +48,7 @@ export type DataTransferActor = {
 type EncryptedBundleValue = {
   alg: 'aes-256-gcm'
   kdf: 'scrypt'
+  cost?: number
   salt: string
   iv: string
   tag: string
@@ -166,16 +176,25 @@ export type ImportResultSummary = {
   warnings: string[]
 }
 
-function encryptWithPassphrase(plaintext: string, passphrase: string): EncryptedBundleValue {
+const PASSPHRASE_SCRYPT_COST = 2 ** 17
+const PASSPHRASE_SCRYPT_OPTIONS = { N: PASSPHRASE_SCRYPT_COST, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }
+export const MIN_EXPORT_PASSPHRASE_LENGTH = 12
+
+async function derivePassphraseKey(passphrase: string, salt: Buffer, cost: number) {
+  return await scrypt(passphrase, salt, 32, { N: cost, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }) as Buffer
+}
+
+async function encryptWithPassphrase(plaintext: string, passphrase: string): Promise<EncryptedBundleValue> {
   const salt = randomBytes(16)
   const iv = randomBytes(12)
-  const key = scryptSync(passphrase, salt, 32)
+  const key = await derivePassphraseKey(passphrase, salt, PASSPHRASE_SCRYPT_COST)
   const cipher = createCipheriv('aes-256-gcm', key, iv)
   const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()])
   const tag = cipher.getAuthTag()
   return {
     alg: 'aes-256-gcm',
     kdf: 'scrypt',
+    cost: PASSPHRASE_SCRYPT_COST,
     salt: salt.toString('base64'),
     iv: iv.toString('base64'),
     tag: tag.toString('base64'),
@@ -183,12 +202,16 @@ function encryptWithPassphrase(plaintext: string, passphrase: string): Encrypted
   }
 }
 
-function decryptWithPassphrase(bundle: EncryptedBundleValue, passphrase: string): string {
+async function decryptWithPassphrase(bundle: EncryptedBundleValue, passphrase: string): Promise<string> {
   const salt = Buffer.from(bundle.salt, 'base64')
   const iv = Buffer.from(bundle.iv, 'base64')
   const tag = Buffer.from(bundle.tag, 'base64')
   const ciphertext = Buffer.from(bundle.ciphertext, 'base64')
-  const key = scryptSync(passphrase, salt, 32)
+  // 旧备份没有 cost 字段，按 Node 默认成本回退，保证既有备份仍可恢复。
+  const cost = typeof bundle.cost === 'number' && bundle.cost >= 2 && bundle.cost <= 2 ** 20
+    ? bundle.cost
+    : 2 ** 14
+  const key = await derivePassphraseKey(passphrase, salt, cost)
   const decipher = createDecipheriv('aes-256-gcm', key, iv)
   decipher.setAuthTag(tag)
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8')
@@ -215,8 +238,8 @@ export async function exportUserData(params: {
   const includeCredentials = Boolean(params.includeCredentials && isAdmin)
   const passphrase = (params.passphrase ?? '').trim()
 
-  if (includeCredentials && passphrase.length < 6) {
-    throw new Error('包含邮箱密码/授权码导出时，请设置至少 6 位加密口令')
+  if (includeCredentials && passphrase.length < MIN_EXPORT_PASSPHRASE_LENGTH) {
+    throw new Error(`包含邮箱密码/授权码导出时，请设置至少 ${MIN_EXPORT_PASSPHRASE_LENGTH} 位加密口令`)
   }
 
   const allAccounts = await prisma.account.findMany({
@@ -229,20 +252,22 @@ export async function exportUserData(params: {
   let hasEncryptedCredentials = false
 
   if (modules.includes('accounts')) {
-    data.accounts = allAccounts.map((acc) => {
+    // 逐个派生密钥：scrypt N=2^17 单次约需 134MB，并行会按账户数放大内存。
+    const accountItems: ExportedAccountItem[] = []
+    for (const acc of allAccounts) {
       let encryptedPassword: EncryptedBundleValue | null | undefined = undefined
       if (includeCredentials && acc.password) {
         try {
           const plain = decryptSecret(acc.password)
           if (plain) {
-            encryptedPassword = encryptWithPassphrase(plain, passphrase)
+            encryptedPassword = await encryptWithPassphrase(plain, passphrase)
             hasEncryptedCredentials = true
           }
         } catch {
           encryptedPassword = null
         }
       }
-      return {
+      accountItems.push({
         email: acc.email,
         displayName: acc.displayName,
         provider: acc.provider,
@@ -265,8 +290,9 @@ export async function exportUserData(params: {
         syncMaxBodyChars: acc.syncMaxBodyChars,
         isAgentDedicated: acc.isAgentDedicated,
         ...(includeCredentials ? { encryptedPassword } : {}),
-      }
-    })
+      })
+    }
+    data.accounts = accountItems
   }
 
   if (modules.includes('contacts')) {
@@ -447,6 +473,21 @@ export async function importUserData(params: {
   const existingAccounts = await prisma.account.findMany()
   const accountIdByEmail = new Map(existingAccounts.map((a) => [a.email.toLowerCase(), a.id]))
 
+  // 先解密全部凭据再开始写入：口令错误必须在任何写操作之前失败，
+  // 否则会在库里留下半导入状态。
+  const decryptedPasswords = new Map<string, string>()
+  if (isAdmin && allowedModules.has('accounts') && Array.isArray(raw.data.accounts) && passphrase) {
+    for (const item of raw.data.accounts) {
+      const email = typeof item?.email === 'string' ? item.email.trim().toLowerCase() : ''
+      if (!email || !item.encryptedPassword || typeof item.encryptedPassword !== 'object') continue
+      try {
+        decryptedPasswords.set(email, await decryptWithPassphrase(item.encryptedPassword, passphrase))
+      } catch {
+        throw new Error('解密口令错误，无法解密备份中的邮箱密码/授权码')
+      }
+    }
+  }
+
   // 1. Accounts (admin only for write)
   if (allowedModules.has('accounts') && Array.isArray(raw.data.accounts)) {
     const stats: ModuleImportStats = { created: 0, updated: 0, skipped: 0 }
@@ -466,12 +507,10 @@ export async function importUserData(params: {
           if (!passphrase) {
             summary.warnings.push(`邮箱 ${email} 包含加密凭据，但未提供解密口令，将仅导入连接参数`)
           } else {
-            try {
-              const plain = decryptWithPassphrase(item.encryptedPassword, passphrase)
+            const plain = decryptedPasswords.get(email)
+            if (plain) {
               nextEncryptedPassword = encryptSecret(plain) ?? undefined
               summary.decryptedCredentialsCount += 1
-            } catch {
-              throw new Error('解密口令错误，无法解密备份中的邮箱密码/授权码')
             }
           }
         }

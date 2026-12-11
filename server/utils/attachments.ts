@@ -11,9 +11,17 @@ import { getCachedSystemSettings } from './system-settings.js'
 export const MAX_ATTACHMENT_COUNT = 20
 export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
 export const MAX_TOTAL_ATTACHMENT_BYTES = 200 * 1024 * 1024
-export const MAX_INCOMING_STORED_ATTACHMENT_BYTES = 100 * 1024 * 1024
+// 超过此体积的收件附件落盘而非塞进 SQLite BLOB；必须显著小于 MAX_ATTACHMENT_BYTES，
+// 否则该分支永远走不到，大附件会全部进数据库。
+export const MAX_INCOMING_STORED_ATTACHMENT_BYTES = 8 * 1024 * 1024
+export const MAX_INCOMING_ATTACHMENT_COUNT = 50
+export const MAX_INCOMING_TOTAL_BYTES = 200 * 1024 * 1024
+// 原始邮件按 RFC822 传输，附件经 base64 膨胀约 4/3：单个 100MB 附件 ≈ 137MB，
+// 上限必须留出膨胀余量，否则会误拒 76–100MB 的合法附件。
+export const MAX_INCOMING_MESSAGE_BYTES = 150 * 1024 * 1024
 export const MAX_ATTACHMENT_FILENAME_LENGTH = 255
 export const MAX_ATTACHMENT_CONTENT_TYPE_LENGTH = 120
+const MAX_PDF_SCAN_BYTES = 16 * 1024 * 1024
 
 export type AttachmentMetadata = {
   id?: string
@@ -236,15 +244,24 @@ export async function getOutgoingAttachmentsByIds(accountId: string, ids: string
   return attachments
 }
 
+/**
+ * 收件附件来自完全不可信的外部发件人：超出单个/总量上限的附件只保留元数据、
+ * 丢弃内容，避免把数 GB 数据写进 SQLite 或撑爆内存。size 一律取实际字节数，
+ * 不信任邮件里声明的大小。
+ */
 export function prepareIncomingAttachments(attachments: Attachment[]): StoredAttachmentInput[] {
-  return attachments.slice(0, 50).map((attachment, index) => {
+  let total = 0
+  return attachments.slice(0, MAX_INCOMING_ATTACHMENT_COUNT).map((attachment, index) => {
     const content = Buffer.isBuffer(attachment.content) ? attachment.content : Buffer.from(attachment.content || '')
-    const size = typeof attachment.size === 'number' ? attachment.size : content.length
+    const size = content.length
+    const withinTotal = total + size <= MAX_INCOMING_TOTAL_BYTES
+    const keepContent = size > 0 && size <= MAX_ATTACHMENT_BYTES && withinTotal
+    if (keepContent) total += size
     return {
       filename: normalizeFilename(attachment.filename || `attachment-${index + 1}`),
       contentType: normalizeContentType(attachment.contentType),
       size,
-      content,
+      content: keepContent ? content : null,
       contentId: attachment.cid || null,
       disposition: attachment.contentDisposition || null,
     }
@@ -303,6 +320,11 @@ export async function replaceEmailAttachments(emailId: string, accountId: string
       if (records.length) {
         await transaction.mailAttachment.createMany({ data: records })
       }
+      // attachmentsJson 必须与附件行同事务写入，否则中途崩溃会留下两者不一致的邮件。
+      await transaction.email.update({
+        where: { id: emailId },
+        data: { attachmentsJson: JSON.stringify(metadata) },
+      })
     })
   } catch (error) {
     await removeStoredAttachmentContents(storedPaths)
@@ -336,27 +358,36 @@ export async function replaceDraftAttachments(draftMessageId: string, accountId:
   }
 }
 
-export async function replaceSentAttachments(sentMessageId: string, accountId: string, attachments: OutgoingAttachment[]) {
-  await prisma.mailAttachment.deleteMany({ where: { sentMessageId } })
-
+export async function prepareSentAttachmentRecords(accountId: string, attachments: OutgoingAttachment[]): Promise<Prisma.MailAttachmentCreateManyInput[]> {
+  const records: Prisma.MailAttachmentCreateManyInput[] = []
   for (const attachment of attachments) {
     const scan = await scanAttachmentContent(attachment.filename, attachment.contentType, attachment.content)
     const preview = inspectAttachmentPreview(attachment.filename, attachment.contentType, attachment.content)
-    await prisma.mailAttachment.create({
-      data: {
-        accountId,
-        sentMessageId,
-        source: 'outgoing',
-        filename: attachment.filename,
-        contentType: attachment.contentType,
-        size: attachment.size,
-        content: toPrismaBytes(attachment.content),
-        contentHash: getAttachmentContentHash(attachment.content),
-        ...scan,
-        ...preview,
-      },
+    records.push({
+      accountId,
+      source: 'outgoing',
+      filename: attachment.filename,
+      contentType: attachment.contentType,
+      size: attachment.size,
+      content: toPrismaBytes(attachment.content),
+      contentHash: getAttachmentContentHash(attachment.content),
+      ...scan,
+      ...preview,
     })
   }
+  return records
+}
+
+export async function replaceSentAttachments(sentMessageId: string, accountId: string, attachments: OutgoingAttachment[]) {
+  const records = await prepareSentAttachmentRecords(accountId, attachments)
+  await prisma.$transaction(async (transaction) => {
+    await transaction.mailAttachment.deleteMany({ where: { sentMessageId } })
+    if (records.length) {
+      await transaction.mailAttachment.createMany({
+        data: records.map((record) => ({ ...record, sentMessageId })),
+      })
+    }
+  })
 }
 
 export function attachmentRecordsToMetadata(records: Pick<MailAttachment, 'id' | 'filename' | 'contentType' | 'size' | 'content' | 'contentPath' | 'scanStatus' | 'scanVerdict' | 'scanDetail' | 'pdfPageCount' | 'previewStatus' | 'previewError'>[]): AttachmentMetadata[] {
@@ -419,6 +450,16 @@ export async function readStoredAttachmentContent(record: Pick<MailAttachment, '
   if (!record.contentPath) return null
   const path = resolveAttachmentStoragePath(record.contentPath)
   return await readFile(path).catch(() => null)
+}
+
+/** 按需只取单条附件内容，避免列表查询把整批 SQLite BLOB 先读进内存。 */
+export async function readAttachmentContentById(id: string) {
+  const record = await prisma.mailAttachment.findUnique({
+    where: { id },
+    select: { content: true, contentPath: true },
+  })
+  if (!record) return null
+  return await readStoredAttachmentContent(record)
 }
 
 export async function removeStoredAttachmentContents(contentPaths: Array<string | null | undefined>) {
@@ -521,6 +562,9 @@ export function inspectAttachmentPreview(filename: string, contentType: string, 
   if (!content) {
     return { pdfPageCount: null, previewStatus: 'unavailable', previewError: 'PDF 内容未保存，无法预览' }
   }
+  if (content.length > MAX_PDF_SCAN_BYTES) {
+    return { pdfPageCount: null, previewStatus: 'unavailable', previewError: `PDF 超过 ${formatBytes(MAX_PDF_SCAN_BYTES)}，未解析页数，仍可下载原文件` }
+  }
   const pageCount = extractPdfPageCount(content)
   if (pageCount > 0) {
     return { pdfPageCount: pageCount, previewStatus: 'ready', previewError: null }
@@ -612,6 +656,30 @@ export async function scanAttachmentContent(filename: string, contentType: strin
   }
 }
 
+const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
+  'com', 'cpl', 'dll', 'exe', 'hta', 'jse', 'lnk', 'msi', 'pif', 'scr', 'vbs', 'wsf',
+  'bat', 'cmd', 'ps1', 'psm1', 'psd1', 'vbe', 'js', 'wsh', 'msc', 'reg', 'jar',
+  'iso', 'img', 'vhd', 'vhdx', 'udf', 'docm', 'xlsm', 'pptm', 'xlam', 'ppam',
+  'appref-ms', 'application', 'gadget', 'msh', 'msh1', 'msh2', 'mshxml',
+])
+
+const BLOCKED_CONTENT_TYPE_PREFIXES = [
+  'application/x-msdownload',
+  'application/x-msdos-program',
+  'application/x-sh',
+  'application/x-bat',
+  'application/x-powershell',
+  'application/java-archive',
+  'application/x-iso9660-image',
+]
+
+export function isBlockedAttachmentType(filename: string, contentType: string) {
+  const normalizedContentType = contentType.toLowerCase()
+  return BLOCKED_EXECUTABLE_EXTENSIONS.has(getFileExtension(filename))
+    || BLOCKED_CONTENT_TYPE_PREFIXES.some((prefix) => normalizedContentType.startsWith(prefix))
+    || normalizedContentType.includes('macroenabled')
+}
+
 function scanAttachmentWithLocalPolicy(filename: string, contentType: string, content: Buffer | null): ScanResult {
   const scannedAt = new Date()
   if (!content) {
@@ -623,14 +691,7 @@ function scanAttachmentWithLocalPolicy(filename: string, contentType: string, co
     }
   }
 
-  const extension = getFileExtension(filename)
-  const normalizedContentType = contentType.toLowerCase()
-  const blockedExecutableExtensions = new Set(['com', 'cpl', 'dll', 'exe', 'hta', 'jse', 'lnk', 'msi', 'pif', 'scr', 'vbs', 'wsf'])
-  if (
-    blockedExecutableExtensions.has(extension)
-    || normalizedContentType.startsWith('application/x-msdownload')
-    || normalizedContentType.startsWith('application/x-msdos-program')
-  ) {
+  if (isBlockedAttachmentType(filename, contentType)) {
     return {
       scanStatus: 'infected',
       scanVerdict: 'blocked_file_type',

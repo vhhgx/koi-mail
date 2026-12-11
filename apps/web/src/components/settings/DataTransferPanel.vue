@@ -116,8 +116,8 @@ async function runExport() {
     errorMessage.value = '请至少选择一个要导出的模块'
     return
   }
-  if (includeCredentials.value && exportPassphrase.value.trim().length < 6) {
-    errorMessage.value = '包含邮箱密码/授权码导出时，请设置至少 6 位加密口令'
+  if (includeCredentials.value && exportPassphrase.value.trim().length < 12) {
+    errorMessage.value = '包含邮箱密码/授权码导出时，请设置至少 12 位加密口令'
     return
   }
 
@@ -319,7 +319,7 @@ function moduleLabel(id: string) {
         </div>
 
         <label v-if="includeCredentials" class="grid gap-1.5">
-          <span class="text-xs font-medium text-foreground/85">设置导出加密口令（至少 6 位）</span>
+          <span class="text-xs font-medium text-foreground/85">设置导出加密口令（至少 12 位）</span>
           <Input
             v-model="exportPassphrase"
             type="password"
