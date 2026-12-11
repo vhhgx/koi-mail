@@ -1,6 +1,7 @@
 import { prisma } from './prisma.js'
 import { decryptSecret, encryptSecret } from './crypto.js'
 import { readStoredAttachmentContent } from './attachments.js'
+import { safeHttpRequest } from './url-safety.js'
 import { isIP } from 'node:net'
 
 export type AiConfigStored = {
@@ -91,6 +92,8 @@ export async function consumeAutoAiQuota(
   return { allowed: true, count: nextCount, limit }
 }
 
+const AI_METADATA_HOSTS = new Set(['metadata.google.internal', 'metadata', 'instance-data'])
+
 function normalizeBaseUrl(raw: string) {
   const trimmed = raw.trim().replace(/\/+$/, '')
   if (!trimmed) return ''
@@ -103,12 +106,31 @@ function normalizeBaseUrl(raw: string) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('AI API Base URL 仅支持 http 或 https 协议')
   }
+  if (parsed.username || parsed.password) {
+    throw new Error('AI API Base URL 不能包含用户名或密码')
+  }
   const host = parsed.hostname.toLowerCase()
-  // Block cloud metadata endpoints while still allowing local Ollama/vLLM on localhost/127.0.0.1
-  if (host === '169.254.169.254' || host === 'metadata.google.internal' || (isIP(host) === 4 && host.startsWith('169.254.'))) {
+  if (AI_METADATA_HOSTS.has(host) || host === '169.254.169.254' || host === '100.100.100.200'
+    || host === 'fd00:ec2::254' || (isIP(host) === 4 && host.startsWith('169.254.'))) {
     throw new Error('禁止使用云元数据地址作为 AI 接口')
   }
   return trimmed
+}
+
+/**
+ * 只有管理员可以把 AI 接口指向内网（本地 Ollama / vLLM）；
+ * 普通用户即使自行保存配置也只能访问公网地址，避免越权探测内网。
+ */
+async function allowsPrivateNetwork(userId?: string) {
+  if (!userId) return false
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } })
+  return user?.role === 'admin'
+}
+
+function describeUpstreamFailure(prefix: string, response: { status: number, body: string, privateTarget: boolean }) {
+  // 内网目标的响应体不回显，否则该接口就成了内网读取通道。
+  const detail = response.privateTarget ? '' : `：${response.body.slice(0, 200)}`
+  return `${prefix}（HTTP ${response.status}）${detail}`
 }
 
 function resolveOpenAiEndpoint(baseUrl: string, suffix: string) {
@@ -290,36 +312,31 @@ export async function fetchAvailableAiModels(
     headers.authorization = `Bearer ${apiKey}`
   }
 
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 15_000)
-  try {
-    const response = await fetch(endpoint, { method: 'GET', headers, signal: controller.signal })
-    const text = await response.text()
-    if (!response.ok) {
-      throw new Error(`获取模型列表失败（HTTP ${response.status}）：${text.slice(0, 200)}`)
-    }
-    const parsed = JSON.parse(text) as { data?: Array<{ id?: string }>; models?: Array<{ name?: string; id?: string }> }
-    const ids = new Set<string>()
-    if (Array.isArray(parsed.data)) {
-      for (const item of parsed.data) {
-        if (typeof item?.id === 'string' && item.id.trim()) ids.add(item.id.trim())
-      }
-    }
-    if (Array.isArray(parsed.models)) {
-      for (const item of parsed.models) {
-        const id = item?.id || item?.name
-        if (typeof id === 'string' && id.trim()) ids.add(id.trim())
-      }
-    }
-    return [...ids].sort((a, b) => a.localeCompare(b))
-  } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new Error('获取模型列表超时（15 秒），请检查 Base URL 是否可达')
-    }
-    throw error
-  } finally {
-    clearTimeout(timer)
+  const response = await safeHttpRequest(endpoint, {
+    method: 'GET',
+    headers,
+    timeoutMs: 15_000,
+    maxResponseBytes: 1024 * 1024,
+    codePrefix: 'AI_UPSTREAM',
+    allowPrivateNetwork: await allowsPrivateNetwork(userId),
+  })
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(describeUpstreamFailure('获取模型列表失败', response))
   }
+  const parsed = JSON.parse(response.body) as { data?: Array<{ id?: string }>; models?: Array<{ name?: string; id?: string }> }
+  const ids = new Set<string>()
+  if (Array.isArray(parsed.data)) {
+    for (const item of parsed.data) {
+      if (typeof item?.id === 'string' && item.id.trim()) ids.add(item.id.trim())
+    }
+  }
+  if (Array.isArray(parsed.models)) {
+    for (const item of parsed.models) {
+      const id = item?.id || item?.name
+      if (typeof id === 'string' && id.trim()) ids.add(id.trim())
+    }
+  }
+  return [...ids].sort((a, b) => a.localeCompare(b))
 }
 
 export async function testAiConnection(
@@ -342,39 +359,30 @@ export async function testAiConnection(
   if (apiKey) headers.authorization = `Bearer ${apiKey}`
 
   const startedAt = Date.now()
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 20_000)
-  try {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: 'Reply with OK only.' }],
-        max_tokens: 16,
-        temperature: 0,
-      }),
-      signal: controller.signal,
-    })
-    const text = await response.text()
-    if (!response.ok) {
-      throw new Error(`测试连接失败（HTTP ${response.status}）：${text.slice(0, 200)}`)
-    }
-    const parsed = JSON.parse(text) as { choices?: Array<{ message?: { content?: string } }> }
-    const preview = (parsed.choices?.[0]?.message?.content || 'OK').trim().slice(0, 60)
-    return {
-      ok: true,
-      latencyMs: Date.now() - startedAt,
+  const response = await safeHttpRequest(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
       model,
-      preview,
-    }
-  } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new Error('测试连接超时（20 秒），请检查网络或 Base URL')
-    }
-    throw error
-  } finally {
-    clearTimeout(timer)
+      messages: [{ role: 'user', content: 'Reply with OK only.' }],
+      max_tokens: 16,
+      temperature: 0,
+    }),
+    timeoutMs: 20_000,
+    maxResponseBytes: 1024 * 1024,
+    codePrefix: 'AI_UPSTREAM',
+    allowPrivateNetwork: await allowsPrivateNetwork(userId),
+  })
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(describeUpstreamFailure('测试连接失败', response))
+  }
+  const parsed = JSON.parse(response.body) as { choices?: Array<{ message?: { content?: string } }> }
+  const preview = (parsed.choices?.[0]?.message?.content || 'OK').trim().slice(0, 60)
+  return {
+    ok: true,
+    latencyMs: Date.now() - startedAt,
+    model,
+    preview,
   }
 }
 
@@ -410,50 +418,36 @@ export async function runAiChat(messages: Array<{ role: 'system' | 'user' | 'ass
     ...(options?.jsonMode ? { response_format: { type: 'json_object' } } : {}),
   }
 
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 90_000)
-  try {
-    let response = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    })
-
-    // Some OpenAI-compatible gateways reject response_format: json_object; retry cleanly without it.
-    if (!response.ok && options?.jsonMode && (response.status === 400 || response.status === 422)) {
-      delete body.response_format
-      response = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      })
-    }
-
-    const text = await response.text()
-    if (!response.ok) {
-      throw new Error(`AI 请求失败（HTTP ${response.status}）：${text.slice(0, 240)}`)
-    }
-    const parsed = JSON.parse(text) as {
-      choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>
-    }
-    const rawContent = parsed.choices?.[0]?.message?.content
-    if (typeof rawContent === 'string') {
-      return rawContent.trim()
-    }
-    if (Array.isArray(rawContent)) {
-      return rawContent.map((part) => part?.text ?? '').join('').trim()
-    }
-    throw new Error('AI 返回内容为空')
-  } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new Error('AI 响应超时，请稍后重试')
-    }
-    throw error
-  } finally {
-    clearTimeout(timer)
+  const requestOptions = {
+    method: 'POST' as const,
+    headers,
+    timeoutMs: 90_000,
+    maxResponseBytes: 4 * 1024 * 1024,
+    codePrefix: 'AI_UPSTREAM',
+    allowPrivateNetwork: await allowsPrivateNetwork(options?.userId),
   }
+  let response = await safeHttpRequest(endpoint, { ...requestOptions, body: JSON.stringify(body) })
+
+  // Some OpenAI-compatible gateways reject response_format: json_object; retry cleanly without it.
+  if ((response.status === 400 || response.status === 422) && options?.jsonMode) {
+    delete body.response_format
+    response = await safeHttpRequest(endpoint, { ...requestOptions, body: JSON.stringify(body) })
+  }
+
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(describeUpstreamFailure('AI 请求失败', response))
+  }
+  const parsed = JSON.parse(response.body) as {
+    choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>
+  }
+  const rawContent = parsed.choices?.[0]?.message?.content
+  if (typeof rawContent === 'string') {
+    return rawContent.trim()
+  }
+  if (Array.isArray(rawContent)) {
+    return rawContent.map((part) => part?.text ?? '').join('').trim()
+  }
+  throw new Error('AI 返回内容为空')
 }
 
 export function extractJsonFromAiText<T>(raw: string): T | null {
