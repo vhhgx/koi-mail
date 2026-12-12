@@ -4,16 +4,16 @@ import { dirname, join } from 'node:path'
 import { env, platform } from 'node:process'
 import { homedir } from 'node:os'
 
-export type LuminaAgentTokenStorage = 'keychain' | 'file'
+export type KoiAgentTokenStorage = 'keychain' | 'file'
 
-export type LuminaAgentConfig = {
+export type KoiAgentConfig = {
   baseUrl?: string
   token?: string
-  tokenStorage?: LuminaAgentTokenStorage
-  keychainRef?: LuminaAgentKeychainRef
+  tokenStorage?: KoiAgentTokenStorage
+  keychainRef?: KoiAgentKeychainRef
   agentName?: string
   credentialId?: string
-  mcpServer?: LuminaMcpServerConfig
+  mcpServer?: KoiMcpServerConfig
   mailboxes?: Array<{
     accountId: string
     email: string
@@ -27,13 +27,13 @@ export type LuminaAgentConfig = {
   updatedAt?: string
 }
 
-export type LuminaAgentKeychainRef = {
+export type KoiAgentKeychainRef = {
   provider: 'secret-tool' | 'security'
   service: string
   account: string
 }
 
-export type LuminaMcpServerConfig = {
+export type KoiMcpServerConfig = {
   command: string
   args: string[]
   baseUrl?: string
@@ -43,27 +43,27 @@ export type LuminaMcpServerConfig = {
 export type McpClientConfigFormat = 'codex' | 'claude' | 'generic'
 
 export function getConfigPath() {
-  const explicit = env.LUMINA_AGENT_CONFIG
+  const explicit = env.KOI_AGENT_CONFIG
   if (explicit) return explicit
 
   if (platform === 'win32') {
-    return join(env.APPDATA || join(homedir(), 'AppData', 'Roaming'), 'lumina-agent', 'config.json')
+    return join(env.APPDATA || join(homedir(), 'AppData', 'Roaming'), 'koi-agent', 'config.json')
   }
 
-  return join(env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'lumina-agent', 'config.json')
+  return join(env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'koi-agent', 'config.json')
 }
 
-export function readLuminaAgentConfig(path = getConfigPath()): LuminaAgentConfig {
+export function readKoiAgentConfig(path = getConfigPath()): KoiAgentConfig {
   if (!existsSync(path)) return {}
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8'))
-    return parsed && typeof parsed === 'object' ? parsed as LuminaAgentConfig : {}
+    return parsed && typeof parsed === 'object' ? parsed as KoiAgentConfig : {}
   } catch {
     return {}
   }
 }
 
-export function writeLuminaAgentConfig(config: LuminaAgentConfig, path = getConfigPath()) {
+export function writeKoiAgentConfig(config: KoiAgentConfig, path = getConfigPath()) {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, `${JSON.stringify({ ...config, updatedAt: new Date().toISOString() }, null, 2)}\n`, { mode: 0o600 })
   try {
@@ -73,10 +73,10 @@ export function writeLuminaAgentConfig(config: LuminaAgentConfig, path = getConf
   }
 }
 
-export function writeLuminaAgentConfigWithToken(config: LuminaAgentConfig, token: string, path = getConfigPath()) {
+export function writeKoiAgentConfigWithToken(config: KoiAgentConfig, token: string, path = getConfigPath()) {
   const keychain = writeTokenToKeychain(token, path)
   if (keychain.ok && keychain.ref) {
-    writeLuminaAgentConfig({
+    writeKoiAgentConfig({
       ...config,
       token: undefined,
       tokenStorage: 'keychain',
@@ -88,7 +88,7 @@ export function writeLuminaAgentConfigWithToken(config: LuminaAgentConfig, token
     }
   }
 
-  writeLuminaAgentConfig({
+  writeKoiAgentConfig({
     ...config,
     token,
     tokenStorage: 'file',
@@ -100,8 +100,8 @@ export function writeLuminaAgentConfigWithToken(config: LuminaAgentConfig, token
   }
 }
 
-export function resolveAgentToken(config = readLuminaAgentConfig()) {
-  return env.LUMINA_AGENT_TOKEN
+export function resolveAgentToken(config = readKoiAgentConfig()) {
+  return env.KOI_AGENT_TOKEN
     || env.AGENT_API_KEY
     || env.MCP_AGENT_TOKEN
     || readTokenFromKeychain(config)
@@ -109,17 +109,17 @@ export function resolveAgentToken(config = readLuminaAgentConfig()) {
     || ''
 }
 
-export function clearStoredAgentToken(config = readLuminaAgentConfig()) {
+export function clearStoredAgentToken(config = readKoiAgentConfig()) {
   if (config.keychainRef) {
     clearTokenFromKeychain(config.keychainRef)
   }
 }
 
-export function resolveBaseUrl(config = readLuminaAgentConfig()) {
-  return normalizeBaseUrl(env.LUMINA_MAIL_URL || config.baseUrl || 'http://localhost:3000')
+export function resolveBaseUrl(config = readKoiAgentConfig()) {
+  return normalizeBaseUrl(env.KOI_MAIL_URL || config.baseUrl || 'http://localhost:3000')
 }
 
-function writeTokenToKeychain(token: string, configPath: string): { ok: true, ref: LuminaAgentKeychainRef } | { ok: false, error?: string } {
+function writeTokenToKeychain(token: string, configPath: string): { ok: true, ref: KoiAgentKeychainRef } | { ok: false, error?: string } {
   const ref = buildKeychainRef(configPath)
   if (!ref) {
     return { ok: false, error: '当前平台未启用 keychain 适配器' }
@@ -128,7 +128,7 @@ function writeTokenToKeychain(token: string, configPath: string): { ok: true, re
   if (ref.provider === 'secret-tool') {
     const result = spawnSync('secret-tool', [
       'store',
-      '--label=Lumina Agent Token',
+      '--label=Koi Agent Token',
       'service',
       ref.service,
       'account',
@@ -163,7 +163,7 @@ function writeTokenToKeychain(token: string, configPath: string): { ok: true, re
   return { ok: false, error: '未识别的 keychain provider' }
 }
 
-function readTokenFromKeychain(config: LuminaAgentConfig) {
+function readTokenFromKeychain(config: KoiAgentConfig) {
   const ref = config.keychainRef
   if (!ref) return ''
 
@@ -199,7 +199,7 @@ function readTokenFromKeychain(config: LuminaAgentConfig) {
   return ''
 }
 
-function clearTokenFromKeychain(ref: LuminaAgentKeychainRef) {
+function clearTokenFromKeychain(ref: KoiAgentKeychainRef) {
   if (ref.provider === 'secret-tool') {
     spawnSync('secret-tool', [
       'clear',
@@ -228,8 +228,8 @@ function clearTokenFromKeychain(ref: LuminaAgentKeychainRef) {
   }
 }
 
-function buildKeychainRef(configPath: string): LuminaAgentKeychainRef | null {
-  const service = 'lumina-agent'
+function buildKeychainRef(configPath: string): KoiAgentKeychainRef | null {
+  const service = 'koi-agent'
   const account = configPath
 
   if (platform === 'darwin') {
@@ -253,9 +253,9 @@ export function normalizeBaseUrl(value: string) {
   return value.replace(/\/+$/, '')
 }
 
-export function buildDefaultMcpServerConfig(baseUrl: string, configPath = getConfigPath()): LuminaMcpServerConfig {
+export function buildDefaultMcpServerConfig(baseUrl: string, configPath = getConfigPath()): KoiMcpServerConfig {
   return {
-    command: 'lumina-agent',
+    command: 'koi-agent',
     args: ['mcp'],
     baseUrl: normalizeBaseUrl(baseUrl),
     configPath,
@@ -263,7 +263,7 @@ export function buildDefaultMcpServerConfig(baseUrl: string, configPath = getCon
 }
 
 export function buildMcpClientConfigSnippet(
-  config: LuminaAgentConfig = readLuminaAgentConfig(),
+  config: KoiAgentConfig = readKoiAgentConfig(),
   options: {
     format?: McpClientConfigFormat
     serverName?: string
@@ -271,15 +271,15 @@ export function buildMcpClientConfigSnippet(
   } = {},
 ) {
   const format = options.format ?? 'generic'
-  const serverName = options.serverName || 'lumina-mail'
+  const serverName = options.serverName || 'koi-mail'
   const baseUrl = resolveBaseUrl(config)
   const configPath = options.configPath || config.mcpServer?.configPath || getConfigPath()
   const server = {
-    command: config.mcpServer?.command || 'lumina-agent',
+    command: config.mcpServer?.command || 'koi-agent',
     args: config.mcpServer?.args?.length ? config.mcpServer.args : ['mcp'],
     env: {
-      LUMINA_AGENT_CONFIG: configPath,
-      LUMINA_MAIL_URL: baseUrl,
+      KOI_AGENT_CONFIG: configPath,
+      KOI_MAIL_URL: baseUrl,
     },
   }
 

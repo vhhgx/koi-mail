@@ -10,20 +10,20 @@ function read(path) {
 }
 
 const rootPkg = JSON.parse(read('package.json'))
-const skill = read('skills/lumina-mail-agent/SKILL.md')
-const openaiYaml = read('skills/lumina-mail-agent/agents/openai.yaml')
-const cli = read('skills/lumina-mail-agent/references/cli.md')
-const mcp = read('skills/lumina-mail-agent/references/mcp-tools.md')
-const safety = read('skills/lumina-mail-agent/references/safety.md')
+const skill = read('skills/koi-mail-agent/SKILL.md')
+const openaiYaml = read('skills/koi-mail-agent/agents/openai.yaml')
+const cli = read('skills/koi-mail-agent/references/cli.md')
+const mcp = read('skills/koi-mail-agent/references/mcp-tools.md')
+const safety = read('skills/koi-mail-agent/references/safety.md')
 
 assert(
-  rootPkg.scripts['verify:lumina-mail-agent-skill'] === 'node scripts/verify-lumina-mail-agent-skill.mjs',
-  'root verify:lumina-mail-agent-skill script is missing',
+  rootPkg.scripts['verify:koi-mail-agent-skill'] === 'node scripts/verify-koi-mail-agent-skill.mjs',
+  'root verify:koi-mail-agent-skill script is missing',
 )
 
 assert(skill.startsWith('---\n'), 'SKILL.md must start with YAML frontmatter')
-assert(skill.includes('name: lumina-mail-agent'), 'SKILL.md frontmatter name is wrong')
-assert(skill.includes('description: Use when Codex needs to operate Lumina Mail through the lumina-agent CLI or MCP tools'), 'SKILL.md description must mention CLI and MCP trigger')
+assert(skill.includes('name: koi-mail-agent'), 'SKILL.md frontmatter name is wrong')
+assert(skill.includes('description: Use when Codex needs to operate Koi Mail through the koi-agent CLI or MCP tools'), 'SKILL.md description must mention CLI and MCP trigger')
 assert(!skill.includes('TODO'), 'SKILL.md still contains TODO text')
 assert(skill.includes('references/cli.md'), 'SKILL.md must point to CLI reference')
 assert(skill.includes('references/mcp-tools.md'), 'SKILL.md must point to MCP tools reference')
@@ -31,21 +31,21 @@ assert(skill.includes('references/safety.md'), 'SKILL.md must point to safety re
 assert(skill.includes('requiresConfirmation'), 'SKILL.md must explain requiresConfirmation')
 assert(skill.includes('operationId'), 'SKILL.md must explain operationId')
 
-assert(openaiYaml.includes('display_name: "Lumina Mail Agent"'), 'openai.yaml display_name is wrong')
-assert(openaiYaml.includes('Use $lumina-mail-agent'), 'openai.yaml default_prompt must mention $lumina-mail-agent')
+assert(openaiYaml.includes('display_name: "Koi Mail Agent"'), 'openai.yaml display_name is wrong')
+assert(openaiYaml.includes('Use $koi-mail-agent'), 'openai.yaml default_prompt must mention $koi-mail-agent')
 
 for (const phrase of [
-  'npm install -g @lumina-mail/agent',
-  'lumina-agent status',
-  'lumina-agent login --url',
-  'lumina-agent reauthorize',
-  'lumina-agent mcp-config --format codex',
-  'lumina-agent mcp',
-  'lumina-agent token --show',
-  'lumina-agent attachments upload',
+  'npm install -g @koi-mail/agent',
+  'koi-agent status',
+  'koi-agent login --url',
+  'koi-agent reauthorize',
+  'koi-agent mcp-config --format codex',
+  'koi-agent mcp',
+  'koi-agent token --show',
+  'koi-agent attachments upload',
   '--attachment-id',
-  'LUMINA_AGENT_CONFIG',
-  'LUMINA_AGENT_TOKEN',
+  'KOI_AGENT_CONFIG',
+  'KOI_AGENT_TOKEN',
 ]) {
   assert(cli.includes(phrase), `cli.md missing ${phrase}`)
 }
@@ -67,7 +67,7 @@ for (const phrase of [
   'delete_message',
   'batch_messages',
   'draftAttachmentIds',
-  'lumina-agent attachments upload',
+  'koi-agent attachments upload',
   'requiresConfirmation',
   'operationId',
   'hasAttachment',
@@ -90,4 +90,4 @@ for (const phrase of [
   assert(safety.includes(phrase), `safety.md missing ${phrase}`)
 }
 
-console.log('lumina mail agent skill verification ok')
+console.log('koi mail agent skill verification ok')

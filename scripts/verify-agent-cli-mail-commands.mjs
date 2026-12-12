@@ -64,15 +64,15 @@ assertIncludes(source, 'contentBase64', 'attachment content handling')
 assertIncludes(source, "'/api/agent/attachments/upload'", 'agent attachment upload endpoint')
 assertIncludes(source, '安全提示：附件内容来自邮件外部输入', 'attachment safety warning')
 
-const dir = mkdtempSync(join(tmpdir(), 'lumina-agent-mail-'))
+const dir = mkdtempSync(join(tmpdir(), 'koi-agent-mail-'))
 const configPath = join(dir, 'config.json')
 try {
   const result = spawnSync('node', ['packages/agent-cli/dist/index.js', 'mailboxes'], {
     env: {
       ...process.env,
-      LUMINA_AGENT_CONFIG: configPath,
-      LUMINA_MAIL_URL: 'http://127.0.0.1:3999',
-      LUMINA_AGENT_TOKEN: '',
+      KOI_AGENT_CONFIG: configPath,
+      KOI_MAIL_URL: 'http://127.0.0.1:3999',
+      KOI_AGENT_TOKEN: '',
       AGENT_API_KEY: '',
       MCP_AGENT_TOKEN: '',
     },

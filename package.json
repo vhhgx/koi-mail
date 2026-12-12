@@ -1,16 +1,16 @@
 {
-  "name": "lumina-mail",
+  "name": "koi-mail",
   "version": "0.1.0",
   "description": "Self-hosted multi-account email client with AI assistant, mobile-first reading UX, and Agent/MCP platform.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/vhhgx/email.git"
+    "url": "https://github.com/vhhgx/koi-mail.git"
   },
   "type": "module",
   "private": true,
   "scripts": {
-    "agent": "tsx scripts/lumina-agent.ts",
+    "agent": "tsx scripts/koi-agent.ts",
     "build": "npm run build:split",
     "build:api": "tsc -p apps/api/tsconfig.json",
     "build:agent-cli": "tsc -p packages/agent-cli/tsconfig.json",
@@ -32,8 +32,8 @@
     "dev": "concurrently -n api,web -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "node scripts/dev-api.mjs",
     "dev:web": "vite --config apps/web/vite.config.ts --host 0.0.0.0",
-    "forward:gateway": "tsx scripts/lumina-forward-gateway.ts",
-    "inbound:smtp": "tsx scripts/lumina-inbound-smtp.ts",
+    "forward:gateway": "tsx scripts/koi-forward-gateway.ts",
+    "inbound:smtp": "tsx scripts/koi-inbound-smtp.ts",
     "mcp:stdio": "tsx scripts/mcp-stdio.ts",
     "postinstall": "prisma generate",
     "start": "node scripts/start-production.mjs",
@@ -46,7 +46,7 @@
     "verify:agent-cli-mail-runtime": "node scripts/verify-agent-cli-mail-runtime.mjs",
     "verify:agent-mcp-mail-runtime": "node scripts/verify-agent-mcp-mail-runtime.mjs",
     "verify:agent-mail-e2e": "node scripts/verify-agent-mcp-mail-runtime.mjs",
-    "verify:lumina-mail-agent-skill": "node scripts/verify-lumina-mail-agent-skill.mjs",
+    "verify:koi-mail-agent-skill": "node scripts/verify-koi-mail-agent-skill.mjs",
     "verify:operational-readiness": "node scripts/verify-operational-readiness.mjs",
     "verify:browser-operational": "node scripts/verify-browser-operational.mjs",
     "verify:sync-policy-runtime": "node scripts/verify-sync-policy-runtime.mjs",

@@ -24,8 +24,8 @@ export type UserLabelItem = {
   unreadCount: number
 }
 
-const MAILBOX_STATE_KEY = 'lumina-mailbox-state'
-const MAILBOX_CACHE_KEY = 'lumina-mailbox-cache-v1'
+const MAILBOX_STATE_KEY = 'koi-mailbox-state'
+const MAILBOX_CACHE_KEY = 'koi-mailbox-cache-v1'
 const MAILBOX_CACHE_VERSION = 1
 const MAILBOX_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const MAILBOX_CACHE_MAX_EMAILS = 120
@@ -143,8 +143,8 @@ export function clearMailboxClientCache() {
     // 缓存里含主题/发件人/摘要，登出必须清除，否则共享浏览器上下一用户会看到上一用户的邮件。
     localStorage.removeItem(MAILBOX_CACHE_KEY)
     localStorage.removeItem(MAILBOX_STATE_KEY)
-    sessionStorage.removeItem('lumina-reply-draft')
-    sessionStorage.removeItem('lumina-ai-draft')
+    sessionStorage.removeItem('koi-reply-draft')
+    sessionStorage.removeItem('koi-ai-draft')
   } catch {
     // Storage may be unavailable; nothing to clear.
   }
@@ -198,12 +198,12 @@ export function useMailbox() {
       ? route.query.label.trim()
       : null,
   )
-  const groupBySender = ref(import.meta.client ? localStorage.getItem('lumina:group-by-sender') === '1' : false)
+  const groupBySender = ref(import.meta.client ? localStorage.getItem('koi:group-by-sender') === '1' : false)
   const selectedSenderAddress = ref<string | null>(null)
   watch(groupBySender, (enabled) => {
     if (!enabled) selectedSenderAddress.value = null
     if (import.meta.client) {
-      try { localStorage.setItem('lumina:group-by-sender', enabled ? '1' : '0') } catch {}
+      try { localStorage.setItem('koi:group-by-sender', enabled ? '1' : '0') } catch {}
     }
   })
   const selectedAccountId = ref<string | null>(initialAccountId)
@@ -308,10 +308,10 @@ export function useMailbox() {
       || nextQuery.folder !== route.query.folder
       || nextQuery.label !== route.query.label
     ) {
-      const currentLayer = typeof window !== 'undefined' ? window.history.state?.luminaLayer : undefined
+      const currentLayer = typeof window !== 'undefined' ? window.history.state?.koiLayer : undefined
       void router.replace({
         query: nextQuery,
-        ...(currentLayer ? { state: { luminaLayer: currentLayer } } : {}),
+        ...(currentLayer ? { state: { koiLayer: currentLayer } } : {}),
       })
     }
   })
@@ -1248,12 +1248,12 @@ export function useMailbox() {
     if (typeof window !== 'undefined') {
       try {
         if (initialBodyText && initialBodyText.trim()) {
-          sessionStorage.setItem('lumina-reply-draft', JSON.stringify({
+          sessionStorage.setItem('koi-reply-draft', JSON.stringify({
             emailId: email.id,
             bodyText: initialBodyText,
           }))
         } else {
-          sessionStorage.removeItem('lumina-reply-draft')
+          sessionStorage.removeItem('koi-reply-draft')
         }
       } catch {}
     }

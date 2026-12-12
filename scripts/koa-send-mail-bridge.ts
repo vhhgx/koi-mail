@@ -16,7 +16,7 @@ try {
     data?: { code?: unknown; details?: unknown }
   } : null
   console.error(JSON.stringify({
-    luminaBridgeError: true,
+    koiBridgeError: true,
     status: typeof record?.status === 'number' ? record.status : typeof record?.statusCode === 'number' ? record.statusCode : 500,
     code: typeof record?.data?.code === 'string' ? record.data.code : 'BRIDGE_FAILED',
     message: error instanceof Error ? error.message : '发信失败',

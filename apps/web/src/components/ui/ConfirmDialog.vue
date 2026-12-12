@@ -38,7 +38,7 @@ onBeforeUnmount(() => {
         aria-modal="true"
         @click.self="respond(false)"
       >
-        <div class="w-full max-w-[400px] rounded-2xl border border-border bg-[var(--lumina-sheet)] p-5 shadow-[var(--lumina-shadow-modal)]">
+        <div class="w-full max-w-[400px] rounded-2xl border border-border bg-[var(--koi-sheet)] p-5 shadow-[var(--koi-shadow-modal)]">
           <div class="flex items-start gap-3">
             <div
               v-if="state.variant === 'destructive'"
@@ -59,7 +59,7 @@ onBeforeUnmount(() => {
           <div class="mt-5 flex items-center justify-end gap-2">
             <button
               type="button"
-              class="inline-flex h-8 items-center justify-center rounded-[9px] border border-border bg-[var(--lumina-sheet)] px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+              class="inline-flex h-8 items-center justify-center rounded-[9px] border border-border bg-[var(--koi-sheet)] px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
               @click="respond(false)"
             >
               {{ state.cancelText || '取消' }}

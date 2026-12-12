@@ -1573,8 +1573,8 @@ function buildRawMessage(account: Account, input: {
   inReplyTo?: string
   references?: string[]
 }, messageId?: string) {
-  const alternativeBoundary = `lumina-alt-${Date.now()}-${Math.random().toString(16).slice(2)}`
-  const mixedBoundary = `lumina-mixed-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  const alternativeBoundary = `koi-alt-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  const mixedBoundary = `koi-mixed-${Date.now()}-${Math.random().toString(16).slice(2)}`
   const from = formatAddressHeader(account.email, account.displayName || undefined)
   const safeMessageId = messageId ? sanitizeMessageId(messageId) : ''
   const hasAttachments = Boolean(input.attachments?.length)

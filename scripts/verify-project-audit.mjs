@@ -27,7 +27,7 @@ const dataTransfer = read('server/utils/data-transfer.ts')
 const editor = read('apps/web/src/components/compose/RichTextEditor.vue')
 const mailBody = read('apps/web/src/components/mail/MailBody.vue')
 const sidebar = read('apps/web/src/components/mail/MailSidebar.vue')
-const nginx = read('deploy/nginx/lumina-mail.conf')
+const nginx = read('deploy/nginx/koi-mail.conf')
 
 // H2/H6：AI 与退订出站请求必须走统一的 DNS pinning + 私网拦截
 assert(urlSafety.includes('export async function safeHttpRequest'), 'url-safety must export safeHttpRequest')
@@ -118,7 +118,7 @@ assert(api.includes('readAttachmentContentById(attachment.id)'), 'package builde
 
 // M12 复核：缓存绑定用户 + 清理 AI 草稿
 assert(mailbox.includes('ownerUserId'), 'mailbox cache must be bound to the user')
-assert(mailbox.includes("sessionStorage.removeItem('lumina-ai-draft')"), 'logout must clear the AI draft too')
+assert(mailbox.includes("sessionStorage.removeItem('koi-ai-draft')"), 'logout must clear the AI draft too')
 
 // M15 复核：分类下推 SQL
 assert(api.includes('function attachmentCategoryWhere'), 'attachment category must be pushed into SQL')

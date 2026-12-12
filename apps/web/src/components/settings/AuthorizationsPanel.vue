@@ -114,15 +114,15 @@ function sourceClass(source: PermissionSource) {
           <span class="ml-1 tabular-nums text-muted-foreground">{{ accounts.length }}</span>
         </button>
       </div>
-      <button type="button" class="mb-2 h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium hover:bg-black/[0.035] dark:hover:bg-white/[0.05]" @click="refresh()">
+      <button type="button" class="mb-2 h-8 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs font-medium hover:bg-black/[0.035] dark:hover:bg-white/[0.05]" @click="refresh()">
         刷新
       </button>
     </div>
 
-    <div v-if="pending" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
+    <div v-if="pending" class="koi-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
 
     <div v-else-if="activeView === 'users'" class="grid gap-4">
-      <div v-for="item in users" :key="item.user.id" class="lumina-inset-group overflow-hidden rounded-[13px]">
+      <div v-for="item in users" :key="item.user.id" class="koi-inset-group overflow-hidden rounded-[13px]">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-4 py-3">
           <div class="flex min-w-0 items-center gap-2">
             <span class="text-[13.5px] font-medium text-foreground">{{ item.user.displayName || item.user.email }}</span>
@@ -164,7 +164,7 @@ function sourceClass(source: PermissionSource) {
     </div>
 
     <div v-else class="grid gap-4">
-      <div v-for="item in accounts" :key="item.account.id" class="lumina-inset-group overflow-hidden rounded-[13px]">
+      <div v-for="item in accounts" :key="item.account.id" class="koi-inset-group overflow-hidden rounded-[13px]">
         <div class="flex items-center justify-between gap-2 border-b border-border/60 px-4 py-3">
           <div class="text-[13.5px] font-medium text-foreground">{{ item.account.email }}</div>
           <span class="text-xs text-muted-foreground">{{ item.account.provider }}</span>
@@ -175,7 +175,7 @@ function sourceClass(source: PermissionSource) {
             <div class="mb-2 text-xs font-medium text-muted-foreground">成员访问 ({{ item.users.length }})</div>
             <div v-if="!item.users.length" class="text-xs text-muted-foreground">暂无成员可访问</div>
             <div v-else class="grid gap-2">
-              <div v-for="access in item.users" :key="access.user.id" class="flex items-center justify-between gap-2 rounded-lg bg-[var(--lumina-sheet)] px-3 py-2 text-xs">
+              <div v-for="access in item.users" :key="access.user.id" class="flex items-center justify-between gap-2 rounded-lg bg-[var(--koi-sheet)] px-3 py-2 text-xs">
                 <span class="truncate font-medium text-foreground">{{ access.user.displayName || access.user.email }}</span>
                 <span class="shrink-0 rounded-full px-2 py-0.5 text-[10.5px]" :class="permissionClass(access.effective)">{{ permissionText(access.effective) }}</span>
               </div>
@@ -186,7 +186,7 @@ function sourceClass(source: PermissionSource) {
             <div class="mb-2 text-xs font-medium text-muted-foreground">用户组授权 ({{ item.groups.length }})</div>
             <div v-if="!item.groups.length" class="text-xs text-muted-foreground">暂无用户组授权</div>
             <div v-else class="grid gap-2">
-              <div v-for="group in item.groups" :key="group.group.id" class="flex items-center justify-between gap-2 rounded-lg bg-[var(--lumina-sheet)] px-3 py-2 text-xs">
+              <div v-for="group in item.groups" :key="group.group.id" class="flex items-center justify-between gap-2 rounded-lg bg-[var(--koi-sheet)] px-3 py-2 text-xs">
                 <span class="truncate font-medium text-foreground">{{ group.group.name }} ({{ group.members.length }})</span>
                 <span class="shrink-0 rounded-full px-2 py-0.5 text-[10.5px]" :class="permissionClass(group.permission)">{{ permissionText(group.permission) }}</span>
               </div>

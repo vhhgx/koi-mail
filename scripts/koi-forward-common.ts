@@ -18,14 +18,14 @@ export type ForwardResult = {
 }
 
 export function readForwardOptions(values: Map<string, string>, env: NodeJS.ProcessEnv): ForwardOptions {
-  const url = values.get('url') ?? env.LUMINA_FORWARD_WEBHOOK_URL ?? ''
-  const targetAccountId = values.get('target-account-id') ?? env.LUMINA_FORWARD_TARGET_ACCOUNT_ID ?? ''
-  const secret = values.get('secret') ?? env.LUMINA_FORWARD_WEBHOOK_SECRET ?? ''
-  const timeoutMs = Number(values.get('timeout-ms') ?? env.LUMINA_FORWARD_TIMEOUT_MS ?? 15_000)
+  const url = values.get('url') ?? env.KOI_FORWARD_WEBHOOK_URL ?? ''
+  const targetAccountId = values.get('target-account-id') ?? env.KOI_FORWARD_TARGET_ACCOUNT_ID ?? ''
+  const secret = values.get('secret') ?? env.KOI_FORWARD_WEBHOOK_SECRET ?? ''
+  const timeoutMs = Number(values.get('timeout-ms') ?? env.KOI_FORWARD_TIMEOUT_MS ?? 15_000)
 
-  if (!url) throw new Error('缺少 --url 或 LUMINA_FORWARD_WEBHOOK_URL')
-  if (!targetAccountId) throw new Error('缺少 --target-account-id 或 LUMINA_FORWARD_TARGET_ACCOUNT_ID')
-  if (!secret || secret.length < 24) throw new Error('缺少足够长的 --secret 或 LUMINA_FORWARD_WEBHOOK_SECRET')
+  if (!url) throw new Error('缺少 --url 或 KOI_FORWARD_WEBHOOK_URL')
+  if (!targetAccountId) throw new Error('缺少 --target-account-id 或 KOI_FORWARD_TARGET_ACCOUNT_ID')
+  if (!secret || secret.length < 24) throw new Error('缺少足够长的 --secret 或 KOI_FORWARD_WEBHOOK_SECRET')
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120_000) {
     throw new Error('--timeout-ms 必须在 1000 到 120000 之间')
   }
@@ -34,10 +34,10 @@ export function readForwardOptions(values: Map<string, string>, env: NodeJS.Proc
     url,
     targetAccountId,
     secret,
-    sourceProvider: values.get('source-provider') ?? env.LUMINA_FORWARD_SOURCE_PROVIDER ?? 'service-provider-forward',
-    sourceMailbox: values.get('source-mailbox') ?? env.LUMINA_FORWARD_SOURCE_MAILBOX ?? null,
-    originalRecipient: values.get('original-recipient') ?? env.LUMINA_FORWARD_ORIGINAL_RECIPIENT ?? null,
-    externalId: values.get('external-id') ?? env.LUMINA_FORWARD_EXTERNAL_ID ?? null,
+    sourceProvider: values.get('source-provider') ?? env.KOI_FORWARD_SOURCE_PROVIDER ?? 'service-provider-forward',
+    sourceMailbox: values.get('source-mailbox') ?? env.KOI_FORWARD_SOURCE_MAILBOX ?? null,
+    originalRecipient: values.get('original-recipient') ?? env.KOI_FORWARD_ORIGINAL_RECIPIENT ?? null,
+    externalId: values.get('external-id') ?? env.KOI_FORWARD_EXTERNAL_ID ?? null,
     timeoutMs,
   }
 }
@@ -88,15 +88,15 @@ export async function submitForwardWebhookBody(body: string, options: ForwardOpt
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-lumina-forward-timestamp': timestamp,
-        'x-lumina-forward-signature': `sha256=${signature}`,
+        'x-koi-forward-timestamp': timestamp,
+        'x-koi-forward-signature': `sha256=${signature}`,
       },
       body,
       signal: controller.signal,
     })
     const text = await response.text()
     if (!response.ok) {
-      throw new Error(`Lumina 转发 webhook 返回 HTTP ${response.status}: ${text}`)
+      throw new Error(`Koi 转发 webhook 返回 HTTP ${response.status}: ${text}`)
     }
     return { status: response.status, text }
   } finally {

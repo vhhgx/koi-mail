@@ -24,10 +24,10 @@ function createPrismaClient() {
   })
 }
 
-type LuminaPrismaClient = ReturnType<typeof createPrismaClient>
+type KoiPrismaClient = ReturnType<typeof createPrismaClient>
 
 const globalForPrisma = globalThis as unknown as {
-  prisma?: LuminaPrismaClient
+  prisma?: KoiPrismaClient
   prismaInitialization?: Promise<void>
 }
 

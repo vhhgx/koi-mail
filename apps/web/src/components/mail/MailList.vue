@@ -224,7 +224,7 @@ const showFilters = ref(false)
 const showBatchAgentDrawer = ref(false)
 
 type MailListDensity = 'comfortable' | 'compact'
-const DENSITY_STORAGE_KEY = 'lumina:mail-list-density'
+const DENSITY_STORAGE_KEY = 'koi:mail-list-density'
 const listDensity = ref<MailListDensity>(
   typeof window !== 'undefined' && localStorage.getItem(DENSITY_STORAGE_KEY) === 'compact'
     ? 'compact'
@@ -385,7 +385,7 @@ const contextMenu = ref<{ x: number; y: number; email: EmailListItem } | null>(n
 const contextNewRuleName = ref('')
 const contextTranslateExpanded = ref(false)
 const CONTEXT_TRANSLATE_LANGS = ['简体中文', '繁體中文', 'English', '日本語', '한국어', 'Français', 'Deutsch', 'Español']
-const SENDER_TRANSLATE_STORAGE_KEY = 'lumina:sender-translate-langs'
+const SENDER_TRANSLATE_STORAGE_KEY = 'koi:sender-translate-langs'
 
 function getRememberedSenderTranslateLang(fromAddress?: string | null): string {
   if (!fromAddress || typeof window === 'undefined') return ''
@@ -408,7 +408,7 @@ function triggerContextTranslate(email: EmailListItem, lang: string) {
     }
   }
   emit('selectEmail', email)
-  window.dispatchEvent(new CustomEvent('lumina:trigger-translate', {
+  window.dispatchEvent(new CustomEvent('koi:trigger-translate', {
     detail: { emailId: email.id, targetLanguage: lang },
   }))
   showToast(`已记住该发件人默认翻译为「${lang}」`, { type: 'success' })
@@ -417,7 +417,7 @@ function triggerContextTranslate(email: EmailListItem, lang: string) {
 
 function getZoomScale(): number {
   if (typeof window === 'undefined') return 1
-  const raw = getComputedStyle(document.documentElement).getPropertyValue('--lumina-font-scale').trim()
+  const raw = getComputedStyle(document.documentElement).getPropertyValue('--koi-font-scale').trim()
   const parsed = Number.parseFloat(raw)
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1
 }
@@ -503,12 +503,12 @@ function handleGlobalKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   void loadRollupRules()
-  window.addEventListener('lumina:rollup-rules-updated', handleExternalRollupSync)
+  window.addEventListener('koi:rollup-rules-updated', handleExternalRollupSync)
   window.addEventListener('keydown', handleGlobalKeydown)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('lumina:rollup-rules-updated', handleExternalRollupSync)
+  window.removeEventListener('koi:rollup-rules-updated', handleExternalRollupSync)
   window.removeEventListener('keydown', handleGlobalKeydown)
 })
 
@@ -682,7 +682,7 @@ function cleanSenderSnippet(snippet?: string | null) {
 </script>
 
 <template>
-  <section class="lumina-stream relative flex h-full min-h-0 w-full flex-col overflow-hidden lg:w-[356px] lg:shrink-0 lg:rounded-2xl">
+  <section class="koi-stream relative flex h-full min-h-0 w-full flex-col overflow-hidden lg:w-[356px] lg:shrink-0 lg:rounded-2xl">
     <!-- Stream Header -->
     <div class="shrink-0 px-4 pb-2.5 pt-3.5">
       <div class="mb-3 flex items-center justify-between gap-2">
@@ -798,7 +798,7 @@ function cleanSenderSnippet(snippet?: string | null) {
           ref="searchEl"
           v-model="searchInput"
           type="text"
-          class="h-[34px] w-full rounded-[10px] border border-transparent bg-black/[0.045] pl-8 pr-8 text-[12.5px] text-foreground placeholder:text-muted-foreground transition-all focus:border-border focus:bg-[var(--lumina-sheet)] focus:shadow-sm focus:outline-none dark:bg-white/[0.055]"
+          class="h-[34px] w-full rounded-[10px] border border-transparent bg-black/[0.045] pl-8 pr-8 text-[12.5px] text-foreground placeholder:text-muted-foreground transition-all focus:border-border focus:bg-[var(--koi-sheet)] focus:shadow-sm focus:outline-none dark:bg-white/[0.055]"
           placeholder="搜索邮件..."
         >
         <button
@@ -856,7 +856,7 @@ function cleanSenderSnippet(snippet?: string | null) {
     <!-- Inline Expandable Filter Panel (No awkward overlay clipping) -->
     <form
       v-if="showFilters"
-      class="mx-3 mb-2 grid shrink-0 gap-2.5 rounded-xl border border-border bg-[var(--lumina-sheet)] p-3 shadow-sm"
+      class="mx-3 mb-2 grid shrink-0 gap-2.5 rounded-xl border border-border bg-[var(--koi-sheet)] p-3 shadow-sm"
       @submit.prevent="applyFilterDraft"
     >
       <div class="flex items-center justify-between text-xs font-semibold">
@@ -1018,7 +1018,7 @@ function cleanSenderSnippet(snippet?: string | null) {
     <!-- Sender Drill-in Bar -->
     <div
       v-if="props.groupBySender && props.selectedSenderAddress"
-      class="flex shrink-0 items-center justify-between gap-2 border-y border-border/60 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2"
+      class="flex shrink-0 items-center justify-between gap-2 border-y border-border/60 bg-[var(--koi-sheet-subtle)] px-3.5 py-2"
     >
       <button
         type="button"
@@ -1030,7 +1030,7 @@ function cleanSenderSnippet(snippet?: string | null) {
       </button>
       <button
         type="button"
-        class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border/80 bg-[var(--lumina-sheet)] px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-black/[0.03]"
+        class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border/80 bg-[var(--koi-sheet)] px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-black/[0.03]"
         @click="emit('aiDigestSender', {
           fromAddress: props.selectedSenderAddress,
           fromName: props.senderGroups?.find((s) => s.fromAddress.toLowerCase() === props.selectedSenderAddress?.toLowerCase())?.fromName ?? null,
@@ -1203,13 +1203,13 @@ function cleanSenderSnippet(snippet?: string | null) {
                 </div>
               </div>
 
-              <div v-if="expandedRollupIds.has(entry.rule.id)" class="border-t border-border/60 bg-[var(--lumina-sheet)]/70 p-1">
+              <div v-if="expandedRollupIds.has(entry.rule.id)" class="border-t border-border/60 bg-[var(--koi-sheet)]/70 p-1">
                 <button
                   v-for="email in entry.emails"
                   :key="email.id"
                   type="button"
                   class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors"
-                  :class="selectedEmailId === email.id ? 'lumina-row-selected' : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'"
+                  :class="selectedEmailId === email.id ? 'koi-row-selected' : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'"
                   @click="$emit('selectEmail', email)"
                   @contextmenu.prevent="openEmailContextMenu($event, email)"
                 >
@@ -1238,7 +1238,7 @@ function cleanSenderSnippet(snippet?: string | null) {
               v-else
               class="mail-card group relative cursor-pointer rounded-xl text-left outline-none transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
               :class="[
-                selectedEmailId === entry.email.id ? 'lumina-row-selected' : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]',
+                selectedEmailId === entry.email.id ? 'koi-row-selected' : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]',
                 listDensity === 'compact' ? 'px-3.5 py-2.5' : 'px-3.5 py-3',
               ]"
               role="button"
@@ -1256,7 +1256,7 @@ function cleanSenderSnippet(snippet?: string | null) {
                 :class="[
                   props.selectedBatchEmailIds.has(entry.email.id)
                     ? 'border-primary bg-primary text-primary-foreground'
-                    : 'hidden border-border/90 bg-[var(--lumina-sheet)] text-transparent group-hover:flex',
+                    : 'hidden border-border/90 bg-[var(--koi-sheet)] text-transparent group-hover:flex',
                 ]"
                 aria-label="选择邮件"
                 @click.stop="$emit('toggleBatchEmail', entry.email)"
@@ -1327,7 +1327,7 @@ function cleanSenderSnippet(snippet?: string | null) {
             </div>
 
             <!-- Frosted Glass Hover Quick Actions -->
-            <div class="lumina-glass-pill absolute right-2.5 top-2 hidden items-center gap-0.5 rounded-[9px] p-0.5 group-hover:flex">
+            <div class="koi-glass-pill absolute right-2.5 top-2 hidden items-center gap-0.5 rounded-[9px] p-0.5 group-hover:flex">
               <AppTooltip :content="entry.email.isFlagged ? '取消星标' : '标为星标'">
                 <button
                   type="button"
@@ -1386,7 +1386,7 @@ function cleanSenderSnippet(snippet?: string | null) {
             <button
               v-else-if="props.hasMoreEmails"
               type="button"
-              class="rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-3 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              class="rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-3 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
               @click="emit('loadMore')"
             >
               加载更多邮件
@@ -1408,7 +1408,7 @@ function cleanSenderSnippet(snippet?: string | null) {
       <!-- Expandable Agent Batch Drawer -->
       <div
         v-if="showBatchAgentDrawer && props.dedicatedAgentAccounts.length"
-        class="pointer-events-auto grid w-full gap-2 rounded-xl border border-border bg-[var(--lumina-sheet)] p-3 shadow-[var(--lumina-shadow-float)]"
+        class="pointer-events-auto grid w-full gap-2 rounded-xl border border-border bg-[var(--koi-sheet)] p-3 shadow-[var(--koi-shadow-float)]"
       >
         <div class="flex items-center justify-between text-xs font-medium">
           <span>批量工单与分派</span>
@@ -1455,7 +1455,7 @@ function cleanSenderSnippet(snippet?: string | null) {
       </div>
 
       <!-- Compact Dark Pill -->
-      <div class="pointer-events-auto flex max-w-full items-center gap-1 rounded-full bg-primary px-3 py-1.5 text-xs text-primary-foreground shadow-[var(--lumina-shadow-float)]">
+      <div class="pointer-events-auto flex max-w-full items-center gap-1 rounded-full bg-primary px-3 py-1.5 text-xs text-primary-foreground shadow-[var(--koi-shadow-float)]">
         <span class="mr-1 shrink-0 font-medium tabular-nums">已选 {{ props.selectedBatchEmailIds.size }}</span>
         <button type="button" class="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11.5px] text-amber-300 opacity-95 hover:bg-white/15 dark:text-amber-600 dark:hover:bg-black/10" @click="$emit('aiDigestSelection')">
           <Sparkles class="size-3" />
@@ -1493,7 +1493,7 @@ function cleanSenderSnippet(snippet?: string | null) {
         @contextmenu.prevent="closeContextMenu"
       >
         <div
-          class="fixed w-[248px] rounded-2xl border border-border bg-[var(--lumina-sheet)] p-2 shadow-[var(--lumina-shadow-float)]"
+          class="fixed w-[248px] rounded-2xl border border-border bg-[var(--koi-sheet)] p-2 shadow-[var(--koi-shadow-float)]"
           :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
           @click.stop
         >
@@ -1543,7 +1543,7 @@ function cleanSenderSnippet(snippet?: string | null) {
                 class="rounded-md border px-2 py-0.5 text-[11px] transition-colors"
                 :class="getRememberedSenderTranslateLang(contextMenu.email.fromAddress) === lang
                   ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
-                  : 'border-border/75 bg-[var(--lumina-sheet)] text-foreground hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'"
+                  : 'border-border/75 bg-[var(--koi-sheet)] text-foreground hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'"
                 @click="triggerContextTranslate(contextMenu.email, lang)"
               >
                 {{ lang }}
@@ -1595,7 +1595,7 @@ function cleanSenderSnippet(snippet?: string | null) {
                 v-model="contextNewRuleName"
                 type="text"
                 placeholder="新建规则名..."
-                class="h-7 min-w-0 flex-1 rounded-lg border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2 text-[11px] text-foreground outline-none focus:border-foreground/40"
+                class="h-7 min-w-0 flex-1 rounded-lg border border-border/75 bg-[var(--koi-sheet-subtle)] px-2 text-[11px] text-foreground outline-none focus:border-foreground/40"
                 @keydown.enter.prevent="createRollupRuleForEmail(contextMenu.email)"
               >
               <button

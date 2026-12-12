@@ -35,7 +35,7 @@ async function main() {
       if (!detail.email.remoteImages?.length) {
         throw new Error('Remote image metadata is missing')
       }
-      if (!detail.email.bodyHtml?.includes('data-lumina-blocked-image="true"')) {
+      if (!detail.email.bodyHtml?.includes('data-koi-blocked-image="true"')) {
         throw new Error('Remote image was not blocked by default')
       }
       if (detail.email.bodyHtml?.includes('/api/images/proxy')) {
@@ -161,7 +161,7 @@ async function request(path, options = {}) {
     headers: {
       ...(options.cookie ? { cookie: options.cookie } : {}),
       ...(options.body ? { 'content-type': 'application/json' } : {}),
-      ...(['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase()) ? { 'x-lumina-action': 'true' } : {}),
+      ...(['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase()) ? { 'x-koi-action': 'true' } : {}),
     },
     body: options.body,
   })

@@ -48,7 +48,7 @@ function applyCustomFont() {
     <!-- 1. Font Family -->
     <div class="grid gap-2">
       <div class="px-1 text-xs font-medium text-muted-foreground">界面与阅读字体</div>
-      <div class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+      <div class="koi-inset-group grid gap-4 rounded-[13px] p-4">
         <div class="grid gap-2 sm:grid-cols-2">
           <button
             v-for="preset in FONT_PRESET_OPTIONS"
@@ -57,7 +57,7 @@ function applyCustomFont() {
             class="flex items-start justify-between gap-2 rounded-[11px] border p-3 text-left transition-all"
             :class="preferredFont === preset.value
               ? 'border-primary bg-primary/[0.06] text-foreground shadow-xs dark:bg-primary/[0.12]'
-              : 'border-border/70 bg-[var(--lumina-sheet)] text-muted-foreground hover:border-foreground/25 hover:text-foreground'"
+              : 'border-border/70 bg-[var(--koi-sheet)] text-muted-foreground hover:border-foreground/25 hover:text-foreground'"
             @click="setPreferredFont(preset.value)"
           >
             <div class="min-w-0">
@@ -81,7 +81,7 @@ function applyCustomFont() {
           <div class="flex items-center gap-2">
             <Input
               v-model="customFontInput"
-              class="h-9 flex-1 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+              class="h-9 flex-1 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
               placeholder="输入本机已安装字体名，如 PingFang SC、MiSans、HarmonyOS Sans SC"
               @keydown.enter="applyCustomFont"
             />
@@ -96,13 +96,13 @@ function applyCustomFont() {
         </div>
 
         <!-- Live Typography Preview -->
-        <div class="rounded-[10px] border border-border/60 bg-[var(--lumina-sheet)] p-3.5">
+        <div class="rounded-[10px] border border-border/60 bg-[var(--koi-sheet)] p-3.5">
           <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
             <span>排版实时预览</span>
             <span class="tabular-nums">2026-12-09 14:20 · 284 封未读</span>
           </div>
           <div class="font-puhuiti mt-1.5 text-[16px] font-semibold text-foreground">
-            Lumina Mail 多邮箱工作台 · 2026 Q4 季度项目同步
+            Koi Mail 多邮箱工作台 · 2026 Q4 季度项目同步
           </div>
           <p class="mt-1 text-[13.5px] leading-relaxed text-muted-foreground">
             非代码英文与数字默认走 D-DIN，中文使用阿里巴巴普惠体 3.0，全局字号与邮件正文同步放大。
@@ -122,7 +122,7 @@ function applyCustomFont() {
           {{ activeFontSizeOption.id === '100' ? '标准（100%）' : activeFontSizeOption.label }}
         </span>
       </div>
-      <div class="lumina-inset-group grid gap-3.5 rounded-[13px] px-4 py-4">
+      <div class="koi-inset-group grid gap-3.5 rounded-[13px] px-4 py-4">
         <div class="flex items-center gap-3">
           <span class="shrink-0 text-[12px] font-medium text-muted-foreground select-none">A</span>
           <div class="relative flex flex-1 items-center py-2">
@@ -188,7 +188,7 @@ function applyCustomFont() {
         <Smartphone class="size-3.5" />
         <span>移动端阅读交互</span>
       </div>
-      <div class="lumina-inset-group rounded-[13px] px-4 py-3.5">
+      <div class="koi-inset-group rounded-[13px] px-4 py-3.5">
         <div class="flex items-center justify-between gap-3">
           <span class="text-[13px] font-medium text-foreground">上下滑动切换上一封 / 下一封</span>
           <button

@@ -59,7 +59,7 @@ const linkUrl = ref('')
 const linkError = ref('')
 const previewMode = ref<'edit' | 'html' | 'text'>('edit')
 const previewHtml = computed(() => DOMPurify.sanitize(bodyHtml.value || textToHtml(bodyText.value), {
-  ADD_ATTR: ['target', 'rel', 'data-lumina-blocked-image'],
+  ADD_ATTR: ['target', 'rel', 'data-koi-blocked-image'],
   FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form'],
 }))
 const previewText = computed(() => bodyText.value || htmlToPlainText(bodyHtml.value))

@@ -217,7 +217,7 @@ async function seedRuntimeData(prisma, token) {
   return { account, root, reply, other, attachment, agent }
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'lumina-agent-mcp-runtime-'))
+const dir = mkdtempSync(join(tmpdir(), 'koi-agent-mcp-runtime-'))
 const dbPath = join(dir, 'runtime.db')
 const databaseUrl = `file:${dbPath}`
 const token = 'lm_runtime_verifier_token'
@@ -428,9 +428,9 @@ try {
   execFileSync('npm', ['run', 'build:agent-cli'], { stdio: 'ignore' })
   const cliEnv = {
     ...process.env,
-    LUMINA_AGENT_CONFIG: join(dir, 'agent-config.json'),
-    LUMINA_MAIL_URL: baseUrl,
-    LUMINA_AGENT_TOKEN: token,
+    KOI_AGENT_CONFIG: join(dir, 'agent-config.json'),
+    KOI_MAIL_URL: baseUrl,
+    KOI_AGENT_TOKEN: token,
     AGENT_API_KEY: '',
     MCP_AGENT_TOKEN: '',
   }
@@ -486,13 +486,13 @@ try {
   assert(cliDraft.draft.attachments?.some((attachment) => attachment.id === cliUploaded.attachment.id), 'CLI draft create did not attach uploaded attachment id')
 
   const cliSend = runCli(['send', '--to', 'send-cli@example.com', '--subject', 'Runtime CLI send', '--text', 'CLI send body', '--attachment-id', cliUploaded.attachment.id], cliEnv)
-  assert(cliSend.includes('需要在 Lumina Mail 中确认') && cliSend.includes('operationId'), 'CLI send output missing confirmation')
+  assert(cliSend.includes('需要在 Koi Mail 中确认') && cliSend.includes('operationId'), 'CLI send output missing confirmation')
 
   const cliReply = runCli(['reply', seeded.root.id, '--text', 'CLI reply body'], cliEnv)
-  assert(cliReply.includes('需要在 Lumina Mail 中确认') && cliReply.includes('operationId'), 'CLI reply output missing confirmation')
+  assert(cliReply.includes('需要在 Koi Mail 中确认') && cliReply.includes('operationId'), 'CLI reply output missing confirmation')
 
   const cliBatch = runCli(['batch', '--action', 'archive', seeded.root.id, seeded.reply.id], cliEnv)
-  assert(cliBatch.includes('需要在 Lumina Mail 中确认') && cliBatch.includes('operationId'), 'CLI batch output missing confirmation')
+  assert(cliBatch.includes('需要在 Koi Mail 中确认') && cliBatch.includes('operationId'), 'CLI batch output missing confirmation')
 
   console.log('agent mcp mail runtime verification ok')
 } finally {

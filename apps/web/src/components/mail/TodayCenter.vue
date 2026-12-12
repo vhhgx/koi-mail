@@ -133,7 +133,7 @@ type StoredBriefing = {
   result: WorkbenchBriefingResult
 }
 
-const BRIEFING_STORAGE_KEY = 'lumina:workbench-ai-briefing'
+const BRIEFING_STORAGE_KEY = 'koi:workbench-ai-briefing'
 
 function loadStoredBriefing(): StoredBriefing | null {
   if (typeof window === 'undefined') return null
@@ -561,7 +561,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="lumina-sheet flex h-full min-h-0 flex-1 flex-col overflow-hidden lg:rounded-2xl">
+  <section class="koi-sheet flex h-full min-h-0 flex-1 flex-col overflow-hidden lg:rounded-2xl">
     <header class="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-4 py-3.5 lg:px-6">
       <div class="flex min-w-0 items-center gap-2.5">
         <button
@@ -590,7 +590,7 @@ onMounted(() => {
         </button>
         <button
           type="button"
-          class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+          class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--koi-sheet)] px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
           :disabled="isLoading"
           @click="loadToday"
         >
@@ -609,19 +609,19 @@ onMounted(() => {
       <div v-else class="mx-auto flex max-w-5xl flex-col gap-5">
         <!-- Quick Stats -->
         <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-          <div class="lumina-inset-group rounded-xl p-3">
+          <div class="koi-inset-group rounded-xl p-3">
             <div class="text-[11px] text-muted-foreground">新邮件</div>
             <div class="mt-1 text-xl font-semibold tabular-nums text-foreground">{{ data.stats.newCount }}</div>
           </div>
-          <div class="lumina-inset-group rounded-xl p-3">
+          <div class="koi-inset-group rounded-xl p-3">
             <div class="text-[11px] text-muted-foreground">未完成待办</div>
             <div class="mt-1 text-xl font-semibold tabular-nums text-foreground">{{ pendingTaskTotal }}</div>
           </div>
-          <div class="lumina-inset-group rounded-xl p-3">
+          <div class="koi-inset-group rounded-xl p-3">
             <div class="text-[11px] text-muted-foreground">邮件日程</div>
             <div class="mt-1 text-xl font-semibold tabular-nums text-foreground">{{ allEvents.length }}</div>
           </div>
-          <div class="lumina-inset-group rounded-xl p-3">
+          <div class="koi-inset-group rounded-xl p-3">
             <div class="text-[11px] text-muted-foreground">近 1 小时验证码</div>
             <div class="mt-1 text-xl font-semibold tabular-nums text-foreground">{{ data.stats.codeCount }}</div>
           </div>
@@ -630,7 +630,7 @@ onMounted(() => {
         <!-- Persistent AI Work Review Briefing Card -->
         <div
           v-if="showBriefingPanel"
-          class="lumina-inset-group overflow-hidden rounded-2xl border border-amber-500/20"
+          class="koi-inset-group overflow-hidden rounded-2xl border border-amber-500/20"
         >
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-amber-500/[0.04] px-3.5 py-2.5">
             <div class="flex min-w-0 items-center gap-2">
@@ -683,7 +683,7 @@ onMounted(() => {
           <div v-if="!briefingCollapsed" class="space-y-3 p-3.5">
             <!-- Controls -->
             <div class="flex flex-wrap items-center gap-2">
-              <div class="flex items-center gap-0.5 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] p-0.5">
+              <div class="flex items-center gap-0.5 rounded-lg border border-border/70 bg-[var(--koi-sheet)] p-0.5">
                 <button
                   v-for="opt in [{ id: 'today', label: '今日' }, { id: 'week', label: '近 7 天' }, { id: 'month', label: '近 30 天' }] as const"
                   :key="opt.id"
@@ -699,7 +699,7 @@ onMounted(() => {
                 v-model="briefingFocus"
                 type="text"
                 placeholder="可选：聚焦某主题或客户（如：报价、上线）..."
-                class="h-7 min-w-[160px] flex-1 rounded-lg border border-border/75 bg-[var(--lumina-sheet)] px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/35 focus:outline-none"
+                class="h-7 min-w-[160px] flex-1 rounded-lg border border-border/75 bg-[var(--koi-sheet)] px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/35 focus:outline-none"
                 @keydown.enter.prevent="runWorkbenchBriefing"
               >
               <button
@@ -727,7 +727,7 @@ onMounted(() => {
             </div>
 
             <div v-else-if="storedBriefing" class="space-y-3 text-xs">
-              <div class="rounded-xl bg-[var(--lumina-sheet)] p-3 leading-relaxed text-foreground/95">
+              <div class="rounded-xl bg-[var(--koi-sheet)] p-3 leading-relaxed text-foreground/95">
                 {{ storedBriefing.result.overview }}
               </div>
 
@@ -742,7 +742,7 @@ onMounted(() => {
               </div>
 
               <div class="grid gap-3 md:grid-cols-2">
-                <div v-if="storedBriefing.result.keyPoints?.length" class="rounded-xl bg-[var(--lumina-sheet)] p-3">
+                <div v-if="storedBriefing.result.keyPoints?.length" class="rounded-xl bg-[var(--koi-sheet)] p-3">
                   <div class="mb-1.5 font-semibold text-foreground">关键进展</div>
                   <div class="space-y-2">
                     <div v-for="(pt, idx) in storedBriefing.result.keyPoints" :key="idx">
@@ -752,13 +752,13 @@ onMounted(() => {
                   </div>
                 </div>
 
-                <div v-if="storedBriefing.result.checklist?.length" class="rounded-xl bg-[var(--lumina-sheet)] p-3">
+                <div v-if="storedBriefing.result.checklist?.length" class="rounded-xl bg-[var(--koi-sheet)] p-3">
                   <div class="mb-1.5 font-semibold text-foreground">建议跟进事项</div>
                   <div class="space-y-1.5">
                     <div
                       v-for="(item, idx) in storedBriefing.result.checklist"
                       :key="idx"
-                      class="flex items-start justify-between gap-2 rounded-lg bg-[var(--lumina-sheet-subtle)] px-2.5 py-1.5"
+                      class="flex items-start justify-between gap-2 rounded-lg bg-[var(--koi-sheet-subtle)] px-2.5 py-1.5"
                     >
                       <div class="min-w-0 flex-1">
                         <div class="text-foreground">{{ item.text }}</div>
@@ -770,7 +770,7 @@ onMounted(() => {
                       </div>
                       <button
                         type="button"
-                        class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border/75 bg-[var(--lumina-sheet)] px-2 text-[10.5px] font-medium text-foreground transition-colors hover:bg-black/[0.05] disabled:opacity-50 dark:hover:bg-white/[0.08]"
+                        class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border/75 bg-[var(--koi-sheet)] px-2 text-[10.5px] font-medium text-foreground transition-colors hover:bg-black/[0.05] disabled:opacity-50 dark:hover:bg-white/[0.08]"
                         :disabled="importedChecklistIndexes.has(idx)"
                         @click="importChecklistItemToTasks(item, idx)"
                       >
@@ -829,7 +829,7 @@ onMounted(() => {
                   <AppTooltip content="复制后删除此验证码邮件">
                     <button
                       type="button"
-                      class="inline-flex h-8 items-center gap-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-xs text-muted-foreground transition-colors hover:text-destructive"
+                      class="inline-flex h-8 items-center gap-1 rounded-lg border border-border/80 bg-[var(--koi-sheet)] px-2 text-xs text-muted-foreground transition-colors hover:text-destructive"
                       @click="copyCode(item, true)"
                     >
                       <Trash2 class="size-3.5" />
@@ -845,7 +845,7 @@ onMounted(() => {
         <!-- Calendar + Email-Sourced Tasks & Events Panel -->
         <div class="grid gap-3.5 lg:grid-cols-[296px_minmax(0,1fr)]">
           <!-- Interactive Month Calendar -->
-          <div class="lumina-inset-group flex flex-col gap-3 rounded-2xl p-3.5">
+          <div class="koi-inset-group flex flex-col gap-3 rounded-2xl p-3.5">
             <div class="flex items-center justify-between">
               <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
                 <Calendar class="size-3.5 text-amber-600 dark:text-amber-400" />
@@ -892,7 +892,7 @@ onMounted(() => {
                   selectedDateKey === cell.key
                     ? 'bg-zinc-900 font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900'
                     : cell.isToday
-                      ? 'border border-foreground/30 bg-[var(--lumina-sheet)] font-semibold text-foreground'
+                      ? 'border border-foreground/30 bg-[var(--koi-sheet)] font-semibold text-foreground'
                       : cell.inMonth
                         ? 'text-foreground hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
                         : 'text-muted-foreground/45 hover:bg-black/[0.03] dark:hover:bg-white/[0.04]',
@@ -923,7 +923,7 @@ onMounted(() => {
           </div>
 
           <!-- Selected Day Events + Tasks (Read/Edit/Delete/Complete, No Manual Create) -->
-          <div class="lumina-inset-group flex min-w-0 flex-col gap-3 rounded-2xl p-3.5">
+          <div class="koi-inset-group flex min-w-0 flex-col gap-3 rounded-2xl p-3.5">
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
               <div class="flex items-center gap-2 text-xs font-semibold text-foreground">
                 <ListTodo class="size-3.5 text-muted-foreground" />
@@ -933,7 +933,7 @@ onMounted(() => {
                 <button
                   type="button"
                   class="rounded-md px-2 py-0.5 transition-colors"
-                  :class="todoScope === 'selected_day' ? 'bg-[var(--lumina-sheet)] font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
+                  :class="todoScope === 'selected_day' ? 'bg-[var(--koi-sheet)] font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
                   @click="todoScope = 'selected_day'"
                 >
                   当日
@@ -941,7 +941,7 @@ onMounted(() => {
                 <button
                   type="button"
                   class="rounded-md px-2 py-0.5 transition-colors"
-                  :class="todoScope === 'all_open' ? 'bg-[var(--lumina-sheet)] font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
+                  :class="todoScope === 'all_open' ? 'bg-[var(--koi-sheet)] font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
                   @click="todoScope = 'all_open'"
                 >
                   全部待办 ({{ pendingTaskTotal }})
@@ -949,7 +949,7 @@ onMounted(() => {
                 <button
                   type="button"
                   class="rounded-md px-2 py-0.5 transition-colors"
-                  :class="todoScope === 'done' ? 'bg-[var(--lumina-sheet)] font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
+                  :class="todoScope === 'done' ? 'bg-[var(--koi-sheet)] font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
                   @click="todoScope = 'done'"
                 >
                   已完成
@@ -963,25 +963,25 @@ onMounted(() => {
               <div
                 v-for="ev in selectedDayEvents"
                 :key="ev.id"
-                class="rounded-xl border border-amber-500/20 bg-[var(--lumina-sheet)] p-2.5 text-xs"
+                class="rounded-xl border border-amber-500/20 bg-[var(--koi-sheet)] p-2.5 text-xs"
               >
                 <div v-if="editingEventId === ev.id" class="space-y-2">
                   <input
                     v-model="editEventTitle"
                     type="text"
-                    class="h-7 w-full rounded-lg border border-border/80 bg-[var(--lumina-sheet-subtle)] px-2 text-xs text-foreground"
+                    class="h-7 w-full rounded-lg border border-border/80 bg-[var(--koi-sheet-subtle)] px-2 text-xs text-foreground"
                     placeholder="日程标题"
                   >
                   <div class="grid grid-cols-2 gap-1.5">
                     <input
                       v-model="editEventStartAt"
                       type="datetime-local"
-                      class="h-7 rounded-lg border border-border/80 bg-[var(--lumina-sheet-subtle)] px-2 text-[11px] text-foreground"
+                      class="h-7 rounded-lg border border-border/80 bg-[var(--koi-sheet-subtle)] px-2 text-[11px] text-foreground"
                     >
                     <input
                       v-model="editEventLocation"
                       type="text"
-                      class="h-7 rounded-lg border border-border/80 bg-[var(--lumina-sheet-subtle)] px-2 text-[11px] text-foreground"
+                      class="h-7 rounded-lg border border-border/80 bg-[var(--koi-sheet-subtle)] px-2 text-[11px] text-foreground"
                       placeholder="地点（可选）"
                     >
                   </div>
@@ -1068,20 +1068,20 @@ onMounted(() => {
               <div
                 v-for="task in displayedTasks"
                 :key="task.id"
-                class="rounded-xl border border-border/65 bg-[var(--lumina-sheet)] px-2.5 py-2 text-xs"
+                class="rounded-xl border border-border/65 bg-[var(--koi-sheet)] px-2.5 py-2 text-xs"
               >
                 <div v-if="editingTaskId === task.id" class="space-y-2">
                   <input
                     v-model="editTaskTitle"
                     type="text"
-                    class="h-7 w-full rounded-lg border border-border/80 bg-[var(--lumina-sheet-subtle)] px-2 text-xs text-foreground"
+                    class="h-7 w-full rounded-lg border border-border/80 bg-[var(--koi-sheet-subtle)] px-2 text-xs text-foreground"
                     placeholder="待办内容"
                   >
                   <div class="flex items-center justify-between gap-2">
                     <input
                       v-model="editTaskDueAt"
                       type="datetime-local"
-                      class="h-7 flex-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet-subtle)] px-2 text-[11px] text-foreground"
+                      class="h-7 flex-1 rounded-lg border border-border/80 bg-[var(--koi-sheet-subtle)] px-2 text-[11px] text-foreground"
                     >
                     <div class="flex items-center gap-1">
                       <button type="button" class="rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground" @click="editingTaskId = null">取消</button>
@@ -1145,7 +1145,7 @@ onMounted(() => {
         <!-- Due Snoozed & Follow-up Reminders -->
         <div
           v-if="data.dueSnoozedEmails?.length || data.pendingFollowUps?.length"
-          class="lumina-inset-group flex flex-col gap-2.5 rounded-2xl p-3.5"
+          class="koi-inset-group flex flex-col gap-2.5 rounded-2xl p-3.5"
         >
           <div class="flex items-center gap-1.5 text-xs font-semibold text-foreground">
             <BellRing class="size-3.5 text-amber-600 dark:text-amber-400" />
@@ -1156,7 +1156,7 @@ onMounted(() => {
               v-for="item in (data.dueSnoozedEmails || []).slice(0, 6)"
               :key="item.id"
               type="button"
-              class="flex w-full items-center justify-between gap-2 rounded-lg bg-[var(--lumina-sheet)] px-2.5 py-2 text-left text-xs hover:opacity-85"
+              class="flex w-full items-center justify-between gap-2 rounded-lg bg-[var(--koi-sheet)] px-2.5 py-2 text-left text-xs hover:opacity-85"
               @click="emit('openEmail', { emailId: item.id, accountId: item.accountId })"
             >
               <span class="inline-flex min-w-0 items-center gap-1.5 text-foreground">
@@ -1168,7 +1168,7 @@ onMounted(() => {
             <div
               v-for="fu in (data.pendingFollowUps || []).slice(0, 6)"
               :key="fu.id"
-              class="flex items-center justify-between gap-2 rounded-lg bg-[var(--lumina-sheet)] px-2.5 py-2 text-xs"
+              class="flex items-center justify-between gap-2 rounded-lg bg-[var(--koi-sheet)] px-2.5 py-2 text-xs"
             >
               <div class="min-w-0 flex-1">
                 <div class="truncate font-medium text-foreground">{{ fu.subject || '(无主题)' }}</div>
@@ -1222,7 +1222,7 @@ onMounted(() => {
               v-for="email in activeList"
               :key="email.id"
               type="button"
-              class="flex w-full items-start justify-between gap-3 rounded-xl border border-border/60 bg-[var(--lumina-sheet-subtle)]/60 px-3.5 py-3 text-left transition-colors hover:border-foreground/20 hover:bg-[var(--lumina-sheet-subtle)]"
+              class="flex w-full items-start justify-between gap-3 rounded-xl border border-border/60 bg-[var(--koi-sheet-subtle)]/60 px-3.5 py-3 text-left transition-colors hover:border-foreground/20 hover:bg-[var(--koi-sheet-subtle)]"
               @click="emit('openEmail', { emailId: email.id, accountId: email.accountId })"
             >
               <div class="min-w-0 flex-1">

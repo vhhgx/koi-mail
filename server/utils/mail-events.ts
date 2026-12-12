@@ -8,12 +8,12 @@ export type MailSyncEvent = {
 }
 
 const globalForMailEvents = globalThis as unknown as {
-  luminaMailEvents?: EventEmitter
+  koiMailEvents?: EventEmitter
 }
 
-const emitter = globalForMailEvents.luminaMailEvents ?? new EventEmitter()
+const emitter = globalForMailEvents.koiMailEvents ?? new EventEmitter()
 emitter.setMaxListeners(200)
-globalForMailEvents.luminaMailEvents = emitter
+globalForMailEvents.koiMailEvents = emitter
 
 export function emitMailEvent(event: Omit<MailSyncEvent, 'at'>) {
   emitter.emit('mail', {

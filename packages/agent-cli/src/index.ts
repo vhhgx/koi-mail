@@ -11,11 +11,11 @@ import {
   getConfigPath,
   type McpClientConfigFormat,
   normalizeBaseUrl,
-  readLuminaAgentConfig,
+  readKoiAgentConfig,
   resolveAgentToken,
   resolveBaseUrl,
-  writeLuminaAgentConfig,
-  writeLuminaAgentConfigWithToken,
+  writeKoiAgentConfig,
+  writeKoiAgentConfigWithToken,
 } from './config.js'
 
 type DeviceStartResponse = {
@@ -93,7 +93,7 @@ type AgentAttachmentUploadResponse = {
 
 const command = argv[2] || 'help'
 const args = argv.slice(3)
-const commandIdempotencyKey = env.LUMINA_IDEMPOTENCY_KEY?.trim() || randomUUID()
+const commandIdempotencyKey = env.KOI_IDEMPOTENCY_KEY?.trim() || randomUUID()
 
 try {
   if (command === 'login') await login(args)
@@ -121,10 +121,10 @@ try {
 }
 
 async function login(args: string[]) {
-  const config = readLuminaAgentConfig()
+  const config = readKoiAgentConfig()
   const isReauthorize = args.includes('--reauthorize')
   const baseUrl = parseOption(args, '--url') || (isReauthorize ? resolveBaseUrl(config) : resolveBaseUrl())
-  const agentName = parseOption(args, '--agent') || (isReauthorize ? config.agentName : undefined) || 'Lumina Agent'
+  const agentName = parseOption(args, '--agent') || (isReauthorize ? config.agentName : undefined) || 'Koi Agent'
   const deviceName = parseOption(args, '--device') || hostname()
   const previousCredentialId = isReauthorize ? config.credentialId : undefined
 
@@ -132,7 +132,7 @@ async function login(args: string[]) {
     stdout.write('重新授权会打开浏览器，让你重新选择邮箱、能力和默认发件身份；成功后会替换本机保存的 Agent token。\n')
     if (previousCredentialId) stdout.write(`当前 Credential：${previousCredentialId}\n`)
   }
-  stdout.write(`${isReauthorize ? '重新授权' : '登录'} Lumina Mail：${normalizeBaseUrl(baseUrl)}\n`)
+  stdout.write(`${isReauthorize ? '重新授权' : '登录'} Koi Mail：${normalizeBaseUrl(baseUrl)}\n`)
 
   const started = await requestJson<DeviceStartResponse>(`${normalizeBaseUrl(baseUrl)}/api/agent-auth/device/start`, {
     method: 'POST',
@@ -160,7 +160,7 @@ async function login(args: string[]) {
     if (polled.status === 'expired') throw new Error('授权请求已过期。')
     if (polled.status === 'approved' && polled.token) {
       const normalizedBaseUrl = normalizeBaseUrl(baseUrl)
-      const tokenStorage = writeLuminaAgentConfigWithToken({
+      const tokenStorage = writeKoiAgentConfigWithToken({
         baseUrl: normalizedBaseUrl,
         agentName: polled.agent?.name || agentName,
         credentialId: polled.agent?.credentialId || undefined,
@@ -172,21 +172,21 @@ async function login(args: string[]) {
       stdout.write(`Agent：${polled.agent?.name || agentName}\n`)
       if (polled.agent?.credentialId) stdout.write(`Credential：${polled.agent.credentialId}\n`)
       stdout.write(`授权邮箱数：${polled.agent?.mailboxes.length ?? 0}\n`)
-      stdout.write('MCP 配置片段：lumina-agent mcp-config --format codex\n')
+      stdout.write('MCP 配置片段：koi-agent mcp-config --format codex\n')
       return
     }
   }
 }
 
 async function logout(args: string[] = []) {
-  const config = readLuminaAgentConfig()
+  const config = readKoiAgentConfig()
   const shouldRevoke = args.includes('--revoke')
   const token = resolveAgentToken(config)
   const baseUrl = resolveBaseUrl(config)
 
   if (shouldRevoke) {
     if (!token) {
-      throw new Error('未配置 token，无法撤销远端 credential。\n下一步：如果只是清理本机配置，执行 lumina-agent logout；如果要重新授权，执行 lumina-agent login。')
+      throw new Error('未配置 token，无法撤销远端 credential。\n下一步：如果只是清理本机配置，执行 koi-agent logout；如果要重新授权，执行 koi-agent login。')
     }
     const result = await requestJson<{ ok: boolean, credentialId?: string }>(`${baseUrl}/api/agent/credential`, {
       method: 'DELETE',
@@ -196,7 +196,7 @@ async function logout(args: string[] = []) {
   }
 
   clearStoredAgentToken(config)
-  writeLuminaAgentConfig({
+  writeKoiAgentConfig({
     baseUrl: config.baseUrl,
     agentName: config.agentName,
     mcpServer: config.baseUrl ? buildDefaultMcpServerConfig(config.baseUrl) : config.mcpServer,
@@ -206,15 +206,15 @@ async function logout(args: string[] = []) {
 }
 
 async function status() {
-  const config = readLuminaAgentConfig()
+  const config = readKoiAgentConfig()
   const baseUrl = resolveBaseUrl(config)
   const token = resolveAgentToken(config)
   stdout.write(`配置文件：${getConfigPath()}\n`)
-  stdout.write(`Lumina URL：${baseUrl}\n`)
+  stdout.write(`Koi URL：${baseUrl}\n`)
 
   if (!token) {
     stdout.write('Token：未配置\n')
-    stdout.write('下一步：执行 lumina-agent login --url <Lumina Mail 地址> 完成授权。\n')
+    stdout.write('下一步：执行 koi-agent login --url <Koi Mail 地址> 完成授权。\n')
     return
   }
 
@@ -227,14 +227,14 @@ async function status() {
     stdout.write(`Token 存储：${config.keychainRef ? `系统 keychain (${config.keychainRef.provider})` : config.token ? '配置文件' : '环境变量'}\n`)
     stdout.write(`Agent：${me.agent.name} (${me.agent.status})\n`)
     stdout.write(`Credential：${me.agent.credentialId}\n`)
-    stdout.write(`MCP：${config.mcpServer?.command || 'lumina-agent'} ${(config.mcpServer?.args || ['mcp']).join(' ')}\n`)
-    stdout.write('MCP 配置片段：lumina-agent mcp-config --format codex\n')
+    stdout.write(`MCP：${config.mcpServer?.command || 'koi-agent'} ${(config.mcpServer?.args || ['mcp']).join(' ')}\n`)
+    stdout.write('MCP 配置片段：koi-agent mcp-config --format codex\n')
     stdout.write(`授权邮箱数：${mailboxes.mailboxes.length}\n`)
     const defaultSender = mailboxes.mailboxes.find((mailbox) => mailbox.isDefaultSender)
     const sendableMailboxes = mailboxes.mailboxes.filter((mailbox) => mailbox.permission.canSend)
     stdout.write(`默认发件邮箱：${defaultSender?.account.email || '未设置'}\n`)
     if (!defaultSender && sendableMailboxes.length > 1) {
-      stdout.write('发信提示：已授权多个可发信邮箱，但未设置默认发件邮箱；发信时请指定 accountId，或执行 lumina-agent login --reauthorize 重新选择默认发件邮箱。\n')
+      stdout.write('发信提示：已授权多个可发信邮箱，但未设置默认发件邮箱；发信时请指定 accountId，或执行 koi-agent login --reauthorize 重新选择默认发件邮箱。\n')
     } else if (mailboxes.senderSelection?.required) {
       stdout.write(`发信提示：${mailboxes.senderSelection.message}\n`)
     }
@@ -245,14 +245,14 @@ async function status() {
     }
   } catch (error) {
     stdout.write('Token：无效或已过期\n')
-    throw new Error(`${error instanceof Error ? error.message : String(error)}\n下一步：执行 lumina-agent login --reauthorize 重新选择邮箱和能力，或执行 lumina-agent logout 清除本机配置。`)
+    throw new Error(`${error instanceof Error ? error.message : String(error)}\n下一步：执行 koi-agent login --reauthorize 重新选择邮箱和能力，或执行 koi-agent logout 清除本机配置。`)
   }
 }
 
 async function mcpConfig(args: string[]) {
-  const config = readLuminaAgentConfig()
+  const config = readKoiAgentConfig()
   const format = parseMcpConfigFormat(parseOption(args, '--format') || 'generic')
-  const serverName = parseOption(args, '--server-name') || 'lumina-mail'
+  const serverName = parseOption(args, '--server-name') || 'koi-mail'
   const snippet = buildMcpClientConfigSnippet(config, {
     format,
     serverName,
@@ -262,7 +262,7 @@ async function mcpConfig(args: string[]) {
 }
 
 async function token(args: string[]) {
-  const config = readLuminaAgentConfig()
+  const config = readKoiAgentConfig()
   const value = resolveAgentToken(config)
   if (!value) throw new Error('未配置 token。')
   if (!args.includes('--show')) {
@@ -274,9 +274,9 @@ async function token(args: string[]) {
 async function mcp() {
   const token = resolveAgentToken()
   if (!token) {
-    throw new Error('缺少 Agent token，无法启动 MCP server。\n下一步：执行 lumina-agent login --url <Lumina Mail 地址>，或设置 LUMINA_AGENT_TOKEN。')
+    throw new Error('缺少 Agent token，无法启动 MCP server。\n下一步：执行 koi-agent login --url <Koi Mail 地址>，或设置 KOI_AGENT_TOKEN。')
   }
-  env.LUMINA_AGENT_TOKEN = token
+  env.KOI_AGENT_TOKEN = token
   await import('./mcp-stdio.js')
 }
 
@@ -313,7 +313,7 @@ async function messages(args: string[]) {
 
   if (subcommand === 'search') {
     const query = firstPositional(rest)
-    if (!query) throw new Error('用法：lumina-agent messages search <keyword> [--account id] [--take 20] [--json]')
+    if (!query) throw new Error('用法：koi-agent messages search <keyword> [--account id] [--take 20] [--json]')
     const result = await callMcpTool('search_messages', {
       ...buildMessageFilterPayload(rest),
       search: query,
@@ -324,7 +324,7 @@ async function messages(args: string[]) {
 
   if (subcommand === 'read') {
     const id = firstPositional(rest)
-    if (!id) throw new Error('用法：lumina-agent messages read <messageId> [--json]')
+    if (!id) throw new Error('用法：koi-agent messages read <messageId> [--json]')
     const result = await callMcpTool('read_message', { id })
     if (shouldPrintJson(rest)) return printJson(result)
     return printMessage(result.message)
@@ -332,7 +332,7 @@ async function messages(args: string[]) {
 
   if (subcommand === 'analyze') {
     const id = firstPositional(rest)
-    if (!id) throw new Error('用法：lumina-agent messages analyze <messageId> [--json]')
+    if (!id) throw new Error('用法：koi-agent messages analyze <messageId> [--json]')
     const result = await callMcpTool('analyze_message', { id })
     if (shouldPrintJson(rest)) return printJson(result)
     return printAnalysis(result.analysis)
@@ -346,7 +346,7 @@ async function threads(args: string[]) {
   const rest = subcommand === 'read' ? args.slice(1) : args
   if (subcommand !== 'read') throw new Error('threads 只支持 read。')
   const id = firstPositional(rest)
-  if (!id) throw new Error('用法：lumina-agent threads read <messageId> [--take 50] [--json]')
+  if (!id) throw new Error('用法：koi-agent threads read <messageId> [--take 50] [--json]')
   const result = await callMcpTool('read_thread', {
     id,
     take: parseNumberOption(rest, '--take') ?? undefined,
@@ -361,7 +361,7 @@ async function attachments(args: string[]) {
 
   if (subcommand === 'list') {
     const emailId = firstPositional(rest)
-    if (!emailId) throw new Error('用法：lumina-agent attachments list <messageId> [--json]')
+    if (!emailId) throw new Error('用法：koi-agent attachments list <messageId> [--json]')
     const result = await callMcpTool('list_attachments', { emailId })
     if (shouldPrintJson(rest)) return printJson(result)
     const rows = Array.isArray(result.attachments) ? result.attachments : []
@@ -372,7 +372,7 @@ async function attachments(args: string[]) {
 
   if (subcommand === 'download') {
     const id = firstPositional(rest)
-    if (!id) throw new Error('用法：lumina-agent attachments download <attachmentId> --output <path-or-dir> [--operation-id id] [--json]')
+    if (!id) throw new Error('用法：koi-agent attachments download <attachmentId> --output <path-or-dir> [--operation-id id] [--json]')
     const result = await callMcpTool('download_attachment', {
       id,
       operationId: parseOption(rest, '--operation-id') || undefined,
@@ -397,7 +397,7 @@ async function attachments(args: string[]) {
   if (subcommand === 'upload') {
     const accountId = parseOption(rest, '--account') || parseOption(rest, '--account-id')
     const filePath = firstPositional(rest)
-    if (!accountId || !filePath) throw new Error('用法：lumina-agent attachments upload --account <accountId> <file> [--content-type type] [--json]')
+    if (!accountId || !filePath) throw new Error('用法：koi-agent attachments upload --account <accountId> <file> [--content-type type] [--json]')
     const fileStat = statSync(filePath)
     if (!fileStat.isFile()) throw new Error(`上传路径不是文件：${filePath}`)
     const content = readFileSync(filePath)
@@ -447,7 +447,7 @@ async function send(args: string[]) {
 
 async function reply(args: string[]) {
   const emailId = firstPositional(args)
-  if (!emailId) throw new Error('用法：lumina-agent reply <messageId> --text <body> [--account id] [--operation-id id] [--json]')
+  if (!emailId) throw new Error('用法：koi-agent reply <messageId> --text <body> [--account id] [--operation-id id] [--json]')
   const result = await callMcpTool('reply_message', {
     emailId,
     ...buildOutgoingPayload(args, { requireTo: false, requireSubject: false, requireBody: true }),
@@ -461,7 +461,7 @@ async function reply(args: string[]) {
 
 async function mark(args: string[]) {
   const id = firstPositional(args)
-  if (!id) throw new Error('用法：lumina-agent mark <messageId> [--read true|false] [--flagged true|false] [--json]')
+  if (!id) throw new Error('用法：koi-agent mark <messageId> [--read true|false] [--flagged true|false] [--json]')
   const payload: Record<string, unknown> = { id }
   const read = parseBooleanOption(args, '--read')
   const flagged = parseBooleanOption(args, '--flagged')
@@ -477,7 +477,7 @@ async function mark(args: string[]) {
 
 async function archive(args: string[]) {
   const id = firstPositional(args)
-  if (!id) throw new Error('用法：lumina-agent archive <messageId> [--json]')
+  if (!id) throw new Error('用法：koi-agent archive <messageId> [--json]')
   const result = await callMcpTool('archive_message', { id })
   if (shouldPrintJson(args)) return printJson(result)
   stdout.write(`邮件已归档：${id}\n`)
@@ -485,7 +485,7 @@ async function archive(args: string[]) {
 
 async function deleteMessage(args: string[]) {
   const id = firstPositional(args)
-  if (!id) throw new Error('用法：lumina-agent delete <messageId> [--operation-id id] [--json]')
+  if (!id) throw new Error('用法：koi-agent delete <messageId> [--operation-id id] [--json]')
   const result = await callMcpTool('delete_message', {
     id,
     operationId: parseOption(args, '--operation-id') || undefined,
@@ -499,7 +499,7 @@ async function batch(args: string[]) {
   const action = parseOption(args, '--action')
   const ids = positionalArgs(args)
   if (!action || !ids.length) {
-    throw new Error('用法：lumina-agent batch --action mark-read|mark-unread|flag|unflag|archive|delete <messageId...> [--operation-id id] [--json]')
+    throw new Error('用法：koi-agent batch --action mark-read|mark-unread|flag|unflag|archive|delete <messageId...> [--operation-id id] [--json]')
   }
   const result = await callMcpTool('batch_messages', {
     ids,
@@ -512,11 +512,11 @@ async function batch(args: string[]) {
 }
 
 async function callMcpTool(name: string, toolArgs: Record<string, unknown>) {
-  const config = readLuminaAgentConfig()
+  const config = readKoiAgentConfig()
   const baseUrl = resolveBaseUrl(config)
   const token = resolveAgentToken(config)
   if (!token) {
-    throw new Error('缺少 Agent token。\n下一步：执行 lumina-agent login --url <Lumina Mail 地址>，或设置 LUMINA_AGENT_TOKEN。')
+    throw new Error('缺少 Agent token。\n下一步：执行 koi-agent login --url <Koi Mail 地址>，或设置 KOI_AGENT_TOKEN。')
   }
 
   const response = await requestJson<{
@@ -556,11 +556,11 @@ async function callMcpTool(name: string, toolArgs: Record<string, unknown>) {
 }
 
 async function callAgentApi<T>(path: string, init: RequestInit = {}) {
-  const config = readLuminaAgentConfig()
+  const config = readKoiAgentConfig()
   const baseUrl = resolveBaseUrl(config)
   const token = resolveAgentToken(config)
   if (!token) {
-    throw new Error('缺少 Agent token。\n下一步：执行 lumina-agent login --url <Lumina Mail 地址>，或设置 LUMINA_AGENT_TOKEN。')
+    throw new Error('缺少 Agent token。\n下一步：执行 koi-agent login --url <Koi Mail 地址>，或设置 KOI_AGENT_TOKEN。')
   }
   return await requestJson<T>(`${baseUrl}${path}`, {
     ...init,
@@ -586,7 +586,7 @@ async function requestJson<T>(url: string, init: RequestInit = {}) {
       },
     })
   } catch (error) {
-    throw new Error(`无法连接 Lumina Mail：${url}\n请确认服务地址正确、网络可达，并检查 --url 或 LUMINA_MAIL_URL。\n${error instanceof Error ? error.message : String(error)}`)
+    throw new Error(`无法连接 Koi Mail：${url}\n请确认服务地址正确、网络可达，并检查 --url 或 KOI_MAIL_URL。\n${error instanceof Error ? error.message : String(error)}`)
   }
   const text = await response.text()
   const data = parseJsonObject(text)
@@ -735,7 +735,7 @@ function handleConfirmation(result: Record<string, any>, args: string[]) {
   if (shouldPrintJson(args)) return false
   if (result.requiresConfirmation !== true) return false
 
-  stdout.write('需要在 Lumina Mail 中确认后才能继续。\n')
+  stdout.write('需要在 Koi Mail 中确认后才能继续。\n')
   if (result.confirmationUrl) stdout.write(`确认链接：${String(result.confirmationUrl)}\n`)
   if (result.operationId) stdout.write(`operationId：${String(result.operationId)}\n`)
   stdout.write('确认完成后，用相同命令追加 --operation-id <operationId> 重试。\n')
@@ -900,33 +900,33 @@ function sleep(ms: number) {
 }
 
 function help(code: number) {
-  stdout.write(`lumina-agent
+  stdout.write(`koi-agent
 
 Usage:
-  lumina-agent login --url http://localhost:3000 [--agent name] [--device name] [--reauthorize]
-  lumina-agent reauthorize [--url http://localhost:3000] [--agent name] [--device name]
-  lumina-agent status
-  lumina-agent mailboxes [--json]
-  lumina-agent messages list [--account id] [--folder INBOX] [--take 20] [--json]
-  lumina-agent messages list [--from sender] [--has-attachment] [--unread] [--date-from 2026-07-01] [--date-to 2026-07-07]
-  lumina-agent messages search <keyword> [--account id] [--from sender] [--has-attachment] [--take 20] [--json]
-  lumina-agent messages read <messageId> [--json]
-  lumina-agent messages analyze <messageId> [--json]
-  lumina-agent threads read <messageId> [--take 50] [--json]
-  lumina-agent attachments list <messageId> [--json]
-  lumina-agent attachments download <attachmentId> --output <path-or-dir> [--operation-id id] [--json]
-  lumina-agent attachments upload --account <accountId> <file> [--content-type type] [--json]
-  lumina-agent drafts create --to email --subject subject [--text body] [--html html] [--account id] [--attachment-id id] [--json]
-  lumina-agent send --to email --subject subject (--text body|--html html) [--account id] [--attachment-id id] [--operation-id id] [--json]
-  lumina-agent reply <messageId> --text body [--to email] [--account id] [--attachment-id id] [--operation-id id] [--json]
-  lumina-agent mark <messageId> [--read true|false] [--flagged true|false] [--json]
-  lumina-agent archive <messageId> [--json]
-  lumina-agent delete <messageId> [--operation-id id] [--json]
-  lumina-agent batch --action archive <messageId...> [--operation-id id] [--json]
-  lumina-agent mcp-config [--format codex|claude|generic] [--server-name lumina-mail]
-  lumina-agent logout [--revoke]
-  lumina-agent token --show
-  lumina-agent mcp
+  koi-agent login --url http://localhost:3000 [--agent name] [--device name] [--reauthorize]
+  koi-agent reauthorize [--url http://localhost:3000] [--agent name] [--device name]
+  koi-agent status
+  koi-agent mailboxes [--json]
+  koi-agent messages list [--account id] [--folder INBOX] [--take 20] [--json]
+  koi-agent messages list [--from sender] [--has-attachment] [--unread] [--date-from 2026-07-01] [--date-to 2026-07-07]
+  koi-agent messages search <keyword> [--account id] [--from sender] [--has-attachment] [--take 20] [--json]
+  koi-agent messages read <messageId> [--json]
+  koi-agent messages analyze <messageId> [--json]
+  koi-agent threads read <messageId> [--take 50] [--json]
+  koi-agent attachments list <messageId> [--json]
+  koi-agent attachments download <attachmentId> --output <path-or-dir> [--operation-id id] [--json]
+  koi-agent attachments upload --account <accountId> <file> [--content-type type] [--json]
+  koi-agent drafts create --to email --subject subject [--text body] [--html html] [--account id] [--attachment-id id] [--json]
+  koi-agent send --to email --subject subject (--text body|--html html) [--account id] [--attachment-id id] [--operation-id id] [--json]
+  koi-agent reply <messageId> --text body [--to email] [--account id] [--attachment-id id] [--operation-id id] [--json]
+  koi-agent mark <messageId> [--read true|false] [--flagged true|false] [--json]
+  koi-agent archive <messageId> [--json]
+  koi-agent delete <messageId> [--operation-id id] [--json]
+  koi-agent batch --action archive <messageId...> [--operation-id id] [--json]
+  koi-agent mcp-config [--format codex|claude|generic] [--server-name koi-mail]
+  koi-agent logout [--revoke]
+  koi-agent token --show
+  koi-agent mcp
 `)
   exit(code)
 }

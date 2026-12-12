@@ -36,7 +36,7 @@ function onTouchStart() {
 
 function getZoomScale() {
   if (typeof window === 'undefined') return 1
-  const raw = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--lumina-font-scale'))
+  const raw = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--koi-font-scale'))
   return Number.isFinite(raw) && raw > 0 ? raw : 1
 }
 

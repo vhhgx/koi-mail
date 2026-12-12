@@ -16,7 +16,7 @@ export function createEmptyCompose(): ComposeState {
   }
 }
 
-const COMPOSE_RECOVERY_KEY = 'lumina-compose-recovery-v1'
+const COMPOSE_RECOVERY_KEY = 'koi-compose-recovery-v1'
 const COMPOSE_RECOVERY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const MAX_ATTACHMENT_COUNT = 20
 const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
@@ -414,7 +414,7 @@ export function uploadAttachmentFile(accountId: string, file: File, onProgress?:
     const request = new XMLHttpRequest()
     request.open('POST', '/api/attachments')
     request.withCredentials = true
-    request.setRequestHeader('x-lumina-action', 'true')
+    request.setRequestHeader('x-koi-action', 'true')
 
     request.upload.addEventListener('progress', (event) => {
       if (!event.lengthComputable) return

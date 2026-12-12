@@ -207,18 +207,18 @@ const expandedGroupId = ref<string | null>(null)
       </button>
     </div>
 
-    <section v-if="showCreateGroup" class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+    <section v-if="showCreateGroup" class="koi-inset-group grid gap-4 rounded-[13px] p-4">
       <div class="text-xs font-semibold text-foreground">新建用户组</div>
       <div class="grid gap-3 sm:grid-cols-3">
-        <Input v-model="newGroup.name" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="组名称" />
-        <Input v-model="newGroup.description" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="描述（可选）" />
-        <select v-model="newGroup.roleTemplate" class="h-9 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-2.5 text-xs text-foreground">
+        <Input v-model="newGroup.name" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-xs" placeholder="组名称" />
+        <Input v-model="newGroup.description" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-xs" placeholder="描述（可选）" />
+        <select v-model="newGroup.roleTemplate" class="h-9 rounded-[9px] border border-input bg-[var(--koi-sheet)] px-2.5 text-xs text-foreground">
           <option v-for="template in roleTemplates" :key="template.value" :value="template.value">{{ template.label }}</option>
         </select>
       </div>
 
       <div class="grid gap-3 lg:grid-cols-2">
-        <div class="rounded-[10px] bg-[var(--lumina-sheet)] p-3">
+        <div class="rounded-[10px] bg-[var(--koi-sheet)] p-3">
           <div class="mb-2 text-xs font-medium text-muted-foreground">成员</div>
           <div class="grid gap-2 sm:grid-cols-2">
             <label v-for="user in users" :key="user.id" class="flex cursor-pointer items-center gap-2 text-xs">
@@ -228,7 +228,7 @@ const expandedGroupId = ref<string | null>(null)
           </div>
         </div>
 
-        <div class="rounded-[10px] bg-[var(--lumina-sheet)] p-3">
+        <div class="rounded-[10px] bg-[var(--koi-sheet)] p-3">
           <div class="mb-2 text-xs font-medium text-muted-foreground">邮箱权限</div>
           <div class="divide-y divide-border/50">
             <div v-for="account in accounts" :key="account.id" class="flex flex-wrap items-center justify-between gap-2 py-2 text-xs first:pt-0 last:pb-0">
@@ -249,12 +249,12 @@ const expandedGroupId = ref<string | null>(null)
       </div>
     </section>
 
-    <div v-if="pending" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
-    <div v-else-if="!groups.length" class="lumina-inset-group rounded-[13px] px-6 py-12 text-center">
+    <div v-if="pending" class="koi-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
+    <div v-else-if="!groups.length" class="koi-inset-group rounded-[13px] px-6 py-12 text-center">
       <div class="text-sm font-medium text-foreground">暂无用户组</div>
       <p class="mt-1 text-xs text-muted-foreground">通过用户组批量分配共享邮箱权限</p>
     </div>
-    <div v-else class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+    <div v-else class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
       <div v-for="group in groups" :key="group.id">
         <div class="flex items-center justify-between gap-3 px-4 py-3.5">
           <button type="button" class="min-w-0 flex-1 text-left" @click="expandedGroupId = expandedGroupId === group.id ? null : group.id">
@@ -270,7 +270,7 @@ const expandedGroupId = ref<string | null>(null)
           </button>
         </div>
 
-        <div v-if="expandedGroupId === group.id" class="grid gap-3 border-t border-border/60 bg-[var(--lumina-sheet)] p-4">
+        <div v-if="expandedGroupId === group.id" class="grid gap-3 border-t border-border/60 bg-[var(--koi-sheet)] p-4">
           <div class="grid gap-3 sm:grid-cols-3">
             <Input v-model="group.name" class="h-8 rounded-[9px] text-xs" />
             <Input v-model="group.description" class="h-8 rounded-[9px] text-xs" placeholder="描述" />

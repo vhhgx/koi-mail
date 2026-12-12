@@ -196,7 +196,7 @@ async function postPinnedWebhook(rawUrl: string, payload: string) {
         'content-type': 'application/json',
         'content-length': Buffer.byteLength(payload),
         host: url.host,
-        'user-agent': 'LuminaMailWebhook/1.0',
+        'user-agent': 'KoiMailWebhook/1.0',
       },
     }, (res) => {
       res.resume()

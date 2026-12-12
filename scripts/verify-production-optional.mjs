@@ -19,8 +19,8 @@ assert(pkg.scripts['verify:production-optional'] === 'node scripts/verify-produc
 assert(pkg.scripts['verify:real-mail'] === 'node scripts/verify-real-mail.mjs', 'root verify:real-mail script is missing')
 assertIncludes(realMailVerifier, 'LOGIN_EMAIL', 'verify-real-mail login email support')
 assertIncludes(realMailVerifier, 'LOGIN_PASSWORD', 'verify-real-mail login password support')
-assertIncludes(realMailVerifier, 'LUMINA_SESSION_COOKIE', 'verify-real-mail session cookie support')
-assertIncludes(realMailVerifier, 'x-lumina-action', 'verify-real-mail mutating action header')
+assertIncludes(realMailVerifier, 'KOI_SESSION_COOKIE', 'verify-real-mail session cookie support')
+assertIncludes(realMailVerifier, 'x-koi-action', 'verify-real-mail mutating action header')
 
 for (const source of [readme, deployment, readiness]) {
   assertIncludes(source, 'verify:production-optional', 'production optional verification docs')
@@ -43,7 +43,7 @@ if (!process.env.VERIFY_ALLOW_LOCAL && /^https?:\/\/(localhost|127\.0\.0\.1|\[::
 const health = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(5000) })
 assert(health.ok, `production health check failed: HTTP ${health.status}`)
 const healthPayload = await health.json().catch(() => null)
-assert(healthPayload?.ok === true && healthPayload?.service === 'lumina-mail-api', `unexpected health payload: ${JSON.stringify(healthPayload)}`)
+assert(healthPayload?.ok === true && healthPayload?.service === 'koi-mail-api', `unexpected health payload: ${JSON.stringify(healthPayload)}`)
 console.log(`ok - production health: ${baseUrl}`)
 
 if (process.env.RUN_REAL_MAIL === '1') {
@@ -59,7 +59,7 @@ if (process.env.RUN_REAL_MAIL === '1') {
     process.exit(result.status ?? 1)
   }
 } else {
-  console.log('real mail verification skipped. Set RUN_REAL_MAIL=1 plus LOGIN_EMAIL/LOGIN_PASSWORD or LUMINA_SESSION_COOKIE to run verify:real-mail.')
+  console.log('real mail verification skipped. Set RUN_REAL_MAIL=1 plus LOGIN_EMAIL/LOGIN_PASSWORD or KOI_SESSION_COOKIE to run verify:real-mail.')
 }
 
 console.log('production optional verification ok')

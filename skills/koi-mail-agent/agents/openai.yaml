@@ -1,0 +1,4 @@
+interface:
+  display_name: "Koi Mail Agent"
+  short_description: "Operate Koi Mail through CLI and MCP"
+  default_prompt: "Use $koi-mail-agent to check my authorized mailboxes and summarize recent unread mail."

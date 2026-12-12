@@ -90,7 +90,7 @@ function runCli(args, env) {
   })
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'lumina-agent-cli-login-'))
+const dir = mkdtempSync(join(tmpdir(), 'koi-agent-cli-login-'))
 const dbPath = join(dir, 'login.db')
 const databaseUrl = `file:${dbPath}`
 const port = 4300 + Math.floor(Math.random() * 1000)
@@ -106,8 +106,8 @@ const env = {
 }
 const cliEnv = {
   ...env,
-  LUMINA_AGENT_CONFIG: configPath,
-  LUMINA_MAIL_URL: baseUrl,
+  KOI_AGENT_CONFIG: configPath,
+  KOI_MAIL_URL: baseUrl,
   PATH: noKeychainPath,
 }
 
@@ -205,7 +205,7 @@ try {
 
   await requestJson(`${baseUrl}/api/agent-auth/device/confirm`, {
     method: 'POST',
-    headers: { cookie, 'x-lumina-action': 'true' },
+    headers: { cookie, 'x-koi-action': 'true' },
     body: JSON.stringify({
       userCode,
       agentName: 'Verifier Login Agent',
@@ -221,7 +221,7 @@ try {
     }),
   })
 
-  await waitForExit(login, 15000, `lumina-agent login\nstdout:\n${loginStdout}\nstderr:\n${loginStderr}`)
+  await waitForExit(login, 15000, `koi-agent login\nstdout:\n${loginStdout}\nstderr:\n${loginStderr}`)
   assert(loginStdout.includes('授权成功'), 'CLI login did not report success')
   assert(loginStdout.includes('授权邮箱数：1'), 'CLI login did not report authorized mailbox count')
 

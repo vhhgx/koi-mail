@@ -118,15 +118,15 @@ const previewLabel = computed(() => (
     <!-- 1. Connection & Identity -->
     <div class="grid gap-2">
       <div class="px-1 text-xs font-medium text-muted-foreground">外观与连接参数</div>
-      <div class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+      <div class="koi-inset-group grid gap-4 rounded-[13px] p-4">
         <div class="grid gap-3.5 sm:grid-cols-2">
           <label class="grid gap-1.5">
             <span class="text-xs font-medium text-foreground/85">邮箱备注名</span>
-            <Input v-model="accountSettings.alias" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="用于首页邮件列表与左侧栏显示" />
+            <Input v-model="accountSettings.alias" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="用于首页邮件列表与左侧栏显示" />
           </label>
           <label class="grid gap-1.5">
             <span class="text-xs font-medium text-foreground/85">发件人显示名称</span>
-            <Input v-model="accountSettings.displayName" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="发信时展示给收件人的名称" />
+            <Input v-model="accountSettings.displayName" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="发信时展示给收件人的名称" />
           </label>
         </div>
 
@@ -139,7 +139,7 @@ const previewLabel = computed(() => (
 
           <label class="grid gap-1.5">
             <span class="text-xs font-medium text-foreground/85">新密码 / 授权码</span>
-            <Input v-model="accountSettings.password" type="password" autocomplete="new-password" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="留空表示不修改" />
+            <Input v-model="accountSettings.password" type="password" autocomplete="new-password" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="留空表示不修改" />
           </label>
         </div>
 
@@ -163,10 +163,10 @@ const previewLabel = computed(() => (
               </button>
             </div>
             <div class="grid grid-cols-[1fr_80px] gap-2">
-              <Input v-model="accountSettings.host" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="IMAP 主机" />
-              <Input v-model.number="accountSettings.port" type="number" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px] tabular-nums" placeholder="993" />
+              <Input v-model="accountSettings.host" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="IMAP 主机" />
+              <Input v-model.number="accountSettings.port" type="number" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px] tabular-nums" placeholder="993" />
             </div>
-            <Input v-model="accountSettings.username" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="IMAP 用户名" />
+            <Input v-model="accountSettings.username" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="IMAP 用户名" />
           </div>
 
           <!-- SMTP -->
@@ -188,10 +188,10 @@ const previewLabel = computed(() => (
               </button>
             </div>
             <div class="grid grid-cols-[1fr_80px] gap-2">
-              <Input v-model="accountSettings.smtpHost" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="SMTP 主机" />
-              <Input v-model.number="accountSettings.smtpPort" type="number" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px] tabular-nums" placeholder="465" />
+              <Input v-model="accountSettings.smtpHost" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="SMTP 主机" />
+              <Input v-model.number="accountSettings.smtpPort" type="number" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px] tabular-nums" placeholder="465" />
             </div>
-            <Input v-model="accountSettings.smtpUsername" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="SMTP 用户名" />
+            <Input v-model="accountSettings.smtpUsername" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="SMTP 用户名" />
           </div>
         </div>
 
@@ -224,23 +224,23 @@ const previewLabel = computed(() => (
         </button>
       </div>
 
-      <div class="lumina-inset-group divide-y divide-border/60 rounded-[13px]">
+      <div class="koi-inset-group divide-y divide-border/60 rounded-[13px]">
         <div class="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
           <label class="grid gap-1 text-xs text-muted-foreground">
             <span>首次同步天数</span>
-            <Input v-model.number="accountSettings.syncInitialDays" type="number" min="1" max="3650" class="h-8 rounded-[9px] bg-[var(--lumina-sheet)] text-xs tabular-nums" />
+            <Input v-model.number="accountSettings.syncInitialDays" type="number" min="1" max="3650" class="h-8 rounded-[9px] bg-[var(--koi-sheet)] text-xs tabular-nums" />
           </label>
           <label class="grid gap-1 text-xs text-muted-foreground">
             <span>单次邮件上限</span>
-            <Input v-model.number="accountSettings.syncMaxMessages" type="number" min="1" max="5000" class="h-8 rounded-[9px] bg-[var(--lumina-sheet)] text-xs tabular-nums" />
+            <Input v-model.number="accountSettings.syncMaxMessages" type="number" min="1" max="5000" class="h-8 rounded-[9px] bg-[var(--koi-sheet)] text-xs tabular-nums" />
           </label>
           <label class="grid gap-1 text-xs text-muted-foreground">
             <span>同步间隔（分钟）</span>
-            <Input v-model.number="accountSettings.syncIntervalMinutes" type="number" min="1" max="1440" class="h-8 rounded-[9px] bg-[var(--lumina-sheet)] text-xs tabular-nums" placeholder="跟随全局" />
+            <Input v-model.number="accountSettings.syncIntervalMinutes" type="number" min="1" max="1440" class="h-8 rounded-[9px] bg-[var(--koi-sheet)] text-xs tabular-nums" placeholder="跟随全局" />
           </label>
           <label class="grid gap-1 text-xs text-muted-foreground">
             <span>正文上限（字符）</span>
-            <Input v-model.number="accountSettings.syncMaxBodyChars" type="number" min="10000" max="5000000" step="10000" class="h-8 rounded-[9px] bg-[var(--lumina-sheet)] text-xs tabular-nums" placeholder="跟随全局" />
+            <Input v-model.number="accountSettings.syncMaxBodyChars" type="number" min="10000" max="5000000" step="10000" class="h-8 rounded-[9px] bg-[var(--koi-sheet)] text-xs tabular-nums" placeholder="跟随全局" />
           </label>
         </div>
 
@@ -271,7 +271,7 @@ const previewLabel = computed(() => (
               class="rounded-full border px-2.5 py-1 text-xs transition-colors"
               :class="accountSettings.syncFolders.includes(folder.path)
                 ? 'border-foreground/25 bg-primary text-primary-foreground'
-                : 'border-border/70 bg-[var(--lumina-sheet)] text-muted-foreground hover:text-foreground'"
+                : 'border-border/70 bg-[var(--koi-sheet)] text-muted-foreground hover:text-foreground'"
               @click="toggleSyncFolder(folder.path)"
             >
               {{ folder.name || folder.path }}
@@ -299,7 +299,7 @@ const previewLabel = computed(() => (
     <!-- 3. Agent Dedicated & Authorizations -->
     <div v-if="props.isAdmin" class="grid gap-2">
       <div class="px-1 text-xs font-medium text-muted-foreground">Agent 专属与授权</div>
-      <div class="lumina-inset-group divide-y divide-border/60 rounded-[13px]">
+      <div class="koi-inset-group divide-y divide-border/60 rounded-[13px]">
         <div class="flex items-center justify-between gap-4 px-4 py-3.5">
           <div>
             <div class="text-[13px] font-medium text-foreground">设为 Agent 专属邮箱</div>
@@ -327,7 +327,7 @@ const previewLabel = computed(() => (
               </div>
             </div>
             <select
-              class="h-8 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-2.5 text-xs text-foreground"
+              class="h-8 rounded-[9px] border border-input bg-[var(--koi-sheet)] px-2.5 text-xs text-foreground"
               :value="selectedDefaultAgentId()"
               :disabled="!props.selectedAccount?.agentAuthorizations?.length"
               @change="updateDefaultAgent"

@@ -1,4 +1,4 @@
-# Lumina Mail 项目规范
+# Koi Mail 项目规范
 
 ## 视觉标准 (UI-UX-PRO-MAX)
 - **设计风格**：极致现代 SaaS 感 (参考 Linear, Vercel)。

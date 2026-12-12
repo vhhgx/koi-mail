@@ -14,7 +14,7 @@ const appRoot = fileURLToPath(new URL('./src', import.meta.url))
 export default defineConfig({
   plugins: [
     {
-      name: 'lumina-font-cache-headers',
+      name: 'koi-font-cache-headers',
       configureServer(server) {
         server.middlewares.use((req, res, next) => {
           if (req.url && req.url.startsWith('/fonts/')) {

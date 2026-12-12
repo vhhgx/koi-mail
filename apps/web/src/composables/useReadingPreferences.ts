@@ -25,9 +25,9 @@ export const FONT_PRESET_OPTIONS: Array<{ value: string; label: string; desc: st
   { value: 'system-ui', label: '设备系统自带', desc: '跟随手机或电脑操作系统原生字体' },
 ]
 
-const FONT_CACHE_KEY = 'lumina.preferred-font'
-const FONT_SIZE_CACHE_KEY = 'lumina.font-size-level'
-const MOBILE_SWIPE_CACHE_KEY = 'lumina.mobile-swipe-nav'
+const FONT_CACHE_KEY = 'koi.preferred-font'
+const FONT_SIZE_CACHE_KEY = 'koi.font-size-level'
+const MOBILE_SWIPE_CACHE_KEY = 'koi.mobile-swipe-nav'
 
 function readFont(): string {
   if (typeof window === 'undefined') return ''
@@ -77,8 +77,8 @@ export function applyReadingPreferencesToDom() {
   }
 
   const sizeOption = FONT_SIZE_OPTIONS.find((item) => item.id === fontSizeLevel.value) ?? FONT_SIZE_OPTIONS[2]
-  root.style.setProperty('--lumina-font-scale', String(sizeOption.uiScale))
-  root.style.setProperty('--lumina-body-font-size', `${sizeOption.bodyPx}px`)
+  root.style.setProperty('--koi-font-scale', String(sizeOption.uiScale))
+  root.style.setProperty('--koi-body-font-size', `${sizeOption.bodyPx}px`)
 }
 
 export function applyCachedReadingPreferences() {

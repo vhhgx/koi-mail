@@ -45,9 +45,9 @@ function draftPdfCount(message: DraftMessageItem) {
   <section class="min-w-0">
     <div class="relative mb-3">
       <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-      <Input v-model="draftSearch" class="h-8 rounded-[9px] bg-[var(--lumina-sheet)] pl-8 text-xs" placeholder="搜索草稿、收件人、附件" />
+      <Input v-model="draftSearch" class="h-8 rounded-[9px] bg-[var(--koi-sheet)] pl-8 text-xs" placeholder="搜索草稿、收件人、附件" />
     </div>
-    <div v-if="filteredDraftMessages.length" class="divide-y divide-border/60 rounded-xl bg-[var(--lumina-sheet)]">
+    <div v-if="filteredDraftMessages.length" class="divide-y divide-border/60 rounded-xl bg-[var(--koi-sheet)]">
       <div v-for="message in filteredDraftMessages" :key="message.id" class="p-3 transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.03]">
         <button class="block w-full min-w-0 text-left" @click="emit('load', message)">
           <div class="flex min-w-0 items-start justify-between gap-2">
@@ -88,7 +88,7 @@ function draftPdfCount(message: DraftMessageItem) {
         </div>
       </div>
     </div>
-    <div v-else class="rounded-xl bg-[var(--lumina-sheet)] px-4 py-10 text-center text-xs text-muted-foreground">
+    <div v-else class="rounded-xl bg-[var(--koi-sheet)] px-4 py-10 text-center text-xs text-muted-foreground">
       {{ props.draftMessages.length ? '没有匹配的草稿' : '暂无草稿' }}
     </div>
   </section>

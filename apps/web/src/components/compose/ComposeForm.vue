@@ -766,7 +766,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
 
 <template>
   <main
-    class="lumina-sheet relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl"
+    class="koi-sheet relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl"
     @dragenter="onFormDragEnter"
     @dragover="onFormDragOver"
     @dragleave="onFormDragLeave"
@@ -783,7 +783,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
     >
       <div
         v-if="isDraggingAttachment"
-        class="pointer-events-none absolute inset-2 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-foreground/35 bg-[var(--lumina-sheet)]/90 backdrop-blur-sm"
+        class="pointer-events-none absolute inset-2 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-foreground/35 bg-[var(--koi-sheet)]/90 backdrop-blur-sm"
       >
         <div class="flex size-12 items-center justify-center rounded-2xl bg-black/[0.06] text-foreground dark:bg-white/[0.1]">
           <Paperclip class="size-5" />
@@ -850,7 +850,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             v-for="(recipient, index) in getRecipientChips(field.id)"
             :key="`${field.id}-${recipient}-${index}`"
             class="inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs"
-            :class="isValidRecipient(recipient) ? 'border-border/80 bg-[var(--lumina-sheet-subtle)] text-foreground' : 'border-destructive/40 bg-destructive/10 text-destructive'"
+            :class="isValidRecipient(recipient) ? 'border-border/80 bg-[var(--koi-sheet-subtle)] text-foreground' : 'border-destructive/40 bg-destructive/10 text-destructive'"
             :title="isValidRecipient(recipient) ? getRecipientEmail(recipient) : '邮箱地址无效'"
           >
             <span class="max-w-[220px] truncate">{{ recipient }}</span>
@@ -878,7 +878,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             v-for="contact in suggestedContacts"
             :key="contact.id"
             type="button"
-            class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/70 bg-[var(--lumina-sheet-subtle)] px-2.5 py-1 text-xs transition-colors hover:border-foreground/25 hover:bg-[var(--lumina-sheet)]"
+            class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/70 bg-[var(--koi-sheet-subtle)] px-2.5 py-1 text-xs transition-colors hover:border-foreground/25 hover:bg-[var(--koi-sheet)]"
             @mousedown.prevent="addContactRecipient(field.id, contact)"
           >
             <span class="truncate font-medium text-foreground">{{ contact.displayName || contact.email }}</span>
@@ -906,10 +906,10 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
     </div>
 
     <!-- Compact Template & Signature Bar -->
-    <div class="flex shrink-0 flex-wrap items-center gap-2 border-y border-border/60 bg-[var(--lumina-sheet-subtle)] px-5 py-2">
+    <div class="flex shrink-0 flex-wrap items-center gap-2 border-y border-border/60 bg-[var(--koi-sheet-subtle)] px-5 py-2">
       <div class="flex min-w-0 items-center gap-1.5">
         <Select v-model="selectedTemplateId">
-          <SelectTrigger class="h-7 w-40 rounded-lg border-border/70 bg-[var(--lumina-sheet)] text-xs">
+          <SelectTrigger class="h-7 w-40 rounded-lg border-border/70 bg-[var(--koi-sheet)] text-xs">
             <span class="truncate">{{ selectedTemplate?.name ?? '选择模板...' }}</span>
           </SelectTrigger>
           <SelectContent class="rounded-xl">
@@ -922,7 +922,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
         </Select>
         <button
           type="button"
-          class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+          class="h-7 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
           :disabled="!selectedTemplate"
           @click="selectedTemplate && insertSelectedTemplate(selectedTemplate)"
         >
@@ -934,7 +934,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
 
       <div class="flex min-w-0 items-center gap-1.5">
         <Select v-model="selectedSignatureId">
-          <SelectTrigger class="h-7 w-40 rounded-lg border-border/70 bg-[var(--lumina-sheet)] text-xs">
+          <SelectTrigger class="h-7 w-40 rounded-lg border-border/70 bg-[var(--koi-sheet)] text-xs">
             <span class="truncate">{{ selectedSignature?.name ?? '选择签名...' }}</span>
           </SelectTrigger>
           <SelectContent class="rounded-xl">
@@ -947,7 +947,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
         </Select>
         <button
           type="button"
-          class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+          class="h-7 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
           :disabled="!selectedSignature"
           @click="selectedSignature && insertSelectedSignature(selectedSignature)"
         >
@@ -967,7 +967,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
         <AppTooltip :content="isEditorExpanded ? '还原编辑区' : '放大编辑区（专注写作）'">
           <button
             type="button"
-            class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
             :aria-label="isEditorExpanded ? '还原编辑区' : '放大编辑区'"
             @click="isEditorExpanded = !isEditorExpanded"
           >
@@ -980,9 +980,9 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
     </div>
 
     <!-- Collapsible AI Compose / Polish / English / Translate Drawer -->
-    <div v-if="showAiAssistant" class="shrink-0 border-b border-border/60 bg-[var(--lumina-sheet-subtle)] px-5 py-3">
+    <div v-if="showAiAssistant" class="shrink-0 border-b border-border/60 bg-[var(--koi-sheet-subtle)] px-5 py-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-1 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] p-0.5">
+        <div class="flex flex-wrap items-center gap-1 rounded-lg border border-border/70 bg-[var(--koi-sheet)] p-0.5">
           <button
             v-for="tab in [
               { id: 'compose', label: 'AI 撰写' },
@@ -1004,7 +1004,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
           <select
             v-if="aiMode !== 'translate'"
             v-model="aiTone"
-            class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-xs text-foreground"
+            class="h-7 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2 text-xs text-foreground"
           >
             <option value="专业简洁">专业简洁</option>
             <option value="正式商务">正式商务</option>
@@ -1014,7 +1014,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
           <select
             v-else
             v-model="aiTargetLanguage"
-            class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-xs text-foreground"
+            class="h-7 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2 text-xs text-foreground"
           >
             <option value="英文">翻译为英文</option>
             <option value="简体中文">翻译为中文</option>
@@ -1030,7 +1030,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
       <div class="mt-2.5 flex gap-2">
         <Input
           v-model="aiPrompt"
-          class="h-8 flex-1 rounded-[9px] bg-[var(--lumina-sheet)] text-xs"
+          class="h-8 flex-1 rounded-[9px] bg-[var(--koi-sheet)] text-xs"
           :placeholder="aiMode === 'compose' ? '输入邮件要点（如：通知客户周五前确认报价单）' : aiMode === 'translate' ? '可选补充要求（如：保留专有名词）' : '可选优化要求（如：更精简 / 更有说服力）'"
           @keydown.enter.prevent="runAiCompose"
         />
@@ -1048,10 +1048,10 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
 
       <div v-if="aiError" class="mt-2 text-xs text-destructive">{{ aiError }}</div>
 
-      <div v-if="aiResult" class="mt-2.5 rounded-xl border border-border/70 bg-[var(--lumina-sheet)] p-3 text-xs">
+      <div v-if="aiResult" class="mt-2.5 rounded-xl border border-border/70 bg-[var(--koi-sheet)] p-3 text-xs">
         <div v-if="aiResult.subject" class="font-semibold text-foreground">建议主题：{{ aiResult.subject }}</div>
         <div class="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap leading-relaxed text-foreground/90">{{ aiResult.text }}</div>
-        <div v-if="aiResult.notes" class="mt-2 rounded-lg bg-[var(--lumina-sheet-subtle)] px-2.5 py-1.5 text-[11px] text-muted-foreground">
+        <div v-if="aiResult.notes" class="mt-2 rounded-lg bg-[var(--koi-sheet-subtle)] px-2.5 py-1.5 text-[11px] text-muted-foreground">
           {{ aiResult.notes }}
         </div>
         <div class="mt-2.5 flex justify-end gap-2">
@@ -1072,7 +1072,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
       />
       <div
         v-show="!isEditorExpanded || compose.attachments.length"
-        class="lumina-inset-group grid shrink-0 gap-2 rounded-xl px-3.5 py-2.5 transition-colors"
+        class="koi-inset-group grid shrink-0 gap-2 rounded-xl px-3.5 py-2.5 transition-colors"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex min-w-0 items-center gap-2 text-xs font-medium">
@@ -1210,7 +1210,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
     </div>
 
     <!-- Pinned Action Footer -->
-    <div class="sticky bottom-0 z-10 flex shrink-0 flex-col gap-2.5 rounded-b-2xl border-t border-border/60 bg-[var(--lumina-sheet)]/95 px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-2.5 backdrop-blur-md sm:px-5 sm:py-3">
+    <div class="sticky bottom-0 z-10 flex shrink-0 flex-col gap-2.5 rounded-b-2xl border-t border-border/60 bg-[var(--koi-sheet)]/95 px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-2.5 backdrop-blur-md sm:px-5 sm:py-3">
       <!-- Schedule Send & Follow-up Options Bar (Custom Popover Pills, No Native Controls) -->
       <div class="flex flex-wrap items-center gap-2 text-xs">
         <!-- Custom Scheduled Send Popover -->
@@ -1220,7 +1220,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             class="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-medium transition-colors"
             :class="scheduleEnabled
               ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
-              : 'border-border/80 bg-[var(--lumina-sheet)] text-muted-foreground hover:border-border hover:text-foreground'"
+              : 'border-border/80 bg-[var(--koi-sheet)] text-muted-foreground hover:border-border hover:text-foreground'"
             @click="schedulePopoverOpen = !schedulePopoverOpen; followUpPopoverOpen = false"
           >
             <Clock class="size-3.5 shrink-0" />
@@ -1230,7 +1230,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
 
           <div
             v-if="schedulePopoverOpen"
-            class="absolute bottom-full left-0 z-40 mb-2 w-[310px] rounded-2xl border border-border bg-[var(--lumina-sheet)] p-3 shadow-[var(--lumina-shadow-float)]"
+            class="absolute bottom-full left-0 z-40 mb-2 w-[310px] rounded-2xl border border-border bg-[var(--koi-sheet)] p-3 shadow-[var(--koi-shadow-float)]"
           >
             <div class="mb-2 flex items-center justify-between">
               <span class="text-xs font-semibold text-foreground">定时发送时间</span>
@@ -1248,7 +1248,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
                 v-for="preset in schedulePresets"
                 :key="preset.key"
                 type="button"
-                class="flex flex-col items-start rounded-xl border border-border/70 bg-[var(--lumina-sheet-subtle)] px-2.5 py-2 text-left transition-colors hover:border-foreground/30 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                class="flex flex-col items-start rounded-xl border border-border/70 bg-[var(--koi-sheet-subtle)] px-2.5 py-2 text-left transition-colors hover:border-foreground/30 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
                 @click="applyScheduleDate(preset.date)"
               >
                 <span class="text-[12px] font-medium text-foreground">{{ preset.label }}</span>
@@ -1266,14 +1266,14 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
                   class="rounded-lg border px-2 py-1 text-[11px] transition-colors"
                   :class="customScheduleDayOffset === day.offset
                     ? 'border-zinc-900 bg-zinc-900 font-medium text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
-                    : 'border-border/70 bg-[var(--lumina-sheet-subtle)] text-foreground/85 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'"
+                    : 'border-border/70 bg-[var(--koi-sheet-subtle)] text-foreground/85 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'"
                   @click="customScheduleDayOffset = day.offset"
                 >
                   {{ day.label }}
                 </button>
               </div>
               <div class="mt-2 flex items-center justify-between gap-2">
-                <div class="inline-flex items-center gap-1 rounded-xl border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2 py-1">
+                <div class="inline-flex items-center gap-1 rounded-xl border border-border/75 bg-[var(--koi-sheet-subtle)] px-2 py-1">
                   <button type="button" class="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]" @click="stepScheduleHour(-1)">−</button>
                   <span class="w-6 text-center text-xs font-semibold tabular-nums text-foreground">{{ String(customScheduleHour).padStart(2, '0') }}</span>
                   <button type="button" class="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]" @click="stepScheduleHour(1)">+</button>
@@ -1301,7 +1301,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             class="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-medium transition-colors"
             :class="followUpEnabled
               ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
-              : 'border-border/80 bg-[var(--lumina-sheet)] text-muted-foreground hover:border-border hover:text-foreground'"
+              : 'border-border/80 bg-[var(--koi-sheet)] text-muted-foreground hover:border-border hover:text-foreground'"
             @click="followUpPopoverOpen = !followUpPopoverOpen; schedulePopoverOpen = false"
           >
             <BellRing class="size-3.5 shrink-0" />
@@ -1311,7 +1311,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
 
           <div
             v-if="followUpPopoverOpen"
-            class="absolute bottom-full left-0 z-40 mb-2 w-[236px] rounded-2xl border border-border bg-[var(--lumina-sheet)] p-2 shadow-[var(--lumina-shadow-float)]"
+            class="absolute bottom-full left-0 z-40 mb-2 w-[236px] rounded-2xl border border-border bg-[var(--koi-sheet)] p-2 shadow-[var(--koi-shadow-float)]"
           >
             <div class="mb-1 flex items-center justify-between px-2 py-1">
               <span class="text-xs font-semibold text-foreground">未回复提醒</span>
@@ -1347,7 +1347,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
           <button
             v-if="preferredReplyLang"
             type="button"
-            class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-[11.5px] font-medium text-foreground transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+            class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-[var(--koi-sheet)] px-2 text-[11.5px] font-medium text-foreground transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
             @click="runBackTranslate(preferredReplyLang)"
           >
             <Languages class="size-3.5" />
@@ -1355,7 +1355,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
           </button>
           <button
             type="button"
-            class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
+            class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-[var(--koi-sheet)] px-2 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
             @click="runPreSendCheck"
           >
             <ShieldCheck class="size-3.5" />
@@ -1415,11 +1415,11 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             {{ preSendCheckResult.summary }}
           </div>
           <div v-if="preSendCheckResult.issues.length" class="grid gap-1.5">
-            <div v-for="(issue, idx) in preSendCheckResult.issues" :key="idx" class="rounded-lg border border-border/70 bg-[var(--lumina-sheet-subtle)] px-3 py-2 text-foreground/90">
+            <div v-for="(issue, idx) in preSendCheckResult.issues" :key="idx" class="rounded-lg border border-border/70 bg-[var(--koi-sheet-subtle)] px-3 py-2 text-foreground/90">
               · {{ issue.message }}
             </div>
           </div>
-          <div class="rounded-xl border border-border/70 bg-[var(--lumina-sheet-subtle)] p-3">
+          <div class="rounded-xl border border-border/70 bg-[var(--koi-sheet-subtle)] p-3">
             <div class="mb-1.5 font-medium text-foreground">AI 润色建议版</div>
             <div class="max-h-48 overflow-y-auto whitespace-pre-wrap leading-relaxed text-foreground/90">{{ preSendCheckResult.polishedText }}</div>
           </div>
@@ -1446,7 +1446,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
           <span>正在翻译为 {{ backTranslateLang }}...</span>
         </div>
         <div v-else-if="backTranslateResult" class="grid gap-3 text-xs">
-          <div class="rounded-xl border border-border/70 bg-[var(--lumina-sheet-subtle)] p-3">
+          <div class="rounded-xl border border-border/70 bg-[var(--koi-sheet-subtle)] p-3">
             <div class="mb-1 font-medium text-foreground">{{ backTranslateResult.targetLanguage }} 译文</div>
             <div class="max-h-52 overflow-y-auto whitespace-pre-wrap leading-relaxed text-foreground">{{ backTranslateResult.translatedText }}</div>
           </div>

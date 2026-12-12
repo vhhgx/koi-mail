@@ -37,7 +37,7 @@ function delay(ms: number) {
 }
 
 function resolveMaxIdleWatchers() {
-  const configured = Number(process.env.LUMINA_MAX_IDLE_WATCHERS ?? 50)
+  const configured = Number(process.env.KOI_MAX_IDLE_WATCHERS ?? 50)
   return Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : 50
 }
 

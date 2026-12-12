@@ -224,7 +224,7 @@ async function seedData(prisma) {
   return { account, email, failureEmail, clean, duplicate, unavailable, infected }
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'lumina-attachment-download-runtime-'))
+const dir = mkdtempSync(join(tmpdir(), 'koi-attachment-download-runtime-'))
 const dbPath = join(dir, 'runtime.db')
 const databaseUrl = `file:${dbPath}`
 const port = 4400 + Math.floor(Math.random() * 1000)
@@ -288,7 +288,7 @@ try {
   })
   assert(cleanResponse.ok, `Clean attachment download failed with HTTP ${cleanResponse.status}`)
   assert(cleanResponse.headers.get('content-type')?.startsWith('text/plain'), 'Clean attachment content-type header is wrong')
-  assert(cleanResponse.headers.get('x-lumina-untrusted-content') === 'true', 'Clean attachment should mark content as untrusted')
+  assert(cleanResponse.headers.get('x-koi-untrusted-content') === 'true', 'Clean attachment should mark content as untrusted')
   assert(Buffer.from(await cleanResponse.arrayBuffer()).toString('utf8') === 'invoice clean', 'Clean attachment content mismatch')
 
   await expectJsonError(`${baseUrl}/api/attachments/${seeded.unavailable.id}`, {
@@ -303,7 +303,7 @@ try {
   })
   assert(zipResponse.ok, `Download-all failed with HTTP ${zipResponse.status}`)
   assert(zipResponse.headers.get('content-type')?.startsWith('application/zip'), 'Download-all content-type header is wrong')
-  assert(zipResponse.headers.get('x-lumina-untrusted-content') === 'true', 'Download-all should mark content as untrusted')
+  assert(zipResponse.headers.get('x-koi-untrusted-content') === 'true', 'Download-all should mark content as untrusted')
   const zipEntries = parseStoredZip(Buffer.from(await zipResponse.arrayBuffer()))
   assert(zipEntries.get('invoice.txt')?.toString('utf8') === 'invoice clean', 'Download-all missing first clean attachment')
   assert(zipEntries.get('invoice (2).txt')?.toString('utf8') === 'invoice duplicate', 'Download-all did not preserve duplicate attachment with unique zip name')

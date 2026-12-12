@@ -42,14 +42,14 @@ function getEmailBodyStyles(dark: boolean, fontFamily: string) {
     p { margin: 0 0 1rem; }
     a { color: ${link}; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
     img { max-width: 100%; height: auto; vertical-align: middle; border: 0; }
-    img[data-lumina-blocked-image="true"] { display: none; }
+    img[data-koi-blocked-image="true"] { display: none; }
     table { max-width: 100%; border-collapse: collapse; }
     table, tbody, thead, tfoot, tr { box-sizing: border-box; }
     td, th { vertical-align: top; }
     blockquote { margin: 0.85rem 0; padding: 0.15rem 0 0.15rem 0.9rem; border-left: 2px solid ${quoteBorder}; color: ${quote}; font-size: 13.5px; line-height: 1.65; }
     blockquote p { margin: 0 0 0.65rem; }
     blockquote p:last-child { margin-bottom: 0; }
-    .lumina-quote-toggle {
+    .koi-quote-toggle {
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -62,11 +62,11 @@ function getEmailBodyStyles(dark: boolean, fontFamily: string) {
       font: 500 12px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "PingFang SC", sans-serif;
       cursor: pointer;
     }
-    .lumina-quote-toggle:hover {
+    .koi-quote-toggle:hover {
       color: ${fg};
       background: ${dark ? 'rgba(255,255,255,0.1)' : 'rgba(24,22,18,0.08)'};
     }
-    .lumina-quote-collapsed { display: none !important; }
+    .koi-quote-collapsed { display: none !important; }
     pre, code { white-space: pre-wrap; overflow-wrap: anywhere; }
     pre { max-width: 100%; overflow-x: auto; }
     [width] { max-width: 100%; }
@@ -107,12 +107,12 @@ function enhanceQuotedBlocks(container: HTMLElement) {
 
     const button = document.createElement('button')
     button.type = 'button'
-    button.className = 'lumina-quote-toggle'
+    button.className = 'koi-quote-toggle'
     button.textContent = '··· 显示引用内容'
-    quote.classList.add('lumina-quote-collapsed')
+    quote.classList.add('koi-quote-collapsed')
 
     button.addEventListener('click', () => {
-      const collapsed = quote.classList.toggle('lumina-quote-collapsed')
+      const collapsed = quote.classList.toggle('koi-quote-collapsed')
       button.textContent = collapsed ? '··· 显示引用内容' : '收起引用内容'
     })
 
@@ -123,7 +123,7 @@ function enhanceQuotedBlocks(container: HTMLElement) {
 function enhanceImages(container: HTMLElement) {
   const images = Array.from(container.querySelectorAll('img'))
   for (const img of images) {
-    if (img.getAttribute('data-lumina-blocked-image') === 'true') {
+    if (img.getAttribute('data-koi-blocked-image') === 'true') {
       continue
     }
     const attrWidth = Number.parseInt(img.getAttribute('width') || '', 10)
@@ -154,7 +154,7 @@ function renderEmailBody() {
   if (!host.value) return
   shadowRoot ||= host.value.attachShadow({ mode: 'open' })
   const cleanHtml = DOMPurify.sanitize(props.html || '', {
-    ADD_ATTR: ['target', 'rel', 'data-lumina-blocked-image'],
+    ADD_ATTR: ['target', 'rel', 'data-koi-blocked-image'],
     FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form'],
   })
   shadowRoot.innerHTML = `<style>${getEmailBodyStyles(isDark.value, resolvedBodyFontFamily.value)}</style><div class="email-document">${cleanHtml}</div>`

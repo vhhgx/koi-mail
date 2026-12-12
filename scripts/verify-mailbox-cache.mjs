@@ -4,7 +4,7 @@ const mailboxSource = readFileSync('apps/web/src/composables/useMailbox.ts', 'ut
 const mailListSource = readFileSync('apps/web/src/components/mail/MailList.vue', 'utf8')
 const mailDetailSource = readFileSync('apps/web/src/components/mail/MailDetail.vue', 'utf8')
 
-assertIncludes(mailboxSource, "MAILBOX_CACHE_KEY = 'lumina-mailbox-cache-v1'", 'mailbox cache key')
+assertIncludes(mailboxSource, "MAILBOX_CACHE_KEY = 'koi-mailbox-cache-v1'", 'mailbox cache key')
 assertIncludes(mailboxSource, 'readStoredMailboxCache(initialMailboxState)', 'boot cache read')
 assertIncludes(mailboxSource, 'default: () => ({ accounts: bootCache?.accounts ?? [] })', 'cached accounts default')
 assertIncludes(mailboxSource, 'default: () => ({ emails: bootCache?.emails ?? [] })', 'cached emails default')

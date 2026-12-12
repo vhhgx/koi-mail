@@ -62,7 +62,7 @@ async function stopProcess(child) {
   if (child.exitCode === null) child.kill('SIGKILL')
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'lumina-sync-policy-'))
+const dir = mkdtempSync(join(tmpdir(), 'koi-sync-policy-'))
 const dbPath = join(dir, 'runtime.db')
 const databaseUrl = `file:${dbPath}`
 const port = await findAvailablePort()
@@ -135,8 +135,8 @@ try {
   })
   assert(setup.response.ok, `setup failed: ${JSON.stringify(setup.body)}`)
   const cookie = (setup.response.headers.get('set-cookie') || '').split(';')[0]
-  assert(cookie.includes('lumina_session='), 'setup did not create a session cookie')
-  const headers = { cookie, 'x-lumina-action': 'true' }
+  assert(cookie.includes('koi_session='), 'setup did not create a session cookie')
+  const headers = { cookie, 'x-koi-action': 'true' }
 
   const created = await requestJson(`${baseUrl}/api/accounts`, {
     method: 'POST',
@@ -227,7 +227,7 @@ try {
   const oauthCookies = typeof oauthStart.headers.getSetCookie === 'function'
     ? oauthStart.headers.getSetCookie().map((value) => value.split(';')[0])
     : []
-  assert(oauthCookies.some((value) => value.startsWith('lumina_oauth_context_gmail=')), 'OAuth reconnect context cookie is missing')
+  assert(oauthCookies.some((value) => value.startsWith('koi_oauth_context_gmail=')), 'OAuth reconnect context cookie is missing')
 
   const callback = await fetch(`${baseUrl}/api/oauth/gmail/callback?code=fake-code&state=invalid-state`, {
     headers: { cookie: [cookie, ...oauthCookies].join('; ') },

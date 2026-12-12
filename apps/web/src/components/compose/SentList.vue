@@ -87,15 +87,15 @@ function attemptLabel(attempt: NonNullable<SentMessageItem['attempts']>[number])
 <template>
   <section class="min-w-0">
     <div class="mb-3 grid gap-2">
-      <Input v-model="filters.q" class="h-8 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="搜索收件人、主题或错误" />
+      <Input v-model="filters.q" class="h-8 rounded-[9px] bg-[var(--koi-sheet)] text-xs" placeholder="搜索收件人、主题或错误" />
       <div class="grid grid-cols-3 gap-1.5">
-        <select v-model="filters.status" class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-[11px] text-foreground">
+        <select v-model="filters.status" class="h-7 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2 text-[11px] text-foreground">
           <option v-for="option in statusOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
-        <select v-model="filters.hasAttachment" class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-[11px] text-foreground">
+        <select v-model="filters.hasAttachment" class="h-7 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2 text-[11px] text-foreground">
           <option v-for="option in booleanFilterOptions" :key="option.value" :value="option.value">附件:{{ option.label }}</option>
         </select>
-        <select v-model="filters.hasPdf" class="h-7 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-[11px] text-foreground">
+        <select v-model="filters.hasPdf" class="h-7 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2 text-[11px] text-foreground">
           <option v-for="option in booleanFilterOptions" :key="option.value" :value="option.value">PDF:{{ option.label }}</option>
         </select>
       </div>
@@ -104,7 +104,7 @@ function attemptLabel(attempt: NonNullable<SentMessageItem['attempts']>[number])
       </div>
     </div>
     <div v-if="props.sentMessages.length" class="space-y-2.5">
-      <div v-for="message in props.sentMessages" :key="message.id" class="rounded-xl bg-[var(--lumina-sheet)] p-3">
+      <div v-for="message in props.sentMessages" :key="message.id" class="rounded-xl bg-[var(--koi-sheet)] p-3">
         <div class="mb-1 flex items-start justify-between gap-3">
           <div class="min-w-0">
             <div class="truncate text-sm font-medium">{{ message.subject }}</div>

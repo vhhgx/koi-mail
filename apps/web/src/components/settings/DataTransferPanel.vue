@@ -138,7 +138,7 @@ async function runExport() {
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
     const link = document.createElement('a')
     link.href = url
-    link.download = `lumina-mail-backup-${stamp}.json`
+    link.download = `koi-mail-backup-${stamp}.json`
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -173,8 +173,8 @@ async function onSelectImportFile(event: Event) {
   try {
     const text = await file.text()
     const parsed = JSON.parse(text) as Record<string, unknown>
-    if (!parsed || typeof parsed !== 'object' || parsed.app !== 'lumina-mail') {
-      throw new Error('不是有效的 Lumina Mail 备份文件')
+    if (!parsed || typeof parsed !== 'object' || parsed.app !== 'koi-mail') {
+      throw new Error('不是有效的 Koi Mail 备份文件')
     }
     importFileName.value = file.name
     importPayload.value = parsed
@@ -261,7 +261,7 @@ function moduleLabel(id: string) {
             {{ allVisibleSelected ? '取消全选' : '全选' }}
           </button>
         </div>
-        <div class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+        <div class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
           <button
             v-for="item in visibleModules"
             :key="item.id"
@@ -282,7 +282,7 @@ function moduleLabel(id: string) {
               class="flex size-[18px] shrink-0 items-center justify-center rounded-[6px] border transition-all"
               :class="selectedExportModules.includes(item.id)
                 ? 'border-primary bg-primary text-primary-foreground shadow-xs'
-                : 'border-border/90 bg-[var(--lumina-sheet)] text-transparent'"
+                : 'border-border/90 bg-[var(--koi-sheet)] text-transparent'"
             >
               <Check class="size-3 stroke-[2.75]" />
             </span>
@@ -291,7 +291,7 @@ function moduleLabel(id: string) {
       </div>
 
       <!-- Optional Encrypted Credentials (Admin Only) -->
-      <div v-if="props.isAdmin" class="lumina-inset-group grid gap-3 rounded-[13px] p-4">
+      <div v-if="props.isAdmin" class="koi-inset-group grid gap-3 rounded-[13px] p-4">
         <div class="flex items-center justify-between gap-3">
           <div class="min-w-0">
             <div class="flex items-center gap-1.5 text-[13px] font-medium text-foreground">
@@ -324,7 +324,7 @@ function moduleLabel(id: string) {
             v-model="exportPassphrase"
             type="password"
             autocomplete="new-password"
-            class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+            class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
             placeholder="导入时需输入同一口令解密邮箱授权码"
           />
         </label>
@@ -346,7 +346,7 @@ function moduleLabel(id: string) {
 
     <!-- Import Tab -->
     <div v-else class="flex flex-col gap-4">
-      <div class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+      <div class="koi-inset-group grid gap-4 rounded-[13px] p-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="flex min-w-0 items-center gap-2.5">
             <div class="flex size-9 shrink-0 items-center justify-center rounded-xl bg-black/[0.05] text-muted-foreground dark:bg-white/[0.08]">
@@ -354,14 +354,14 @@ function moduleLabel(id: string) {
             </div>
             <div class="min-w-0">
               <div class="truncate text-[13px] font-medium text-foreground">
-                {{ importFileName || '选择 Lumina Mail 备份文件 (.json)' }}
+                {{ importFileName || '选择 Koi Mail 备份文件 (.json)' }}
               </div>
               <div class="text-xs text-muted-foreground">
                 {{ importPayload ? `已加载备份 · ${importHasEncryptedCredentials ? '包含加密凭据' : '仅配置参数'}` : '导入前可先执行预览，不会直接覆盖现有数据' }}
               </div>
             </div>
           </div>
-          <label class="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.04]">
+          <label class="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.04]">
             <Upload class="size-3.5" />
             <span>{{ importFileName ? '重新选择' : '选择文件' }}</span>
             <input type="file" accept=".json,application/json" class="hidden" @change="onSelectImportFile">
@@ -371,7 +371,7 @@ function moduleLabel(id: string) {
         <div class="grid gap-3.5 sm:grid-cols-2">
           <label class="grid gap-1.5">
             <span class="text-xs font-medium text-foreground/85">遇到同名 / 同邮箱记录时</span>
-            <select v-model="importConflictMode" class="h-9 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-2.5 text-[13px] text-foreground">
+            <select v-model="importConflictMode" class="h-9 rounded-[9px] border border-input bg-[var(--koi-sheet)] px-2.5 text-[13px] text-foreground">
               <option value="skip">跳过已存在项（安全合并）</option>
               <option value="overwrite">覆盖更新已存在项</option>
             </select>
@@ -383,7 +383,7 @@ function moduleLabel(id: string) {
               v-model="importPassphrase"
               type="password"
               autocomplete="off"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+              class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
               placeholder="输入导出时设置的口令以恢复授权码"
             />
           </label>
@@ -391,7 +391,7 @@ function moduleLabel(id: string) {
       </div>
 
       <!-- Dry-Run Preview Summary -->
-      <div v-if="importPreview" class="lumina-inset-group grid gap-3 rounded-[13px] p-4">
+      <div v-if="importPreview" class="koi-inset-group grid gap-3 rounded-[13px] p-4">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-1.5 text-[13px] font-medium text-foreground">
             <ShieldCheck class="size-4 text-emerald-600 dark:text-emerald-400" />
@@ -402,7 +402,7 @@ function moduleLabel(id: string) {
           </span>
         </div>
 
-        <div class="divide-y divide-border/60 rounded-xl bg-[var(--lumina-sheet)]">
+        <div class="divide-y divide-border/60 rounded-xl bg-[var(--koi-sheet)]">
           <div
             v-for="(stats, modId) in importPreview.modules"
             :key="modId"
@@ -425,7 +425,7 @@ function moduleLabel(id: string) {
       <div class="flex items-center justify-end gap-2">
         <button
           type="button"
-          class="inline-flex h-9 items-center rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50"
+          class="inline-flex h-9 items-center rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50"
           :disabled="!importPayload || isPreviewing || isImporting"
           @click="runImport(true)"
         >

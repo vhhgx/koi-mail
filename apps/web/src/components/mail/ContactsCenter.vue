@@ -386,7 +386,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="lumina-sheet flex h-full min-h-0 flex-1 overflow-hidden lg:rounded-2xl">
+  <section class="koi-sheet flex h-full min-h-0 flex-1 overflow-hidden lg:rounded-2xl">
     <!-- Left Contact Stream Column (Matches MailList Structure) -->
     <aside class="flex h-full min-h-0 w-full flex-col border-r border-border/60 lg:w-[348px] lg:shrink-0">
       <div class="shrink-0 border-b border-border/60 px-3.5 pb-2.5 pt-3.5">
@@ -432,7 +432,7 @@ onBeforeUnmount(() => {
               </AppTooltip>
               <div
                 v-if="showExportMenu"
-                class="absolute right-0 top-full z-40 mt-1 w-36 rounded-xl border border-border bg-[var(--lumina-sheet)] p-1 shadow-[var(--lumina-shadow-float)]"
+                class="absolute right-0 top-full z-40 mt-1 w-36 rounded-xl border border-border bg-[var(--koi-sheet)] p-1 shadow-[var(--koi-shadow-float)]"
               >
                 <a
                   href="/api/contacts/export?format=csv"
@@ -470,7 +470,7 @@ onBeforeUnmount(() => {
           <input
             v-model="searchInput"
             type="text"
-            class="h-[34px] w-full rounded-[10px] border border-transparent bg-black/[0.045] pl-8 pr-7 text-[12.5px] text-foreground placeholder:text-muted-foreground transition-all focus:border-border focus:bg-[var(--lumina-sheet)] focus:shadow-sm focus:outline-none dark:bg-white/[0.055]"
+            class="h-[34px] w-full rounded-[10px] border border-transparent bg-black/[0.045] pl-8 pr-7 text-[12.5px] text-foreground placeholder:text-muted-foreground transition-all focus:border-border focus:bg-[var(--koi-sheet)] focus:shadow-sm focus:outline-none dark:bg-white/[0.055]"
             placeholder="搜索姓名、别名、邮箱..."
           >
           <button
@@ -524,7 +524,7 @@ onBeforeUnmount(() => {
             class="group flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors"
             :class="[
               !isCreatingNew && selectedId === item.id
-                ? 'lumina-row-selected'
+                ? 'koi-row-selected'
                 : 'hover:bg-black/[0.035] dark:hover:bg-white/[0.045]',
               item.isBlocked ? 'opacity-65' : '',
             ]"
@@ -558,7 +558,7 @@ onBeforeUnmount(() => {
     </aside>
 
     <!-- Right Contact Profile Detail (Flat, Airy 2-Column Editorial Layout) -->
-    <div class="hidden min-h-0 flex-1 flex-col overflow-hidden bg-[var(--lumina-sheet)] lg:flex">
+    <div class="hidden min-h-0 flex-1 flex-col overflow-hidden bg-[var(--koi-sheet)] lg:flex">
       <div v-if="!selectedContact && !isCreatingNew" class="flex h-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
         <Contact class="size-8 opacity-30" />
         <span>选择左侧联系人查看往来统计与 AI 协作策略</span>
@@ -587,7 +587,7 @@ onBeforeUnmount(() => {
 
                 <div
                   v-if="showAvatarPopover"
-                  class="absolute left-0 top-full z-40 mt-2 w-64 rounded-2xl border border-border bg-[var(--lumina-sheet)] p-3 shadow-[var(--lumina-shadow-float)]"
+                  class="absolute left-0 top-full z-40 mt-2 w-64 rounded-2xl border border-border bg-[var(--koi-sheet)] p-3 shadow-[var(--koi-shadow-float)]"
                 >
                   <div class="mb-2 text-[11px] font-medium text-muted-foreground">选择头像 Emoji 或输入图片链接</div>
                   <div class="mb-2.5 flex flex-wrap gap-1.5">
@@ -595,7 +595,7 @@ onBeforeUnmount(() => {
                       v-for="emoji in QUICK_AVATAR_EMOJIS"
                       :key="emoji"
                       type="button"
-                      class="flex size-8 items-center justify-center rounded-lg border border-border/60 bg-[var(--lumina-sheet-subtle)] text-base transition-colors hover:border-foreground/30"
+                      class="flex size-8 items-center justify-center rounded-lg border border-border/60 bg-[var(--koi-sheet-subtle)] text-base transition-colors hover:border-foreground/30"
                       @click="form.avatar = emoji; showAvatarPopover = false"
                     >
                       {{ emoji }}
@@ -606,7 +606,7 @@ onBeforeUnmount(() => {
                       v-model="form.avatar"
                       type="text"
                       placeholder="Emoji 或 https://..."
-                      class="h-7 min-w-0 flex-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet-subtle)] px-2 text-xs text-foreground outline-none focus:border-foreground/35"
+                      class="h-7 min-w-0 flex-1 rounded-lg border border-border/80 bg-[var(--koi-sheet-subtle)] px-2 text-xs text-foreground outline-none focus:border-foreground/35"
                     >
                     <button
                       v-if="form.avatar"
@@ -652,7 +652,7 @@ onBeforeUnmount(() => {
               <template v-if="selectedContact">
                 <button
                   type="button"
-                  class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/75 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                  class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/75 bg-[var(--koi-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
                   @click="composeToContact(selectedContact.email)"
                 >
                   <Mail class="size-3.5 text-muted-foreground" />
@@ -660,7 +660,7 @@ onBeforeUnmount(() => {
                 </button>
                 <button
                   type="button"
-                  class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/75 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                  class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/75 bg-[var(--koi-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
                   @click="emit('filterBySender', selectedContact.email)"
                 >
                   <ExternalLink class="size-3.5 text-muted-foreground" />
@@ -668,7 +668,7 @@ onBeforeUnmount(() => {
                 </button>
                 <button
                   type="button"
-                  class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/75 bg-[var(--lumina-sheet)] px-2.5 text-xs transition-colors"
+                  class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/75 bg-[var(--koi-sheet)] px-2.5 text-xs transition-colors"
                   :class="form.isBlocked ? 'text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300' : 'text-red-600 hover:bg-red-500/10 dark:text-red-400'"
                   @click="toggleBlockContact"
                 >
@@ -703,22 +703,22 @@ onBeforeUnmount(() => {
                 <div class="grid gap-3.5 sm:grid-cols-2">
                   <label class="grid gap-1.5">
                     <span class="text-xs font-medium text-foreground/80">主邮箱地址</span>
-                    <Input v-model="form.email" type="email" :disabled="Boolean(form.id)" class="h-9 rounded-[9px] bg-[var(--lumina-sheet-subtle)]/70 text-[13px]" placeholder="name@example.com" required />
+                    <Input v-model="form.email" type="email" :disabled="Boolean(form.id)" class="h-9 rounded-[9px] bg-[var(--koi-sheet-subtle)]/70 text-[13px]" placeholder="name@example.com" required />
                   </label>
                   <label class="grid gap-1.5">
                     <span class="text-xs font-medium text-foreground/80">别名（优先展示）</span>
-                    <Input v-model="form.alias" class="h-9 rounded-[9px] bg-[var(--lumina-sheet-subtle)]/70 text-[13px]" placeholder="如：张总 / 财务小李" />
+                    <Input v-model="form.alias" class="h-9 rounded-[9px] bg-[var(--koi-sheet-subtle)]/70 text-[13px]" placeholder="如：张总 / 财务小李" />
                   </label>
                 </div>
 
                 <div class="grid gap-3.5 sm:grid-cols-2">
                   <label class="grid gap-1.5">
                     <span class="text-xs font-medium text-foreground/80">姓名 / 显示名称</span>
-                    <Input v-model="form.displayName" class="h-9 rounded-[9px] bg-[var(--lumina-sheet-subtle)]/70 text-[13px]" placeholder="联系人姓名" />
+                    <Input v-model="form.displayName" class="h-9 rounded-[9px] bg-[var(--koi-sheet-subtle)]/70 text-[13px]" placeholder="联系人姓名" />
                   </label>
                   <label class="grid gap-1.5">
                     <span class="text-xs font-medium text-foreground/80">公司 / 组织</span>
-                    <Input v-model="form.company" class="h-9 rounded-[9px] bg-[var(--lumina-sheet-subtle)]/70 text-[13px]" placeholder="可选" />
+                    <Input v-model="form.company" class="h-9 rounded-[9px] bg-[var(--koi-sheet-subtle)]/70 text-[13px]" placeholder="可选" />
                   </label>
                 </div>
 
@@ -727,7 +727,7 @@ onBeforeUnmount(() => {
                   <textarea
                     v-model="form.notes"
                     rows="4"
-                    class="w-full rounded-[9px] border border-input bg-[var(--lumina-sheet-subtle)]/70 px-3 py-2 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:bg-[var(--lumina-sheet)] focus:outline-none"
+                    class="w-full rounded-[9px] border border-input bg-[var(--koi-sheet-subtle)]/70 px-3 py-2 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:bg-[var(--koi-sheet)] focus:outline-none"
                     placeholder="记录沟通背景、偏好或重要信息..."
                   />
                 </label>
@@ -768,7 +768,7 @@ onBeforeUnmount(() => {
                   <div v-if="showMergeBox" class="mt-2.5 flex flex-wrap items-center gap-2">
                     <select
                       v-model="mergeTargetId"
-                      class="h-8 min-w-[180px] flex-1 rounded-[9px] border border-input bg-[var(--lumina-sheet-subtle)] px-2.5 text-xs text-foreground"
+                      class="h-8 min-w-[180px] flex-1 rounded-[9px] border border-input bg-[var(--koi-sheet-subtle)] px-2.5 text-xs text-foreground"
                     >
                       <option value="">选择要合并到的目标联系人...</option>
                       <option v-for="cand in mergeCandidates" :key="cand.id" :value="cand.id">
@@ -814,7 +814,7 @@ onBeforeUnmount(() => {
                 <span class="text-xs font-medium text-foreground/80">客户常用语言</span>
                 <button
                   type="button"
-                  class="flex h-9 w-full items-center justify-between rounded-[9px] border border-input bg-[var(--lumina-sheet-subtle)]/70 px-3 text-left text-xs text-foreground transition-colors hover:border-foreground/25"
+                  class="flex h-9 w-full items-center justify-between rounded-[9px] border border-input bg-[var(--koi-sheet-subtle)]/70 px-3 text-left text-xs text-foreground transition-colors hover:border-foreground/25"
                   @click="showLangMenu = !showLangMenu"
                 >
                   <span class="truncate">{{ currentLangLabel }}</span>
@@ -822,7 +822,7 @@ onBeforeUnmount(() => {
                 </button>
                 <div
                   v-if="showLangMenu"
-                  class="absolute left-0 top-full z-30 mt-1 max-h-52 w-full overflow-y-auto rounded-xl border border-border bg-[var(--lumina-sheet)] p-1 shadow-[var(--lumina-shadow-float)]"
+                  class="absolute left-0 top-full z-30 mt-1 max-h-52 w-full overflow-y-auto rounded-xl border border-border bg-[var(--koi-sheet)] p-1 shadow-[var(--koi-shadow-float)]"
                 >
                   <button
                     v-for="opt in LANGUAGE_OPTIONS"

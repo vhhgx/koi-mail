@@ -1,6 +1,6 @@
 # Security Policy
 
-Lumina Mail handles sensitive credentials (IMAP/SMTP passwords, OAuth tokens, AI API keys, and Agent API keys) as well as untrusted email HTML and attachments. We take security issues seriously.
+Koi Mail handles sensitive credentials (IMAP/SMTP passwords, OAuth tokens, AI API keys, and Agent API keys) as well as untrusted email HTML and attachments. We take security issues seriously.
 
 ## Reporting a Vulnerability
 
@@ -16,9 +16,9 @@ We will acknowledge receipt and work on a fix as quickly as possible.
 
 ## Deployment Security Checklist
 
-Before exposing a Lumina Mail instance to the internet:
+Before exposing a Koi Mail instance to the internet:
 
 1. Set a strong, unique `MAIL_SECRET` (at least 32 random bytes, e.g. `openssl rand -hex 32`) and back it up safely — losing `MAIL_SECRET` makes stored encrypted mailbox/AI credentials unrecoverable.
-2. Serve Lumina Mail behind HTTPS and set `TRUST_PROXY="true"`, `APP_BASE_URL="https://mail.your-domain.com"`, and `CORS_ALLOWED_ORIGINS="https://mail.your-domain.com"`.
+2. Serve Koi Mail behind HTTPS and set `TRUST_PROXY="true"`, `APP_BASE_URL="https://mail.your-domain.com"`, and `CORS_ALLOWED_ORIGINS="https://mail.your-domain.com"`.
 3. Keep SQLite database files and attachment storage on a restricted, backed-up volume.
-4. For untrusted attachments in production, consider enabling ClamAV scanning (`LUMINA_ATTACHMENT_SCANNER="clamav"`).
+4. For untrusted attachments in production, consider enabling ClamAV scanning (`KOI_ATTACHMENT_SCANNER="clamav"`).

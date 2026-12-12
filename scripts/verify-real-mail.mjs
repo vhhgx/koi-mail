@@ -9,7 +9,7 @@ const runOAuth = process.env.RUN_OAUTH === '1'
 const sendTest = process.env.SEND_TEST === '1'
 const sendTo = process.env.SEND_TO || ''
 const idleReadyTimeoutMs = normalizePositiveInteger(process.env.IDLE_READY_TIMEOUT_MS, 10_000)
-let sessionCookie = process.env.LUMINA_SESSION_COOKIE || ''
+let sessionCookie = process.env.KOI_SESSION_COOKIE || ''
 
 const results = []
 
@@ -27,7 +27,7 @@ async function request(path, options = {}) {
     headers: {
       ...(options.body ? { 'content-type': 'application/json' } : {}),
       ...(sessionCookie ? { cookie: sessionCookie } : {}),
-      ...(['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? { 'x-lumina-action': 'true' } : {}),
+      ...(['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? { 'x-koi-action': 'true' } : {}),
       ...options.headers,
     },
   })
@@ -125,7 +125,7 @@ async function loginIfConfigured() {
       headers: sessionCookie ? { cookie: sessionCookie } : {},
     }).then((response) => response.ok ? response.json() : null).catch(() => null)
     if (auth?.user) return
-    throw new Error('verify-real-mail requires authentication. Set LOGIN_EMAIL and LOGIN_PASSWORD, or provide LUMINA_SESSION_COOKIE.')
+    throw new Error('verify-real-mail requires authentication. Set LOGIN_EMAIL and LOGIN_PASSWORD, or provide KOI_SESSION_COOKIE.')
   }
 
   const response = await fetch(`${baseUrl}/api/auth/login`, {
@@ -639,7 +639,7 @@ for (const account of accounts) {
     }
 
     await check(`${label} send test`, async () => {
-      const subject = `Lumina Mail verification ${new Date().toISOString()}`
+      const subject = `Koi Mail verification ${new Date().toISOString()}`
       const response = await request('/api/send', {
         method: 'POST',
         body: JSON.stringify({

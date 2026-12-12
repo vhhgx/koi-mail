@@ -718,26 +718,26 @@ function scanAttachmentWithLocalPolicy(filename: string, contentType: string, co
 }
 
 function getClamAvConfig(env: NodeJS.ProcessEnv): ClamAvConfig | null {
-  const scanner = env.LUMINA_ATTACHMENT_SCANNER?.trim().toLowerCase()
+  const scanner = env.KOI_ATTACHMENT_SCANNER?.trim().toLowerCase()
   if (scanner && scanner !== 'clamav') return null
 
-  const host = env.LUMINA_CLAMAV_HOST?.trim() || (scanner === 'clamav' ? '127.0.0.1' : '')
+  const host = env.KOI_CLAMAV_HOST?.trim() || (scanner === 'clamav' ? '127.0.0.1' : '')
   if (!host) return null
 
-  const port = Number(env.LUMINA_CLAMAV_PORT ?? 3310)
-  const timeoutMs = Number(env.LUMINA_CLAMAV_TIMEOUT_MS ?? 10_000)
+  const port = Number(env.KOI_CLAMAV_PORT ?? 3310)
+  const timeoutMs = Number(env.KOI_CLAMAV_TIMEOUT_MS ?? 10_000)
   if (!Number.isFinite(port) || port <= 0 || port > 65_535) {
-    throw new Error('LUMINA_CLAMAV_PORT 必须是 1 到 65535 之间的数字')
+    throw new Error('KOI_CLAMAV_PORT 必须是 1 到 65535 之间的数字')
   }
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120_000) {
-    throw new Error('LUMINA_CLAMAV_TIMEOUT_MS 必须在 1000 到 120000 之间')
+    throw new Error('KOI_CLAMAV_TIMEOUT_MS 必须在 1000 到 120000 之间')
   }
 
   return {
     host,
     port,
     timeoutMs,
-    failClosed: env.LUMINA_CLAMAV_FAIL_CLOSED !== 'false',
+    failClosed: env.KOI_CLAMAV_FAIL_CLOSED !== 'false',
   }
 }
 

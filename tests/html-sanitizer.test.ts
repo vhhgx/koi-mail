@@ -53,7 +53,7 @@ describe('sanitizeEmailHtml', () => {
     const out = sanitizeEmailHtml('<img src="https://tracker.test/pixel.gif">', {
       transformImageSrc: () => null,
     })
-    expect(out).toContain('data-lumina-blocked-image="true"')
+    expect(out).toContain('data-koi-blocked-image="true"')
     expect(out).not.toContain('tracker.test')
   })
 

@@ -1,10 +1,10 @@
 {
-  "name": "@lumina-mail/agent",
+  "name": "@koi-mail/agent",
   "version": "0.1.0",
-  "description": "Lumina Mail Agent CLI and MCP stdio bridge",
+  "description": "Koi Mail Agent CLI and MCP stdio bridge",
   "type": "module",
   "bin": {
-    "lumina-agent": "dist/index.js"
+    "koi-agent": "dist/index.js"
   },
   "files": [
     "dist"

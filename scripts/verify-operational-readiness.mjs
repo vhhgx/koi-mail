@@ -24,7 +24,7 @@ const envExample = read('.env.example')
 const agentPackageVerifier = read('scripts/verify-agent-cli-package.mjs')
 const agentMcpVerifier = read('scripts/verify-agent-mcp-mail-runtime.mjs')
 const agentCliVerifier = read('scripts/verify-agent-cli-mail-commands.mjs')
-const agentSkillVerifier = read('scripts/verify-lumina-mail-agent-skill.mjs')
+const agentSkillVerifier = read('scripts/verify-koi-mail-agent-skill.mjs')
 const attachmentSummaryVerifier = read('scripts/verify-attachment-summary.mjs')
 const attachmentDownloadVerifier = read('scripts/verify-attachment-download-runtime.mjs')
 const pdfSendVerifier = read('scripts/verify-pdf-send-flow.mjs')
@@ -65,11 +65,11 @@ for (const envName of [
   'MAIL_SYNC_INTERVAL_MS',
   'DISABLE_MAIL_SCHEDULER',
   'DISABLE_MAIL_IDLE_WATCHERS',
-  'LUMINA_ATTACHMENT_SCANNER',
-  'LUMINA_CLAMAV_HOST',
-  'LUMINA_CLAMAV_PORT',
-  'LUMINA_CLAMAV_TIMEOUT_MS',
-  'LUMINA_CLAMAV_FAIL_CLOSED',
+  'KOI_ATTACHMENT_SCANNER',
+  'KOI_CLAMAV_HOST',
+  'KOI_CLAMAV_PORT',
+  'KOI_CLAMAV_TIMEOUT_MS',
+  'KOI_CLAMAV_FAIL_CLOSED',
 ]) {
   assertIncludes(envExample, `${envName}=`, `.env.example ${envName}`)
   assertIncludes(readiness, envName, `readiness doc env ${envName}`)
@@ -96,7 +96,7 @@ for (const phrase of [
   'verify:browser-operational',
   'verify:production-optional',
   'verify:completion-audit',
-  'LUMINA_ATTACHMENT_SCANNER=clamav',
+  'KOI_ATTACHMENT_SCANNER=clamav',
 ]) {
   assertIncludes(deployment, phrase, `deployment ${phrase}`)
 }
@@ -116,8 +116,8 @@ for (const phrase of [
 
 assertIncludes(progress, '运行态验证与部署收敛', 'progress current remaining')
 
-assert(agentPkg.name === '@lumina-mail/agent', 'Agent package name is wrong')
-assert(agentPkg.bin?.['lumina-agent'] === 'dist/index.js', 'Agent package bin is wrong')
+assert(agentPkg.name === '@koi-mail/agent', 'Agent package name is wrong')
+assert(agentPkg.bin?.['koi-agent'] === 'dist/index.js', 'Agent package bin is wrong')
 assert(agentPkg.engines?.node === '>=20', 'Agent package Node engine is wrong')
 assert(Array.isArray(agentPkg.files) && agentPkg.files.includes('dist'), 'Agent package files must include dist')
 assert(agentPkg.scripts?.prepack === 'npm run build', 'Agent package prepack must build')
@@ -136,7 +136,7 @@ for (const phrase of [
   'verify:agent-cli-login',
   'verify:agent-cli-mail-commands',
   'verify:agent-mcp-mail-runtime',
-  'verify:lumina-mail-agent-skill',
+  'verify:koi-mail-agent-skill',
 ]) {
   assert(rootPkg.scripts[phrase], `root script is missing: ${phrase}`)
 }
@@ -148,7 +148,7 @@ for (const phrase of [
 }
 
 assertIncludes(agentMcpVerifier, "'tools/call'", 'Agent MCP runtime tool call')
-assertIncludes(agentCliVerifier, 'lumina-agent', 'Agent CLI verifier command')
+assertIncludes(agentCliVerifier, 'koi-agent', 'Agent CLI verifier command')
 assertIncludes(agentSkillVerifier, 'safety', 'Agent Skill safety contract')
 assertIncludes(attachmentDownloadVerifier, 'download-all partial audit', 'attachment download audit coverage')
 assertIncludes(pdfSendVerifier, "router.post('/api/send'", 'PDF send route coverage')
@@ -172,7 +172,7 @@ for (const phrase of [
   'verify:agent-mcp-mail-runtime',
   'verify:agent-cli-login',
   'verify:agent-cli-mail-commands',
-  'verify:lumina-mail-agent-skill',
+  'verify:koi-mail-agent-skill',
   'verify:attachment-summary',
   'verify:attachment-download-runtime',
   'verify:pdf-send-flow',
@@ -196,8 +196,8 @@ for (const phrase of [
 for (const phrase of [
   'LOGIN_EMAIL',
   'LOGIN_PASSWORD',
-  'LUMINA_SESSION_COOKIE',
-  'x-lumina-action',
+  'KOI_SESSION_COOKIE',
+  'x-koi-action',
 ]) {
   assertIncludes(realMailVerifier, phrase, `real mail verifier ${phrase}`)
 }

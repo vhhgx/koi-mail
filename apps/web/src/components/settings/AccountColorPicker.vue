@@ -127,7 +127,7 @@ onBeforeUnmount(() => {
   <div ref="pickerRoot" class="relative grid gap-2">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <span class="text-xs font-medium text-foreground/85">邮箱标识颜色</span>
-      <span class="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-[var(--lumina-sheet)] px-2.5 py-0.5 text-[11px]">
+      <span class="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-[var(--koi-sheet)] px-2.5 py-0.5 text-[11px]">
         <span class="size-2 rounded-full" :style="{ backgroundColor: effectiveColor }" />
         <span class="max-w-32 truncate text-foreground">{{ props.previewLabel }}</span>
       </span>
@@ -142,7 +142,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="inline-flex size-6 items-center justify-center rounded-full border border-black/10 transition-transform hover:scale-110 dark:border-white/15"
-          :class="modelValue.toLowerCase() === preset.value ? 'ring-2 ring-foreground/30 ring-offset-1 ring-offset-[var(--lumina-sheet)]' : ''"
+          :class="modelValue.toLowerCase() === preset.value ? 'ring-2 ring-foreground/30 ring-offset-1 ring-offset-[var(--koi-sheet)]' : ''"
           :style="{ backgroundColor: preset.value }"
           @click="selectPreset(preset.value)"
         >
@@ -155,7 +155,7 @@ onBeforeUnmount(() => {
         class="inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors"
         :class="openCustom
           ? 'border-foreground/30 bg-foreground/[0.06] text-foreground'
-          : 'border-border/70 bg-[var(--lumina-sheet)] text-muted-foreground hover:border-foreground/25 hover:text-foreground'"
+          : 'border-border/70 bg-[var(--koi-sheet)] text-muted-foreground hover:border-foreground/25 hover:text-foreground'"
         @click="openCustom = !openCustom"
       >
         <Palette class="size-3" />
@@ -177,7 +177,7 @@ onBeforeUnmount(() => {
     <!-- Custom Crafted Popover Palette (No native input[type=color]) -->
     <div
       v-if="openCustom"
-      class="absolute left-0 top-full z-40 mt-2 w-[272px] max-w-full rounded-xl border border-border bg-[var(--lumina-sheet)] p-3.5 shadow-[var(--lumina-shadow-float)]"
+      class="absolute left-0 top-full z-40 mt-2 w-[272px] max-w-full rounded-xl border border-border bg-[var(--koi-sheet)] p-3.5 shadow-[var(--koi-shadow-float)]"
     >
       <div class="mb-2.5 grid grid-cols-8 gap-1.5">
         <button

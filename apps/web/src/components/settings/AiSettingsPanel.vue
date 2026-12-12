@@ -141,13 +141,13 @@ onMounted(() => {
 
 <template>
   <section class="flex flex-col gap-5">
-    <div v-if="isLoading" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">
+    <div v-if="isLoading" class="koi-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">
       加载 AI 配置...
     </div>
 
     <form v-else class="flex flex-col gap-4" @submit.prevent="saveConfig">
       <!-- Enable Switch -->
-      <div class="lumina-inset-group flex items-center justify-between gap-3 rounded-[13px] px-4 py-3.5">
+      <div class="koi-inset-group flex items-center justify-between gap-3 rounded-[13px] px-4 py-3.5">
         <div class="min-w-0">
           <div class="flex items-center gap-1.5 text-[13.5px] font-medium text-foreground">
             <Sparkles class="size-3.5 text-amber-600 dark:text-amber-400" />
@@ -173,12 +173,12 @@ onMounted(() => {
       </div>
 
       <!-- URL & Key & Model -->
-      <div class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+      <div class="koi-inset-group grid gap-4 rounded-[13px] p-4">
         <label class="grid gap-1.5">
           <span class="text-xs font-medium text-foreground/85">API Base URL</span>
           <Input
             v-model="form.baseUrl"
-            class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+            class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
             placeholder="例如：https://api.openai.com/v1 或 https://api.deepseek.com"
           />
         </label>
@@ -192,7 +192,7 @@ onMounted(() => {
             v-model="form.apiKey"
             type="password"
             autocomplete="new-password"
-            class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+            class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
             :placeholder="hasSavedApiKey ? '••••••••••••••••（如需更换请重新输入）' : 'sk-...（本地 Ollama 可留空）'"
           />
         </label>
@@ -203,7 +203,7 @@ onMounted(() => {
             <div class="flex items-center gap-1.5">
               <button
                 type="button"
-                class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50 dark:hover:bg-white/[0.05]"
+                class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border/80 bg-[var(--koi-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50 dark:hover:bg-white/[0.05]"
                 :disabled="isFetchingModels"
                 @click="fetchModels"
               >
@@ -213,7 +213,7 @@ onMounted(() => {
               </button>
               <button
                 type="button"
-                class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50 dark:hover:bg-white/[0.05]"
+                class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border/80 bg-[var(--koi-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50 dark:hover:bg-white/[0.05]"
                 :disabled="isTesting"
                 @click="testConnection"
               >
@@ -228,14 +228,14 @@ onMounted(() => {
             <select
               v-if="availableModels.length"
               v-model="form.model"
-              class="h-9 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-2.5 text-[13px] text-foreground"
+              class="h-9 rounded-[9px] border border-input bg-[var(--koi-sheet)] px-2.5 text-[13px] text-foreground"
             >
               <option value="" disabled>从已获取列表中选择模型...</option>
               <option v-for="model in availableModels" :key="model" :value="model">{{ model }}</option>
             </select>
             <Input
               v-model="form.model"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+              class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
               :class="availableModels.length ? '' : 'sm:col-span-2'"
               placeholder="或手动输入模型名称（例如 gpt-4o-mini / deepseek-chat）"
             />
@@ -244,14 +244,14 @@ onMounted(() => {
       </div>
 
       <!-- AI Preferences & Personal Context Card -->
-      <div class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+      <div class="koi-inset-group grid gap-4 rounded-[13px] p-4">
         <div class="text-xs font-semibold text-foreground">个人偏好与自动化保护</div>
         <div class="grid gap-3.5 sm:grid-cols-3">
           <label class="grid gap-1.5">
             <span class="text-xs font-medium text-foreground/85">默认收件翻译语言</span>
             <select
               v-model="form.defaultTranslateLang"
-              class="h-9 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-2.5 text-[13px] text-foreground"
+              class="h-9 rounded-[9px] border border-input bg-[var(--koi-sheet)] px-2.5 text-[13px] text-foreground"
             >
               <option value="简体中文">简体中文</option>
               <option value="繁體中文">繁體中文</option>
@@ -264,7 +264,7 @@ onMounted(() => {
             <span class="text-xs font-medium text-foreground/85">默认回复语气</span>
             <select
               v-model="form.defaultReplyTone"
-              class="h-9 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-2.5 text-[13px] text-foreground"
+              class="h-9 rounded-[9px] border border-input bg-[var(--koi-sheet)] px-2.5 text-[13px] text-foreground"
             >
               <option value="专业简洁">专业简洁</option>
               <option value="友好亲切">友好亲切</option>
@@ -282,7 +282,7 @@ onMounted(() => {
               type="number"
               min="0"
               max="1000"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px] tabular-nums"
+              class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px] tabular-nums"
               placeholder="50（0 为不限）"
             />
           </label>
@@ -293,7 +293,7 @@ onMounted(() => {
           <textarea
             v-model="form.personalContext"
             rows="3"
-            class="w-full rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-3 py-2 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
+            class="w-full rounded-[9px] border border-input bg-[var(--koi-sheet)] px-3 py-2 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
             placeholder="例如：我叫 Alex，某科技公司产品负责人；落款用「祝好，Alex」；常用会议链接 https://meet.example.com/alex"
           />
         </label>

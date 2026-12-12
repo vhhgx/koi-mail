@@ -67,15 +67,15 @@ function submitTemplate() {
       </div>
 
       <form class="flex flex-col gap-4" @submit.prevent="submitSignature">
-        <div class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+        <div class="koi-inset-group grid gap-4 rounded-[13px] p-4">
           <div class="grid gap-3.5 sm:grid-cols-2">
             <label class="grid gap-1.5">
               <span class="text-xs font-medium text-foreground/85">签名名称</span>
-              <Input v-model="props.signatureForm.name" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="例如：工作正式落款" required />
+              <Input v-model="props.signatureForm.name" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="例如：工作正式落款" required />
             </label>
             <label class="grid gap-1.5">
               <span class="text-xs font-medium text-foreground/85">适用邮箱</span>
-              <select v-model="props.signatureForm.accountId" class="h-9 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-2.5 text-[13px] text-foreground">
+              <select v-model="props.signatureForm.accountId" class="h-9 rounded-[9px] border border-input bg-[var(--koi-sheet)] px-2.5 text-[13px] text-foreground">
                 <option value="">全局默认（全部邮箱）</option>
                 <option v-for="account in props.accounts" :key="account.id" :value="account.id">{{ account.email }}</option>
               </select>
@@ -84,7 +84,7 @@ function submitTemplate() {
 
           <div class="grid gap-1.5">
             <span class="text-xs font-medium text-foreground/85">签名内容</span>
-            <div class="overflow-hidden rounded-[10px] bg-[var(--lumina-sheet)]">
+            <div class="overflow-hidden rounded-[10px] bg-[var(--koi-sheet)]">
               <RichTextEditor
                 v-model:body-html="props.signatureForm.contentHtml"
                 v-model:body-text="props.signatureForm.contentText"
@@ -138,26 +138,26 @@ function submitTemplate() {
       </div>
 
       <form class="flex flex-col gap-4" @submit.prevent="submitTemplate">
-        <div class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+        <div class="koi-inset-group grid gap-4 rounded-[13px] p-4">
           <div class="grid gap-3.5 sm:grid-cols-2">
             <label class="grid gap-1.5">
               <span class="text-xs font-medium text-foreground/85">模板名称</span>
-              <Input v-model="props.templateForm.name" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="例如：客户报价跟进" required />
+              <Input v-model="props.templateForm.name" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="例如：客户报价跟进" required />
             </label>
             <label class="grid gap-1.5">
               <span class="text-xs font-medium text-foreground/85">分类</span>
-              <Input v-model="props.templateForm.category" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="例如：客户支持 / 商务" />
+              <Input v-model="props.templateForm.category" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="例如：客户支持 / 商务" />
             </label>
           </div>
 
           <label class="grid gap-1.5">
             <span class="text-xs font-medium text-foreground/85">默认主题</span>
-            <Input v-model="props.templateForm.subject" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="插入模板时自动带入的主题（可选）" />
+            <Input v-model="props.templateForm.subject" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="插入模板时自动带入的主题（可选）" />
           </label>
 
           <div class="grid gap-1.5">
             <span class="text-xs font-medium text-foreground/85">正文内容</span>
-            <div class="overflow-hidden rounded-[10px] bg-[var(--lumina-sheet)]">
+            <div class="overflow-hidden rounded-[10px] bg-[var(--koi-sheet)]">
               <RichTextEditor
                 v-model:body-html="props.templateForm.bodyHtml"
                 v-model:body-text="props.templateForm.bodyText"
@@ -214,7 +214,7 @@ function submitTemplate() {
 
       <!-- Signatures List -->
       <template v-if="activeTab === 'signatures'">
-        <div v-if="props.signatures.length" class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+        <div v-if="props.signatures.length" class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
           <div v-for="signature in props.signatures" :key="signature.id" class="flex items-start justify-between gap-4 px-4 py-3.5">
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2">
@@ -238,7 +238,7 @@ function submitTemplate() {
           </div>
         </div>
 
-        <div v-else class="lumina-inset-group rounded-[13px] px-6 py-12 text-center">
+        <div v-else class="koi-inset-group rounded-[13px] px-6 py-12 text-center">
           <div class="text-sm font-medium text-foreground">暂无邮箱签名</div>
           <p class="mt-1 text-xs text-muted-foreground">配置专属落款，发信时自动附带</p>
           <button
@@ -254,7 +254,7 @@ function submitTemplate() {
 
       <!-- Templates List -->
       <template v-else>
-        <div v-if="props.templates.length" class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+        <div v-if="props.templates.length" class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
           <div v-for="template in props.templates" :key="template.id" class="flex items-start justify-between gap-4 px-4 py-3.5">
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2">
@@ -278,7 +278,7 @@ function submitTemplate() {
           </div>
         </div>
 
-        <div v-else class="lumina-inset-group rounded-[13px] px-6 py-12 text-center">
+        <div v-else class="koi-inset-group rounded-[13px] px-6 py-12 text-center">
           <div class="text-sm font-medium text-foreground">暂无常用模板</div>
           <p class="mt-1 text-xs text-muted-foreground">将高频回复沉淀为模板，支持变量替换与富文本排版</p>
           <button

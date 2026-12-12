@@ -10,8 +10,8 @@
       'HarmonyOS Sans SC', 'Noto Sans SC', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', 'IBM Plex Mono', 'Cascadia Mono', 'Fira Code', 'SF Mono', 'Consolas',
       'Alibaba PuHuiTi 3.0', 'PingFang SC', 'Microsoft YaHei', monospace;
-    --lumina-font-scale: 1.2;
-    --lumina-body-font-size: 18px;
+    --koi-font-scale: 1.2;
+    --koi-body-font-size: 18px;
 
     --background: 40 16% 95%;
     --foreground: 240 10% 10%;
@@ -43,19 +43,19 @@
     --ring: 221 83% 53%;
     --radius: 0.625rem;
 
-    /* Lumina Crafted Surface Tokens */
-    --lumina-canvas: #f2f1ed;
-    --lumina-canvas-elevated: #faf9f6;
-    --lumina-sheet: #ffffff;
-    --lumina-sheet-subtle: #f7f6f3;
-    --lumina-glass: rgba(255, 255, 255, 0.82);
-    --lumina-hairline: rgba(24, 22, 18, 0.068);
-    --lumina-hairline-strong: rgba(24, 22, 18, 0.13);
-    --lumina-hover: rgba(24, 22, 18, 0.044);
-    --lumina-shadow-sheet: 0 1px 2px rgba(24, 22, 18, 0.04), 0 10px 30px -8px rgba(24, 22, 18, 0.07);
-    --lumina-shadow-row: 0 1px 2px rgba(24, 22, 18, 0.04), 0 4px 12px -2px rgba(24, 22, 18, 0.05);
-    --lumina-shadow-float: 0 12px 36px -6px rgba(24, 22, 18, 0.14), 0 2px 8px rgba(24, 22, 18, 0.05);
-    --lumina-shadow-modal: 0 28px 70px -14px rgba(24, 22, 18, 0.22), 0 0 0 1px rgba(24, 22, 18, 0.06);
+    /* Koi Crafted Surface Tokens */
+    --koi-canvas: #f2f1ed;
+    --koi-canvas-elevated: #faf9f6;
+    --koi-sheet: #ffffff;
+    --koi-sheet-subtle: #f7f6f3;
+    --koi-glass: rgba(255, 255, 255, 0.82);
+    --koi-hairline: rgba(24, 22, 18, 0.068);
+    --koi-hairline-strong: rgba(24, 22, 18, 0.13);
+    --koi-hover: rgba(24, 22, 18, 0.044);
+    --koi-shadow-sheet: 0 1px 2px rgba(24, 22, 18, 0.04), 0 10px 30px -8px rgba(24, 22, 18, 0.07);
+    --koi-shadow-row: 0 1px 2px rgba(24, 22, 18, 0.04), 0 4px 12px -2px rgba(24, 22, 18, 0.05);
+    --koi-shadow-float: 0 12px 36px -6px rgba(24, 22, 18, 0.14), 0 2px 8px rgba(24, 22, 18, 0.05);
+    --koi-shadow-modal: 0 28px 70px -14px rgba(24, 22, 18, 0.22), 0 0 0 1px rgba(24, 22, 18, 0.06);
   }
 
   .dark {
@@ -88,18 +88,18 @@
 
     --ring: 217 91% 68%;
 
-    --lumina-canvas: #101012;
-    --lumina-canvas-elevated: #151518;
-    --lumina-sheet: #19191d;
-    --lumina-sheet-subtle: #1f1f24;
-    --lumina-glass: rgba(28, 28, 33, 0.84);
-    --lumina-hairline: rgba(255, 255, 255, 0.068);
-    --lumina-hairline-strong: rgba(255, 255, 255, 0.13);
-    --lumina-hover: rgba(255, 255, 255, 0.055);
-    --lumina-shadow-sheet: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 12px 36px -10px rgba(0, 0, 0, 0.55);
-    --lumina-shadow-row: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 6px 16px -4px rgba(0, 0, 0, 0.4);
-    --lumina-shadow-float: 0 16px 40px -8px rgba(0, 0, 0, 0.65);
-    --lumina-shadow-modal: 0 32px 80px -16px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    --koi-canvas: #101012;
+    --koi-canvas-elevated: #151518;
+    --koi-sheet: #19191d;
+    --koi-sheet-subtle: #1f1f24;
+    --koi-glass: rgba(28, 28, 33, 0.84);
+    --koi-hairline: rgba(255, 255, 255, 0.068);
+    --koi-hairline-strong: rgba(255, 255, 255, 0.13);
+    --koi-hover: rgba(255, 255, 255, 0.055);
+    --koi-shadow-sheet: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 12px 36px -10px rgba(0, 0, 0, 0.55);
+    --koi-shadow-row: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 6px 16px -4px rgba(0, 0, 0, 0.4);
+    --koi-shadow-float: 0 16px 40px -8px rgba(0, 0, 0, 0.65);
+    --koi-shadow-modal: 0 32px 80px -16px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.08);
   }
 }
 
@@ -108,16 +108,16 @@
     @apply border-border;
   }
   html {
-    zoom: var(--lumina-font-scale, 1);
+    zoom: var(--koi-font-scale, 1);
     overscroll-behavior-y: none;
   }
   @supports not (zoom: 1) {
     html {
-      font-size: calc(16px * var(--lumina-font-scale, 1));
+      font-size: calc(16px * var(--koi-font-scale, 1));
     }
   }
   body {
-    background-color: var(--lumina-canvas);
+    background-color: var(--koi-canvas);
     color: hsl(var(--foreground));
     font-family: var(--font-sans);
     font-synthesis: none;
@@ -134,46 +134,46 @@
   }
 }
 
-.lumina-canvas {
-  background-color: var(--lumina-canvas);
+.koi-canvas {
+  background-color: var(--koi-canvas);
 }
 
-.lumina-stream {
-  background-color: var(--lumina-canvas-elevated);
-  border: 1px solid var(--lumina-hairline);
+.koi-stream {
+  background-color: var(--koi-canvas-elevated);
+  border: 1px solid var(--koi-hairline);
 }
 
-.lumina-sheet {
-  background-color: var(--lumina-sheet);
-  box-shadow: var(--lumina-shadow-sheet);
+.koi-sheet {
+  background-color: var(--koi-sheet);
+  box-shadow: var(--koi-shadow-sheet);
 }
 
-.lumina-inset-group {
-  background-color: var(--lumina-sheet-subtle);
-  border: 1px solid var(--lumina-hairline);
+.koi-inset-group {
+  background-color: var(--koi-sheet-subtle);
+  border: 1px solid var(--koi-hairline);
 }
 
-.lumina-row-selected {
-  background-color: var(--lumina-sheet);
-  box-shadow: var(--lumina-shadow-row);
+.koi-row-selected {
+  background-color: var(--koi-sheet);
+  box-shadow: var(--koi-shadow-row);
 }
 
-.dark .lumina-row-selected {
+.dark .koi-row-selected {
   background-color: #232329;
 }
 
-.lumina-glass-pill {
-  background-color: var(--lumina-glass);
+.koi-glass-pill {
+  background-color: var(--koi-glass);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  border: 1px solid var(--lumina-hairline-strong);
-  box-shadow: var(--lumina-shadow-float);
+  border: 1px solid var(--koi-hairline-strong);
+  box-shadow: var(--koi-shadow-float);
 }
 
 .glass {
-  background-color: var(--lumina-sheet);
-  border: 1px solid var(--lumina-hairline);
-  box-shadow: var(--lumina-shadow-row);
+  background-color: var(--koi-sheet);
+  border: 1px solid var(--koi-hairline);
+  box-shadow: var(--koi-shadow-row);
 }
 
 .bento-card {
@@ -204,15 +204,15 @@
 }
 
 *:hover::-webkit-scrollbar-thumb {
-  background: var(--lumina-hairline-strong);
+  background: var(--koi-hairline-strong);
 }
 
 @supports (zoom: 1) {
   .h-dvh {
-    height: calc(100dvh / var(--lumina-font-scale, 1));
+    height: calc(100dvh / var(--koi-font-scale, 1));
   }
   .min-h-dvh {
-    min-height: calc(100dvh / var(--lumina-font-scale, 1));
+    min-height: calc(100dvh / var(--koi-font-scale, 1));
   }
   @media (min-width: 1024px) {
     .lg\:h-\[660px\] {

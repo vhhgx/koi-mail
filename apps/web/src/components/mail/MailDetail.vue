@@ -99,7 +99,7 @@ const TRANSLATE_LANG_OPTIONS = [
   'Español',
 ] as const
 
-const SENDER_TRANSLATE_STORAGE_KEY = 'lumina:sender-translate-langs'
+const SENDER_TRANSLATE_STORAGE_KEY = 'koi:sender-translate-langs'
 
 function readSenderTranslateLang(fromAddress?: string | null): string {
   if (!fromAddress || typeof window === 'undefined') return ''
@@ -254,11 +254,11 @@ function handleExternalTranslateEvent(event: Event) {
 }
 
 onMounted(() => {
-  window.addEventListener('lumina:trigger-translate', handleExternalTranslateEvent)
+  window.addEventListener('koi:trigger-translate', handleExternalTranslateEvent)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('lumina:trigger-translate', handleExternalTranslateEvent)
+  window.removeEventListener('koi:trigger-translate', handleExternalTranslateEvent)
 })
 
 const SYSTEM_LABEL_SET = new Set([
@@ -403,7 +403,7 @@ async function toggleSenderInRollupRule(rule: QuickRollupRule) {
       body: { rules: nextRules },
     })
     senderRollupRules.value = res.rules || nextRules
-    window.dispatchEvent(new CustomEvent('lumina:rollup-rules-updated'))
+    window.dispatchEvent(new CustomEvent('koi:rollup-rules-updated'))
     showToast(exists ? `已从「${rule.name}」移出` : `已收纳到「${rule.name}」`, { type: 'success' })
   } catch (error) {
     showToast(getErrorMessage(error) || '更新聚合规则失败', { type: 'error' })
@@ -436,7 +436,7 @@ async function createAndAddSenderRollupRule() {
     })
     senderRollupRules.value = res.rules || nextRules
     newSenderRollupName.value = ''
-    window.dispatchEvent(new CustomEvent('lumina:rollup-rules-updated'))
+    window.dispatchEvent(new CustomEvent('koi:rollup-rules-updated'))
     showToast(`已创建规则「${name}」并加入该发件人`, { type: 'success' })
   } catch (error) {
     showToast(getErrorMessage(error) || '创建聚合规则失败', { type: 'error' })
@@ -1059,7 +1059,7 @@ function startFloatDrag(target: 'summary' | 'translate', event: PointerEvent) {
   const startClientY = event.clientY
   const startX = pos.x
   const startY = pos.y
-  const rawZoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--lumina-font-scale')) || 1
+  const rawZoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--koi-font-scale')) || 1
 
   const onMove = (e: PointerEvent) => {
     pos.x = startX + (e.clientX - startClientX) / rawZoom
@@ -1258,7 +1258,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 </script>
 
 <template>
-  <main class="lumina-sheet relative flex h-full min-h-0 flex-1 flex-col overflow-hidden lg:rounded-2xl">
+  <main class="koi-sheet relative flex h-full min-h-0 flex-1 flex-col overflow-hidden lg:rounded-2xl">
     <!-- Minimalist Reading Topbar -->
     <header class="z-10 flex h-[52px] shrink-0 items-center justify-between border-b border-border/60 px-3 lg:px-5">
       <div class="flex items-center gap-1">
@@ -1373,7 +1373,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 
           <div
             v-if="translateMenuOpen"
-            class="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-xl border border-border bg-[var(--lumina-sheet)] p-1.5 shadow-[var(--lumina-shadow-float)]"
+            class="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-xl border border-border bg-[var(--koi-sheet)] p-1.5 shadow-[var(--koi-shadow-float)]"
           >
             <div class="px-2 py-1 text-[10.5px] text-muted-foreground">
               选择目标语言（记住此发件人）
@@ -1483,7 +1483,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <button
           v-if="aiSummaryCollapsed"
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-[var(--lumina-sheet)]/95 px-3 py-1.5 text-xs font-medium text-amber-800 shadow-[0_8px_24px_rgba(24,24,27,0.14)] backdrop-blur-md transition-colors hover:bg-amber-500/10 dark:text-amber-200"
+          class="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-[var(--koi-sheet)]/95 px-3 py-1.5 text-xs font-medium text-amber-800 shadow-[0_8px_24px_rgba(24,24,27,0.14)] backdrop-blur-md transition-colors hover:bg-amber-500/10 dark:text-amber-200"
           @click="aiSummaryCollapsed = false"
         >
           <Sparkles class="size-3.5" />
@@ -1492,7 +1492,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
 
         <div
           v-else
-          class="w-[min(380px,calc(100vw-1.5rem))] max-h-[60vh] overflow-y-auto rounded-2xl border border-amber-500/25 bg-[var(--lumina-sheet)]/95 p-3.5 text-xs shadow-[0_14px_36px_rgba(24,24,27,0.16)] backdrop-blur-md"
+          class="w-[min(380px,calc(100vw-1.5rem))] max-h-[60vh] overflow-y-auto rounded-2xl border border-amber-500/25 bg-[var(--koi-sheet)]/95 p-3.5 text-xs shadow-[0_14px_36px_rgba(24,24,27,0.16)] backdrop-blur-md"
         >
           <div
             class="flex cursor-grab items-center justify-between gap-2 select-none active:cursor-grabbing"
@@ -1532,7 +1532,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               </ul>
             </div>
             <div v-if="aiSummary.keyInfo.length" class="flex flex-wrap gap-1.5">
-              <span v-for="(info, idx) in aiSummary.keyInfo" :key="idx" class="rounded-md border border-border/70 bg-[var(--lumina-sheet-subtle)] px-2 py-0.5 text-[11px] text-foreground">
+              <span v-for="(info, idx) in aiSummary.keyInfo" :key="idx" class="rounded-md border border-border/70 bg-[var(--koi-sheet-subtle)] px-2 py-0.5 text-[11px] text-foreground">
                 {{ info }}
               </span>
             </div>
@@ -1559,7 +1559,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11.5px] font-medium shadow-sm transition-colors"
           :class="swipeDistance >= SWIPE_THRESHOLD
             ? 'border-primary bg-primary text-primary-foreground'
-            : 'border-border bg-[var(--lumina-sheet)] text-muted-foreground'"
+            : 'border-border bg-[var(--koi-sheet)] text-muted-foreground'"
         >
           <ChevronUp class="size-3.5" />
           {{ swipeDistance >= SWIPE_THRESHOLD ? '松手切换到上一封' : '继续下拉切换上一封' }}
@@ -1609,7 +1609,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             <!-- Sender Quick Action & AI Policy Popover -->
             <div
               v-if="showSenderPopover"
-              class="absolute left-0 top-full z-40 mt-2 w-[330px] max-w-[88vw] rounded-2xl border border-border bg-[var(--lumina-sheet)] p-3.5 shadow-[var(--lumina-shadow-float)]"
+              class="absolute left-0 top-full z-40 mt-2 w-[330px] max-w-[88vw] rounded-2xl border border-border bg-[var(--koi-sheet)] p-3.5 shadow-[var(--koi-shadow-float)]"
               @click.stop
             >
               <div class="flex items-start justify-between gap-2 border-b border-border/65 pb-2.5">
@@ -1623,7 +1623,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
                 </div>
                 <button
                   type="button"
-                  class="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                  class="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border/75 bg-[var(--koi-sheet-subtle)] px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                   @click="viewAllEmailsFromSender"
                 >
                   <Search class="size-3" />
@@ -1642,7 +1642,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
                   <div class="mb-1 text-[11px] font-medium text-muted-foreground">客户常用语言</div>
                   <button
                     type="button"
-                    class="flex h-8 w-full items-center justify-between rounded-lg border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2.5 text-xs text-foreground"
+                    class="flex h-8 w-full items-center justify-between rounded-lg border border-border/75 bg-[var(--koi-sheet-subtle)] px-2.5 text-xs text-foreground"
                     @click="showSenderLangDropdown = !showSenderLangDropdown"
                   >
                     <span class="truncate">{{ SENDER_LANGUAGE_OPTIONS.find((o) => o.value === senderPolicyForm.preferredLanguage)?.label || senderPolicyForm.preferredLanguage || '自动识别' }}</span>
@@ -1650,7 +1650,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
                   </button>
                   <div
                     v-if="showSenderLangDropdown"
-                    class="absolute left-0 top-full z-50 mt-1 max-h-44 w-full overflow-y-auto rounded-xl border border-border bg-[var(--lumina-sheet)] p-1 shadow-[var(--lumina-shadow-float)]"
+                    class="absolute left-0 top-full z-50 mt-1 max-h-44 w-full overflow-y-auto rounded-xl border border-border bg-[var(--koi-sheet)] p-1 shadow-[var(--koi-shadow-float)]"
                   >
                     <button
                       v-for="opt in SENDER_LANGUAGE_OPTIONS"
@@ -1669,19 +1669,19 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
                 <div class="space-y-1.5">
                   <div class="text-[11px] font-medium text-muted-foreground">AI 协作策略</div>
                   <div class="grid grid-cols-2 gap-1.5">
-                    <label class="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-[var(--lumina-sheet-subtle)] px-2 py-1.5 text-[11.5px]">
+                    <label class="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-[var(--koi-sheet-subtle)] px-2 py-1.5 text-[11.5px]">
                       <span class="truncate">自动翻译</span>
                       <input v-model="senderPolicyForm.autoTranslateIncoming" type="checkbox" class="size-3.5 accent-zinc-900 dark:accent-zinc-100" :disabled="senderPolicySaving" @change="saveSenderPolicy">
                     </label>
-                    <label class="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-[var(--lumina-sheet-subtle)] px-2 py-1.5 text-[11.5px]">
+                    <label class="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-[var(--koi-sheet-subtle)] px-2 py-1.5 text-[11.5px]">
                       <span class="truncate">回复回译</span>
                       <input v-model="senderPolicyForm.autoTranslateReply" type="checkbox" class="size-3.5 accent-zinc-900 dark:accent-zinc-100" :disabled="senderPolicySaving" @change="saveSenderPolicy">
                     </label>
-                    <label class="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-[var(--lumina-sheet-subtle)] px-2 py-1.5 text-[11.5px]">
+                    <label class="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-[var(--koi-sheet-subtle)] px-2 py-1.5 text-[11.5px]">
                       <span class="truncate">提取事项</span>
                       <input v-model="senderPolicyForm.autoExtractTasks" type="checkbox" class="size-3.5 accent-zinc-900 dark:accent-zinc-100" :disabled="senderPolicySaving" @change="saveSenderPolicy">
                     </label>
-                    <label class="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-[var(--lumina-sheet-subtle)] px-2 py-1.5 text-[11.5px]">
+                    <label class="flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-[var(--koi-sheet-subtle)] px-2 py-1.5 text-[11.5px]">
                       <span class="truncate">发前检查</span>
                       <input v-model="senderPolicyForm.preSendGuard" type="checkbox" class="size-3.5 accent-zinc-900 dark:accent-zinc-100" :disabled="senderPolicySaving" @change="saveSenderPolicy">
                     </label>
@@ -1705,7 +1705,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
                       :key="rule.id"
                       type="button"
                       class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors"
-                      :class="isSenderInRollupRule(rule) ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900' : 'border-border/75 bg-[var(--lumina-sheet-subtle)] text-foreground hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'"
+                      :class="isSenderInRollupRule(rule) ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900' : 'border-border/75 bg-[var(--koi-sheet-subtle)] text-foreground hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'"
                       :disabled="savingSenderRollup"
                       @click="toggleSenderInRollupRule(rule)"
                     >
@@ -1718,7 +1718,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
                       v-model="newSenderRollupName"
                       type="text"
                       placeholder="新建规则名并加入..."
-                      class="h-7 min-w-0 flex-1 rounded-lg border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2 text-[11.5px] text-foreground outline-none focus:border-foreground/40"
+                      class="h-7 min-w-0 flex-1 rounded-lg border border-border/75 bg-[var(--koi-sheet-subtle)] px-2 text-[11.5px] text-foreground outline-none focus:border-foreground/40"
                       @keydown.enter.prevent="createAndAddSenderRollupRule"
                     >
                     <button
@@ -1745,7 +1745,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <span
             v-for="labelName in emailVisibleLabels"
             :key="labelName"
-            class="inline-flex items-center gap-1 rounded-full border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2.5 py-0.5 text-[11.5px] text-foreground"
+            class="inline-flex items-center gap-1 rounded-full border border-border/75 bg-[var(--koi-sheet-subtle)] px-2.5 py-0.5 text-[11.5px] text-foreground"
           >
             <Tag class="size-3 text-muted-foreground" />
             <span>{{ labelName }}</span>
@@ -1778,7 +1778,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
                   v-model="newInlineLabel"
                   type="text"
                   maxlength="32"
-                  class="h-7 min-w-0 flex-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
+                  class="h-7 min-w-0 flex-1 rounded-lg border border-border/80 bg-[var(--koi-sheet)] px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
                   placeholder="新建并打上标签..."
                 >
                 <button
@@ -1835,7 +1835,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             </button>
             <button
               type="button"
-              class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-xs text-muted-foreground transition-colors hover:text-destructive"
+              class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-[var(--koi-sheet)] px-2 text-xs text-muted-foreground transition-colors hover:text-destructive"
               @click="copyDetectedOtp(true)"
             >
               <Trash2 class="size-3.5" />
@@ -1863,7 +1863,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <!-- Privacy / Tracker Blocker & One-Click Unsubscribe Strip -->
         <div
           v-if="(detailMeta?.trackerCount && detailMeta.trackerCount > 0) || detailMeta?.unsubscribeUrl"
-          class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border/60 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2 text-xs text-muted-foreground"
+          class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border/60 bg-[var(--koi-sheet-subtle)] px-3.5 py-2 text-xs text-muted-foreground"
         >
           <span v-if="detailMeta?.trackerCount && detailMeta.trackerCount > 0" class="inline-flex items-center gap-1.5">
             <ShieldAlert class="size-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -1886,7 +1886,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <!-- Quiet Remote Image Privacy Banner -->
         <div
           v-if="props.hasRemoteImages && !props.loadsRemoteImages"
-          class="mb-6 flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[var(--lumina-sheet-subtle)] px-3.5 py-2.5 text-xs text-muted-foreground"
+          class="mb-6 flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[var(--koi-sheet-subtle)] px-3.5 py-2.5 text-xs text-muted-foreground"
         >
           <span>已隐藏此邮件中的远程图片以保护隐私</span>
           <div class="flex items-center gap-3">
@@ -1902,7 +1902,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <!-- Collapsed Saved Translation Re-open Strip -->
         <div
           v-if="aiTranslation && !showSavedTranslation && !aiTranslateLoading"
-          class="mb-4 flex items-center justify-between gap-2 rounded-xl border border-border/65 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2 text-xs text-muted-foreground"
+          class="mb-4 flex items-center justify-between gap-2 rounded-xl border border-border/65 bg-[var(--koi-sheet-subtle)] px-3.5 py-2 text-xs text-muted-foreground"
         >
           <span class="inline-flex items-center gap-1.5">
             <Languages class="size-3.5 text-foreground/80" />
@@ -1920,7 +1920,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <!-- Paragraph-by-Paragraph Bilingual Translation Bar -->
         <div
           v-if="isSplitTranslationActive"
-          class="mb-4 flex items-center justify-between gap-2 rounded-xl border border-border/65 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2 text-xs"
+          class="mb-4 flex items-center justify-between gap-2 rounded-xl border border-border/65 bg-[var(--koi-sheet-subtle)] px-3.5 py-2 text-xs"
         >
           <div class="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
             <Languages class="size-3.5 shrink-0 text-muted-foreground" />
@@ -1937,7 +1937,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           </button>
         </div>
 
-        <div v-if="isSplitTranslationActive && aiTranslateLoading" class="mb-4 flex items-center gap-2 rounded-xl border border-border/60 bg-[var(--lumina-sheet-subtle)]/60 px-3.5 py-3 text-xs text-muted-foreground">
+        <div v-if="isSplitTranslationActive && aiTranslateLoading" class="mb-4 flex items-center gap-2 rounded-xl border border-border/60 bg-[var(--koi-sheet-subtle)]/60 px-3.5 py-3 text-xs text-muted-foreground">
           <Loader2 class="size-3.5 shrink-0 animate-spin" />
           <span>正在生成段落对照译文，请稍候...</span>
         </div>
@@ -1978,9 +1978,9 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             <div
               v-for="attachment in attachmentGroups.flatMap(g => g.items)"
               :key="attachment.id || `${attachment.filename}-${attachment.size}`"
-              class="group flex max-w-full items-center gap-2.5 rounded-[11px] border border-border/70 bg-[var(--lumina-sheet-subtle)] py-2 pl-2.5 pr-3 transition-all hover:border-border hover:bg-[var(--lumina-sheet)] hover:shadow-sm"
+              class="group flex max-w-full items-center gap-2.5 rounded-[11px] border border-border/70 bg-[var(--koi-sheet-subtle)] py-2 pl-2.5 pr-3 transition-all hover:border-border hover:bg-[var(--koi-sheet)] hover:shadow-sm"
             >
-              <span class="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/60 bg-[var(--lumina-sheet)] text-[9.5px] font-bold text-muted-foreground">
+              <span class="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/60 bg-[var(--koi-sheet)] text-[9.5px] font-bold text-muted-foreground">
                 {{ attachmentExt(attachment.filename) }}
               </span>
               <div class="min-w-0">
@@ -2042,7 +2042,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         <!-- Agent Ticket Panel (only shown for Agent dedicated emails) -->
         <form
           v-if="isAgentTicketEmail"
-          class="lumina-inset-group mt-7 grid gap-3.5 rounded-xl p-4"
+          class="koi-inset-group mt-7 grid gap-3.5 rounded-xl p-4"
           @submit.prevent="submitTicket"
         >
           <div class="flex items-center justify-between gap-3">
@@ -2055,7 +2055,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <div class="grid gap-3 sm:grid-cols-3">
             <label class="grid gap-1 text-xs text-muted-foreground">
               状态
-              <select v-model="ticketStatus" class="h-8 rounded-lg border border-border bg-[var(--lumina-sheet)] px-2 text-xs text-foreground">
+              <select v-model="ticketStatus" class="h-8 rounded-lg border border-border bg-[var(--koi-sheet)] px-2 text-xs text-foreground">
                 <option v-for="option in ticketStatusOptions" :key="option.value" :value="option.value">
                   {{ option.label }}
                 </option>
@@ -2063,17 +2063,17 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             </label>
             <label class="grid gap-1 text-xs text-muted-foreground">
               处理人
-              <Input v-model="ticketAssignee" class="h-8 rounded-lg bg-[var(--lumina-sheet)] text-xs" maxlength="120" placeholder="姓名或邮箱" />
+              <Input v-model="ticketAssignee" class="h-8 rounded-lg bg-[var(--koi-sheet)] text-xs" maxlength="120" placeholder="姓名或邮箱" />
             </label>
             <label class="grid gap-1 text-xs text-muted-foreground">
               SLA 截止时间
-              <Input v-model="ticketSlaAt" class="h-8 rounded-lg bg-[var(--lumina-sheet)] text-xs" type="datetime-local" />
+              <Input v-model="ticketSlaAt" class="h-8 rounded-lg bg-[var(--koi-sheet)] text-xs" type="datetime-local" />
             </label>
           </div>
 
           <textarea
             v-model="ticketNote"
-            class="min-h-16 rounded-lg border border-border bg-[var(--lumina-sheet)] px-3 py-2 text-xs text-foreground outline-none focus:border-foreground"
+            class="min-h-16 rounded-lg border border-border bg-[var(--koi-sheet)] px-3 py-2 text-xs text-foreground outline-none focus:border-foreground"
             maxlength="4000"
             placeholder="记录处理进展或下一步动作..."
           />
@@ -2081,7 +2081,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <Input
             v-if="ticketStatus === 'closed'"
             v-model="ticketClosedReason"
-            class="h-8 rounded-lg bg-[var(--lumina-sheet)] text-xs"
+            class="h-8 rounded-lg bg-[var(--koi-sheet)] text-xs"
             maxlength="500"
             placeholder="关闭原因（必填）"
             required
@@ -2151,7 +2151,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11.5px] font-medium shadow-sm transition-colors"
           :class="swipeDistance >= SWIPE_THRESHOLD
             ? 'border-primary bg-primary text-primary-foreground'
-            : 'border-border bg-[var(--lumina-sheet)] text-muted-foreground'"
+            : 'border-border bg-[var(--koi-sheet)] text-muted-foreground'"
         >
           <ChevronDown class="size-3.5" />
           {{ swipeDistance >= SWIPE_THRESHOLD ? '松手切换到下一封' : '继续上拉切换下一封' }}
@@ -2162,7 +2162,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
     <!-- Mobile Bottom Action Bar (All key actions within thumb reach) -->
     <div
       v-if="props.selectedEmail && !replyExpanded"
-      class="flex shrink-0 items-center justify-between gap-1 border-t border-border/70 bg-[var(--lumina-sheet)] px-2 pb-[max(8px,env(safe-area-inset-bottom))] pt-2 lg:hidden"
+      class="flex shrink-0 items-center justify-between gap-1 border-t border-border/70 bg-[var(--koi-sheet)] px-2 pb-[max(8px,env(safe-area-inset-bottom))] pt-2 lg:hidden"
     >
       <div class="flex flex-1 items-center justify-around gap-0.5">
         <button
@@ -2240,13 +2240,13 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
       :class="replyExpanded ? 'flex shrink-0' : 'hidden lg:flex'"
     >
       <div
-        class="pointer-events-auto w-full overflow-hidden transition-[height] duration-150 lg:lumina-glass-pill lg:max-w-[680px] lg:rounded-[14px]"
+        class="pointer-events-auto w-full overflow-hidden transition-[height] duration-150 lg:koi-glass-pill lg:max-w-[680px] lg:rounded-[14px]"
         :class="replyExpanded
           ? [
-              'flex flex-col rounded-t-2xl border-t border-border bg-[var(--lumina-sheet)] shadow-[0_-8px_24px_-8px_rgba(0,0,0,0.12)] pb-[env(safe-area-inset-bottom)] lg:block lg:h-auto lg:rounded-[14px] lg:border lg:pb-0',
+              'flex flex-col rounded-t-2xl border-t border-border bg-[var(--koi-sheet)] shadow-[0_-8px_24px_-8px_rgba(0,0,0,0.12)] pb-[env(safe-area-inset-bottom)] lg:block lg:h-auto lg:rounded-[14px] lg:border lg:pb-0',
               isKeyboardOpen ? 'h-[196px]' : 'h-[42dvh]',
             ]
-          : 'lumina-glass-pill rounded-[14px]'"
+          : 'koi-glass-pill rounded-[14px]'"
       >
         <div
           v-if="!replyExpanded"
@@ -2259,14 +2259,14 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <div class="hidden shrink-0 items-center gap-1.5 sm:flex" @click.stop>
             <button
               type="button"
-              class="h-7 rounded-full border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+              class="h-7 rounded-full border border-border/80 bg-[var(--koi-sheet)] px-2.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
               @click="expandQuickReply('收到，正在处理，稍后回复你。')"
             >
               收到，正在处理
             </button>
             <button
               type="button"
-              class="h-7 rounded-full border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+              class="h-7 rounded-full border border-border/80 bg-[var(--koi-sheet)] px-2.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
               @click="expandQuickReply('好的，没问题。')"
             >
               没问题
@@ -2282,7 +2282,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             <div class="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
-                class="rounded-md border border-border/80 bg-[var(--lumina-sheet-subtle)] px-2 py-0.5 text-[11px] font-medium text-foreground"
+                class="rounded-md border border-border/80 bg-[var(--koi-sheet-subtle)] px-2 py-0.5 text-[11px] font-medium text-foreground"
                 @click="emit('reply', quickReplyText)"
               >
                 完整编辑器
@@ -2311,7 +2311,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               ]"
               :key="preset.label"
               type="button"
-              class="shrink-0 whitespace-nowrap rounded-full border border-border/70 bg-[var(--lumina-sheet-subtle)] px-2.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground disabled:opacity-40"
+              class="shrink-0 whitespace-nowrap rounded-full border border-border/70 bg-[var(--koi-sheet-subtle)] px-2.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground disabled:opacity-40"
               :disabled="aiReplyLoading"
               @click="runAiReply(preset.prompt)"
             >
@@ -2341,7 +2341,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               <button
                 v-if="detailMeta?.contactPolicy?.autoTranslateReply && detailMeta?.contactPolicy?.preferredLanguage"
                 type="button"
-                class="inline-flex h-8 items-center gap-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs text-foreground transition-colors hover:bg-black/[0.04] disabled:opacity-50 dark:hover:bg-white/[0.06]"
+                class="inline-flex h-8 items-center gap-1 rounded-lg border border-border/80 bg-[var(--koi-sheet)] px-2.5 text-xs text-foreground transition-colors hover:bg-black/[0.04] disabled:opacity-50 dark:hover:bg-white/[0.06]"
                 :disabled="!quickReplyText.trim() || isBackTranslatingQuickReply"
                 @click="backTranslateQuickReply"
               >
@@ -2379,11 +2379,11 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <DialogDescription>将向退订接口发送请求（或打开退订页），你也可以顺手屏蔽该发件人。</DialogDescription>
         </DialogHeader>
         <div class="grid gap-2.5 py-2 text-xs">
-          <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-border/70 bg-[var(--lumina-sheet-subtle)] px-3 py-2.5">
+          <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-border/70 bg-[var(--koi-sheet-subtle)] px-3 py-2.5">
             <input v-model="unsubscribeBlockSender" type="checkbox" class="size-4 accent-zinc-900 dark:accent-zinc-100">
             <span>同时在联系人中屏蔽该发件人</span>
           </label>
-          <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-border/70 bg-[var(--lumina-sheet-subtle)] px-3 py-2.5">
+          <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-border/70 bg-[var(--koi-sheet-subtle)] px-3 py-2.5">
             <input v-model="unsubscribeArchiveHistory" type="checkbox" class="size-4 accent-zinc-900 dark:accent-zinc-100">
             <span>同时将历史同类邮件全部归档并标为已读</span>
           </label>
@@ -2441,7 +2441,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         </div>
         <div v-if="aiAttachmentNote" class="text-[11px] text-muted-foreground">{{ aiAttachmentNote }}</div>
 
-        <div v-if="aiAttachmentTab !== 'qa'" class="max-h-[45dvh] overflow-y-auto rounded-xl bg-[var(--lumina-sheet-subtle)] p-3.5 text-xs leading-relaxed text-foreground whitespace-pre-wrap">
+        <div v-if="aiAttachmentTab !== 'qa'" class="max-h-[45dvh] overflow-y-auto rounded-xl bg-[var(--koi-sheet-subtle)] p-3.5 text-xs leading-relaxed text-foreground whitespace-pre-wrap">
           <div v-if="aiAttachmentLoading" class="flex items-center gap-2 text-muted-foreground">
             <Loader2 class="size-4 animate-spin" />
             <span>正在分析附件内容...</span>
@@ -2450,7 +2450,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
         </div>
 
         <div v-else class="flex flex-col gap-3">
-          <div class="max-h-[38dvh] space-y-2.5 overflow-y-auto rounded-xl bg-[var(--lumina-sheet-subtle)] p-3.5 text-xs">
+          <div class="max-h-[38dvh] space-y-2.5 overflow-y-auto rounded-xl bg-[var(--koi-sheet-subtle)] p-3.5 text-xs">
             <div v-if="!aiAttachmentHistory.length" class="text-muted-foreground">
               针对此附件输入任意问题，例如：“这份文档里的总金额和交付日期是什么？”
             </div>
@@ -2458,7 +2458,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
               v-for="(msg, idx) in aiAttachmentHistory"
               :key="idx"
               class="rounded-lg px-3 py-2 whitespace-pre-wrap leading-relaxed"
-              :class="msg.role === 'user' ? 'ml-8 bg-primary text-primary-foreground' : 'mr-8 bg-[var(--lumina-sheet)] text-foreground'"
+              :class="msg.role === 'user' ? 'ml-8 bg-primary text-primary-foreground' : 'mr-8 bg-[var(--koi-sheet)] text-foreground'"
             >
               {{ msg.content }}
             </div>
@@ -2495,7 +2495,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
             {{ previewAttachment?.filename || '附件' }}
           </DialogDescription>
         </DialogHeader>
-        <div class="relative h-[76vh] bg-[var(--lumina-canvas)]">
+        <div class="relative h-[76vh] bg-[var(--koi-canvas)]">
           <div v-if="previewLoading" class="absolute inset-0 z-10 flex items-center justify-center bg-background/70 text-sm text-muted-foreground">
             <Loader2 class="mr-2 size-4 animate-spin" />
             正在加载预览

@@ -72,27 +72,27 @@ function formatSize(value: number) {
   <div class="flex flex-col gap-5">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex flex-wrap items-center gap-2">
-        <select v-model="filters.category" class="h-8 rounded-[9px] border border-input bg-[var(--lumina-sheet-subtle)] px-2.5 text-xs text-foreground">
+        <select v-model="filters.category" class="h-8 rounded-[9px] border border-input bg-[var(--koi-sheet-subtle)] px-2.5 text-xs text-foreground">
           <option value="">全部类别</option>
           <option value="attachment_downloads">附件下载</option>
           <option value="agent_actions">Agent 调用</option>
           <option value="failures">失败日志</option>
         </select>
-        <select v-model="filters.status" class="h-8 rounded-[9px] border border-input bg-[var(--lumina-sheet-subtle)] px-2.5 text-xs text-foreground">
+        <select v-model="filters.status" class="h-8 rounded-[9px] border border-input bg-[var(--koi-sheet-subtle)] px-2.5 text-xs text-foreground">
           <option value="">全部状态</option>
           <option value="success">成功</option>
           <option value="failure">失败</option>
         </select>
-        <Input v-model="filters.action" class="h-8 w-44 rounded-[9px] bg-[var(--lumina-sheet-subtle)] text-xs" placeholder="按 action 过滤..." />
+        <Input v-model="filters.action" class="h-8 w-44 rounded-[9px] bg-[var(--koi-sheet-subtle)] text-xs" placeholder="按 action 过滤..." />
       </div>
-      <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium hover:bg-black/[0.035]" @click="refresh()">
+      <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs font-medium hover:bg-black/[0.035]" @click="refresh()">
         刷新
       </button>
     </div>
 
-    <div v-if="pending" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
-    <div v-else-if="!logs.length" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">暂无审计日志</div>
-    <div v-else class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+    <div v-if="pending" class="koi-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
+    <div v-else-if="!logs.length" class="koi-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">暂无审计日志</div>
+    <div v-else class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
       <div v-for="log in logs" :key="log.id" class="px-4 py-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">

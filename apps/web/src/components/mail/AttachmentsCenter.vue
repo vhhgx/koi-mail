@@ -202,7 +202,7 @@ function coverToneClass(item: AttachmentCenterItem) {
 </script>
 
 <template>
-  <section class="lumina-sheet flex h-full min-h-0 flex-1 flex-col overflow-hidden lg:rounded-2xl">
+  <section class="koi-sheet flex h-full min-h-0 flex-1 flex-col overflow-hidden lg:rounded-2xl">
     <!-- Compact Unified Top Header -->
     <header class="shrink-0 border-b border-border/60 px-4 py-3 lg:px-6">
       <div class="flex flex-wrap items-center justify-between gap-2.5">
@@ -228,7 +228,7 @@ function coverToneClass(item: AttachmentCenterItem) {
             <input
               v-model="searchInput"
               type="text"
-              class="h-8 w-full rounded-[9px] border border-transparent bg-black/[0.045] pl-8 pr-7 text-xs text-foreground placeholder:text-muted-foreground transition-all focus:border-border focus:bg-[var(--lumina-sheet)] focus:outline-none dark:bg-white/[0.055]"
+              class="h-8 w-full rounded-[9px] border border-transparent bg-black/[0.045] pl-8 pr-7 text-xs text-foreground placeholder:text-muted-foreground transition-all focus:border-border focus:bg-[var(--koi-sheet)] focus:outline-none dark:bg-white/[0.055]"
               placeholder="搜索文件名、主题或发件人..."
             >
             <button
@@ -242,12 +242,12 @@ function coverToneClass(item: AttachmentCenterItem) {
           </div>
 
           <!-- Grid / List View Switcher -->
-          <div class="flex items-center rounded-[9px] border border-border/70 bg-[var(--lumina-sheet-subtle)] p-0.5">
+          <div class="flex items-center rounded-[9px] border border-border/70 bg-[var(--koi-sheet-subtle)] p-0.5">
             <AppTooltip content="网格视图">
               <button
                 type="button"
                 class="inline-flex size-7 items-center justify-center rounded-[7px] transition-colors"
-                :class="viewMode === 'grid' ? 'bg-[var(--lumina-sheet)] text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
+                :class="viewMode === 'grid' ? 'bg-[var(--koi-sheet)] text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
                 aria-label="网格视图"
                 @click="viewMode = 'grid'"
               >
@@ -258,7 +258,7 @@ function coverToneClass(item: AttachmentCenterItem) {
               <button
                 type="button"
                 class="inline-flex size-7 items-center justify-center rounded-[7px] transition-colors"
-                :class="viewMode === 'list' ? 'bg-[var(--lumina-sheet)] text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
+                :class="viewMode === 'list' ? 'bg-[var(--koi-sheet)] text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
                 aria-label="列表视图"
                 @click="viewMode = 'list'"
               >
@@ -269,7 +269,7 @@ function coverToneClass(item: AttachmentCenterItem) {
 
           <a
             href="/api/attachments/export-invoices"
-            class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.05]"
+            class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--koi-sheet)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.05]"
           >
             <Download class="size-3.5 text-muted-foreground" />
             <span>打包发票</span>
@@ -277,7 +277,7 @@ function coverToneClass(item: AttachmentCenterItem) {
 
           <button
             type="button"
-            class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--koi-sheet)] px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
             @click="sortOrder = sortOrder === 'desc' ? 'asc' : 'desc'"
           >
             <ArrowDownUp class="size-3.5" />
@@ -340,7 +340,7 @@ function coverToneClass(item: AttachmentCenterItem) {
         <div class="max-w-md text-xs text-muted-foreground">{{ loadError }}</div>
         <button
           type="button"
-          class="mt-1 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-3 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+          class="mt-1 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-3 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
           @click="fetchAttachments(false)"
         >
           重试
@@ -362,7 +362,7 @@ function coverToneClass(item: AttachmentCenterItem) {
           <div
             v-for="item in items"
             :key="item.id"
-            class="group flex flex-col overflow-hidden rounded-2xl border border-border/70 bg-[var(--lumina-sheet)] transition-all duration-150 hover:border-foreground/25 hover:shadow-sm"
+            class="group flex flex-col overflow-hidden rounded-2xl border border-border/70 bg-[var(--koi-sheet)] transition-all duration-150 hover:border-foreground/25 hover:shadow-sm"
           >
             <!-- 16:10 Visual Cover / Thumbnail -->
             <div
@@ -384,13 +384,13 @@ function coverToneClass(item: AttachmentCenterItem) {
                 :class="coverToneClass(item)"
               >
                 <component :is="categoryIcon(item)" class="size-8 stroke-[1.6]" />
-                <span class="rounded-full bg-[var(--lumina-sheet)]/85 px-2.5 py-0.5 text-[10.5px] font-semibold tracking-wide">
+                <span class="rounded-full bg-[var(--koi-sheet)]/85 px-2.5 py-0.5 text-[10.5px] font-semibold tracking-wide">
                   {{ categoryBadge(item) }}
                 </span>
               </div>
 
               <!-- Hover Glass Actions Pill -->
-              <div class="lumina-glass-pill absolute right-2 top-2 flex items-center gap-0.5 rounded-lg p-0.5 opacity-0 shadow-sm transition-opacity group-hover:opacity-100">
+              <div class="koi-glass-pill absolute right-2 top-2 flex items-center gap-0.5 rounded-lg p-0.5 opacity-0 shadow-sm transition-opacity group-hover:opacity-100">
                 <AppTooltip v-if="canPreview(item)" content="预览">
                   <button
                     type="button"
@@ -448,9 +448,9 @@ function coverToneClass(item: AttachmentCenterItem) {
         <!-- LIST VIEW (Clean Aligned Multi-Column Table, Zero Wasted Center Whitespace) -->
         <div
           v-else
-          class="mx-auto max-w-[1360px] overflow-hidden rounded-2xl border border-border/70 bg-[var(--lumina-sheet)]"
+          class="mx-auto max-w-[1360px] overflow-hidden rounded-2xl border border-border/70 bg-[var(--koi-sheet)]"
         >
-          <div class="hidden grid-cols-[minmax(200px,2.2fr)_minmax(180px,2fr)_110px_88px_112px_104px] items-center gap-3 border-b border-border/60 bg-[var(--lumina-sheet-subtle)] px-4 py-2 text-[11px] font-medium text-muted-foreground md:grid">
+          <div class="hidden grid-cols-[minmax(200px,2.2fr)_minmax(180px,2fr)_110px_88px_112px_104px] items-center gap-3 border-b border-border/60 bg-[var(--koi-sheet-subtle)] px-4 py-2 text-[11px] font-medium text-muted-foreground md:grid">
             <span>文件名</span>
             <span>来源邮件</span>
             <span>所属邮箱</span>
@@ -553,7 +553,7 @@ function coverToneClass(item: AttachmentCenterItem) {
         <div v-if="hasMore" class="flex justify-center pt-4">
           <button
             type="button"
-            class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-4 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50 dark:hover:bg-white/[0.05]"
+            class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-[var(--koi-sheet)] px-4 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50 dark:hover:bg-white/[0.05]"
             :disabled="isLoadingMore"
             @click="fetchAttachments(true)"
           >
@@ -573,7 +573,7 @@ function coverToneClass(item: AttachmentCenterItem) {
             <div v-if="previewItem" class="flex shrink-0 items-center gap-1.5">
               <a
                 :href="`/api/attachments/${previewItem.id}?download=1`"
-                class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/75 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-foreground hover:bg-black/[0.04]"
+                class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/75 bg-[var(--koi-sheet)] px-2.5 text-xs font-medium text-foreground hover:bg-black/[0.04]"
               >
                 <Download class="size-3.5" />
                 <span>下载</span>

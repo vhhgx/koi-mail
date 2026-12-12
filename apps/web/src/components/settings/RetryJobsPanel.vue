@@ -100,24 +100,24 @@ function getErrorMessage(error: unknown) {
   <div class="flex flex-col gap-5">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex flex-wrap items-center gap-2">
-        <select v-model="filters.status" class="h-8 rounded-[9px] border border-input bg-[var(--lumina-sheet-subtle)] px-2.5 text-xs text-foreground">
+        <select v-model="filters.status" class="h-8 rounded-[9px] border border-input bg-[var(--koi-sheet-subtle)] px-2.5 text-xs text-foreground">
           <option value="pending">待重试</option>
           <option value="running">执行中</option>
           <option value="failed">已失败</option>
           <option value="success">已成功</option>
           <option value="all">全部状态</option>
         </select>
-        <Input v-model="filters.type" class="h-8 w-40 rounded-[9px] bg-[var(--lumina-sheet-subtle)] text-xs" placeholder="类型，如 mail.send" />
+        <Input v-model="filters.type" class="h-8 w-40 rounded-[9px] bg-[var(--koi-sheet-subtle)] text-xs" placeholder="类型，如 mail.send" />
       </div>
       <div class="flex items-center gap-2">
-        <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs hover:bg-black/[0.035]" @click="refresh()">刷新</button>
+        <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs hover:bg-black/[0.035]" @click="refresh()">刷新</button>
         <button type="button" class="h-8 rounded-[9px] bg-primary px-3 text-xs font-medium text-primary-foreground" @click="runDueJobs">执行到期任务</button>
       </div>
     </div>
 
-    <div v-if="pending" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
-    <div v-else-if="!jobs.length" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">暂无重试任务</div>
-    <div v-else class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+    <div v-if="pending" class="koi-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
+    <div v-else-if="!jobs.length" class="koi-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">暂无重试任务</div>
+    <div v-else class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
       <div v-for="job in jobs" :key="job.id" class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
@@ -135,7 +135,7 @@ function getErrorMessage(error: unknown) {
         <button
           v-if="job.status === 'pending' || job.status === 'failed'"
           type="button"
-          class="h-7 shrink-0 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs hover:bg-black/[0.035]"
+          class="h-7 shrink-0 rounded-lg border border-border/80 bg-[var(--koi-sheet)] px-2.5 text-xs hover:bg-black/[0.035]"
           @click="runJob(job)"
         >
           立即重试

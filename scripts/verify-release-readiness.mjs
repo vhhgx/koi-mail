@@ -11,7 +11,7 @@ const steps = [
   ['agent safety runtime', ['run', 'verify:agent-mcp-mail-runtime']],
   ['agent cli login', ['run', 'verify:agent-cli-login']],
   ['agent cli mail commands', ['run', 'verify:agent-cli-mail-commands']],
-  ['agent skill contract', ['run', 'verify:lumina-mail-agent-skill']],
+  ['agent skill contract', ['run', 'verify:koi-mail-agent-skill']],
   ['attachment summary contract', ['run', 'verify:attachment-summary']],
   ['attachment download runtime', ['run', 'verify:attachment-download-runtime']],
   ['pdf send flow', ['run', 'verify:pdf-send-flow']],

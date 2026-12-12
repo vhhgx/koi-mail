@@ -131,7 +131,7 @@ onBeforeUnmount(() => {
 
     <div
       v-if="open"
-      class="absolute top-full z-50 mt-1.5 w-[244px] rounded-xl border border-border bg-[var(--lumina-sheet)] p-3 shadow-[var(--lumina-shadow-float)]"
+      class="absolute top-full z-50 mt-1.5 w-[244px] rounded-xl border border-border bg-[var(--koi-sheet)] p-3 shadow-[var(--koi-shadow-float)]"
       :class="align === 'right' ? 'right-0' : 'left-0'"
     >
       <div class="mb-2 flex items-center justify-between">

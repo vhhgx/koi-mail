@@ -28,7 +28,7 @@ const emit = defineEmits<{
 <template>
   <section class="flex flex-col gap-5">
     <!-- 1. Sync & IDLE Toggles -->
-    <div class="lumina-inset-group divide-y divide-border/60 rounded-[13px]">
+    <div class="koi-inset-group divide-y divide-border/60 rounded-[13px]">
       <div class="flex items-center justify-between gap-4 px-4 py-3.5">
         <div>
           <div class="text-[13px] font-medium text-foreground">启用后台定时同步</div>
@@ -78,7 +78,7 @@ const emit = defineEmits<{
         </button>
       </div>
 
-      <div class="lumina-inset-group divide-y divide-border/60 rounded-[13px]">
+      <div class="koi-inset-group divide-y divide-border/60 rounded-[13px]">
         <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div>
             <div class="text-[13px] font-medium text-foreground">连接连通性测试</div>
@@ -87,7 +87,7 @@ const emit = defineEmits<{
           <div class="flex items-center gap-2">
             <button
               type="button"
-              class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium hover:bg-black/[0.035] disabled:opacity-50"
+              class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs font-medium hover:bg-black/[0.035] disabled:opacity-50"
               :disabled="!props.selectedAccountId || props.isTestingAccount"
               @click="emit('testImap')"
             >
@@ -96,7 +96,7 @@ const emit = defineEmits<{
             </button>
             <button
               type="button"
-              class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium hover:bg-black/[0.035] disabled:opacity-50"
+              class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs font-medium hover:bg-black/[0.035] disabled:opacity-50"
               :disabled="!props.selectedAccountId || props.isTestingSmtpAccount"
               @click="emit('testSmtp')"
             >
@@ -123,7 +123,7 @@ const emit = defineEmits<{
             </button>
             <button
               type="button"
-              class="h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs hover:bg-black/[0.035] disabled:opacity-50"
+              class="h-8 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs hover:bg-black/[0.035] disabled:opacity-50"
               :disabled="!props.selectedAccountId"
               @click="emit('startWatcher')"
             >
@@ -131,7 +131,7 @@ const emit = defineEmits<{
             </button>
             <button
               type="button"
-              class="h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs hover:bg-black/[0.035] disabled:opacity-50"
+              class="h-8 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs hover:bg-black/[0.035] disabled:opacity-50"
               :disabled="!props.selectedAccountId"
               @click="emit('stopWatcher')"
             >
@@ -143,10 +143,10 @@ const emit = defineEmits<{
     </div>
 
     <!-- 3. Danger Zone -->
-    <div class="lumina-inset-group flex items-center justify-between gap-4 rounded-[13px] px-4 py-3.5">
+    <div class="koi-inset-group flex items-center justify-between gap-4 rounded-[13px] px-4 py-3.5">
       <div>
         <div class="text-[13px] font-medium text-red-600 dark:text-red-400">移除此邮箱账号</div>
-        <div class="text-xs text-muted-foreground">仅从 Lumina 移除本地同步记录与凭据，不影响远端邮箱数据</div>
+        <div class="text-xs text-muted-foreground">仅从 Koi 移除本地同步记录与凭据，不影响远端邮箱数据</div>
       </div>
       <button
         type="button"

@@ -168,7 +168,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="lumina-sheet flex h-full min-h-0 flex-1 flex-col overflow-hidden lg:rounded-2xl">
+  <section class="koi-sheet flex h-full min-h-0 flex-1 flex-col overflow-hidden lg:rounded-2xl">
     <header class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border/60 px-4 py-3.5 lg:px-6">
       <div class="flex min-w-0 items-center gap-2.5">
         <button
@@ -213,19 +213,19 @@ onMounted(() => {
 
       <!-- Tasks Tab -->
       <div v-else-if="activeTab === 'tasks'" class="mx-auto flex max-w-3xl flex-col gap-4">
-        <form class="lumina-inset-group flex flex-wrap items-center gap-2 rounded-2xl p-3" @submit.prevent="addTask">
+        <form class="koi-inset-group flex flex-wrap items-center gap-2 rounded-2xl p-3" @submit.prevent="addTask">
           <input
             v-model="newTaskTitle"
             type="text"
-            class="h-8 min-w-[200px] flex-1 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
+            class="h-8 min-w-[200px] flex-1 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
             placeholder="新建待办事项..."
           >
           <input
             v-model="newTaskDue"
             type="datetime-local"
-            class="h-8 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-xs text-foreground"
+            class="h-8 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2 text-xs text-foreground"
           >
-          <select v-model="newTaskPriority" class="h-8 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-xs text-foreground">
+          <select v-model="newTaskPriority" class="h-8 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2 text-xs text-foreground">
             <option value="high">高优先</option>
             <option value="normal">普通</option>
             <option value="low">低优先</option>
@@ -247,7 +247,7 @@ onMounted(() => {
           <div
             v-for="task in tasks"
             :key="task.id"
-            class="flex items-start justify-between gap-3 rounded-xl border border-border/60 bg-[var(--lumina-sheet-subtle)]/70 px-3.5 py-3"
+            class="flex items-start justify-between gap-3 rounded-xl border border-border/60 bg-[var(--koi-sheet-subtle)]/70 px-3.5 py-3"
           >
             <div class="flex min-w-0 flex-1 items-start gap-2.5">
               <button
@@ -293,29 +293,29 @@ onMounted(() => {
 
       <!-- Events Tab -->
       <div v-else class="mx-auto flex max-w-3xl flex-col gap-4">
-        <form class="lumina-inset-group grid gap-2.5 rounded-2xl p-3 sm:grid-cols-2" @submit.prevent="addEvent">
+        <form class="koi-inset-group grid gap-2.5 rounded-2xl p-3 sm:grid-cols-2" @submit.prevent="addEvent">
           <input
             v-model="newEventTitle"
             type="text"
-            class="h-8 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
+            class="h-8 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
             placeholder="日程 / 会议标题"
           >
           <input
             v-model="newEventStart"
             type="datetime-local"
-            class="h-8 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-xs text-foreground"
+            class="h-8 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2 text-xs text-foreground"
           >
           <input
             v-model="newEventLocation"
             type="text"
-            class="h-8 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
+            class="h-8 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
             placeholder="地点（可选）"
           >
           <div class="flex items-center gap-2">
             <input
               v-model="newEventUrl"
               type="url"
-              class="h-8 min-w-0 flex-1 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
+              class="h-8 min-w-0 flex-1 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
               placeholder="会议链接（可选）"
             >
             <button
@@ -336,7 +336,7 @@ onMounted(() => {
           <div
             v-for="ev in events"
             :key="ev.id"
-            class="flex flex-col gap-2 rounded-xl border border-border/60 bg-[var(--lumina-sheet-subtle)]/70 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+            class="flex flex-col gap-2 rounded-xl border border-border/60 bg-[var(--koi-sheet-subtle)]/70 p-3.5 sm:flex-row sm:items-center sm:justify-between"
           >
             <div class="min-w-0 flex-1">
               <div class="text-[13.5px] font-semibold text-foreground">{{ ev.title }}</div>
@@ -353,7 +353,7 @@ onMounted(() => {
               <button
                 v-if="ev.meetingUrl"
                 type="button"
-                class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-xs text-foreground hover:bg-black/[0.03] dark:hover:bg-white/[0.05]"
+                class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2 text-xs text-foreground hover:bg-black/[0.03] dark:hover:bg-white/[0.05]"
                 @click="copyUrl(ev.meetingUrl!)"
               >
                 <Video class="size-3" />
@@ -362,7 +362,7 @@ onMounted(() => {
               </button>
               <a
                 :href="`/api/events/${ev.id}/ics`"
-                class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2 text-xs text-foreground hover:bg-black/[0.03] dark:hover:bg-white/[0.05]"
+                class="inline-flex h-7 items-center gap-1 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2 text-xs text-foreground hover:bg-black/[0.03] dark:hover:bg-white/[0.05]"
               >
                 <Download class="size-3" />
                 <span>.ics</span>

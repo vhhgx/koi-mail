@@ -57,7 +57,7 @@ type SeedEmailInput = Omit<Prisma.EmailCreateManyInput, 'accountId' | 'labelsJso
 
 const seedAccounts = [
   {
-    email: 'alex@lumina.dev',
+    email: 'alex@koi.dev',
     provider: 'gmail',
     displayName: 'Alex Chen',
     authType: 'password',
@@ -65,7 +65,7 @@ const seedAccounts = [
     host: 'imap.gmail.com',
     port: 993,
     tls: true,
-    username: 'alex@lumina.dev',
+    username: 'alex@koi.dev',
     password: 'encrypted-demo-token',
   },
   {
@@ -83,15 +83,15 @@ const seedAccounts = [
 ] satisfies Prisma.AccountCreateInput[]
 
 const seedEmails: Record<string, SeedEmailInput[]> = {
-  'alex@lumina.dev': [
+  'alex@koi.dev': [
     {
       uid: 1001,
-      messageId: '<seed-1001@lumina.dev>',
+      messageId: '<seed-1001@koi.dev>',
       folder: 'inbox',
       subject: 'Dependabot alert: tailwindcss upgrade available',
       fromName: 'GitHub',
       fromAddress: 'noreply@github.com',
-      to: 'alex@lumina.dev',
+      to: 'alex@koi.dev',
       cc: '',
       date: new Date('2026-06-25T02:42:00Z'),
       isRead: false,
@@ -107,31 +107,31 @@ const seedEmails: Record<string, SeedEmailInput[]> = {
     },
     {
       uid: 1002,
-      messageId: '<seed-1002@lumina.dev>',
+      messageId: '<seed-1002@koi.dev>',
       folder: 'inbox',
       subject: 'Your deployment is ready',
       fromName: 'Vercel',
       fromAddress: 'notify@vercel.com',
-      to: 'alex@lumina.dev',
+      to: 'alex@koi.dev',
       cc: '',
       date: new Date('2026-06-25T01:15:00Z'),
       isRead: true,
       isNew: false,
       isFlagged: false,
       hasAttachment: false,
-      snippet: 'lumina-mail-prod completed successfully.',
+      snippet: 'koi-mail-prod completed successfully.',
       bodyText: 'Your production deployment completed successfully.',
       bodyHtml: '<p>Your production deployment completed successfully.</p>',
       labels: ['Inbox'],
     },
     {
       uid: 1003,
-      messageId: '<seed-1003@lumina.dev>',
+      messageId: '<seed-1003@koi.dev>',
       folder: 'inbox',
       subject: 'Weekly summary from Linear',
       fromName: 'Linear',
       fromAddress: 'updates@linear.app',
-      to: 'alex@lumina.dev',
+      to: 'alex@koi.dev',
       cc: '',
       date: new Date('2026-06-24T09:00:00Z'),
       isRead: true,
@@ -147,7 +147,7 @@ const seedEmails: Record<string, SeedEmailInput[]> = {
   'work@company.com': [
     {
       uid: 2001,
-      messageId: '<seed-2001@lumina.dev>',
+      messageId: '<seed-2001@koi.dev>',
       folder: 'inbox',
       subject: 'Meeting notes for Friday review',
       fromName: 'Product Ops',
@@ -170,7 +170,7 @@ const seedEmails: Record<string, SeedEmailInput[]> = {
     },
     {
       uid: 2002,
-      messageId: '<seed-2002@lumina.dev>',
+      messageId: '<seed-2002@koi.dev>',
       folder: 'inbox',
       subject: 'Password rotation reminder',
       fromName: 'Security',
@@ -189,7 +189,7 @@ const seedEmails: Record<string, SeedEmailInput[]> = {
     },
     {
       uid: 2003,
-      messageId: '<seed-2003@lumina.dev>',
+      messageId: '<seed-2003@koi.dev>',
       folder: 'archive',
       subject: 'Quarterly planning doc',
       fromName: 'Finance',

@@ -19,20 +19,20 @@
       ;(function () {
         try {
           var root = document.documentElement
-          var font = (localStorage.getItem('lumina.preferred-font') || '').trim()
+          var font = (localStorage.getItem('koi.preferred-font') || '').trim()
           if (font) {
             var isGeneric = font === 'system-ui' || font === 'sans-serif' || font === 'serif' || font === 'monospace'
             root.style.setProperty('--font-user', isGeneric ? font : JSON.stringify(font))
           }
           var scales = { '85': [1.0, 15], '92': [1.1, 17], '100': [1.2, 18], '110': [1.32, 20], '120': [1.44, 22], '135': [1.62, 24], '150': [1.8, 27] }
-          var level = localStorage.getItem('lumina.font-size-level') || '100'
+          var level = localStorage.getItem('koi.font-size-level') || '100'
           var pair = scales[level] || scales['100']
-          root.style.setProperty('--lumina-font-scale', String(pair[0]))
-          root.style.setProperty('--lumina-body-font-size', pair[1] + 'px')
+          root.style.setProperty('--koi-font-scale', String(pair[0]))
+          root.style.setProperty('--koi-body-font-size', pair[1] + 'px')
         } catch (_) {}
       })()
     </script>
-    <title>Lumina Mail</title>
+    <title>Koi Mail</title>
     <style>
       html,
       body {
@@ -97,7 +97,7 @@
     <div id="app">
       <div class="boot-shell">
         <span class="boot-shell__mark"></span>
-        <span>正在启动 Lumina Mail</span>
+        <span>正在启动 Koi Mail</span>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

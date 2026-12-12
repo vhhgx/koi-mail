@@ -54,7 +54,7 @@ async function submitPasswordChange() {
 
 <template>
   <section class="flex flex-col gap-5">
-    <div class="lumina-inset-group flex items-center justify-between gap-3 rounded-[13px] px-4 py-3.5">
+    <div class="koi-inset-group flex items-center justify-between gap-3 rounded-[13px] px-4 py-3.5">
       <div class="flex min-w-0 items-center gap-3">
         <div class="flex size-9 shrink-0 items-center justify-center rounded-xl bg-black/[0.05] text-foreground dark:bg-white/[0.08]">
           <Shield class="size-4" />
@@ -72,14 +72,14 @@ async function submitPasswordChange() {
 
     <form class="grid gap-2" autocomplete="off" @submit.prevent="submitPasswordChange">
       <div class="px-1 text-xs font-medium text-muted-foreground">修改登录密码</div>
-      <div class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+      <div class="koi-inset-group grid gap-4 rounded-[13px] p-4">
         <label class="grid gap-1.5">
           <span class="text-xs font-medium text-foreground/85">当前密码</span>
           <Input
             v-model="currentPassword"
             type="password"
             autocomplete="current-password"
-            class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+            class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
             placeholder="输入当前登录密码"
             required
           />
@@ -92,7 +92,7 @@ async function submitPasswordChange() {
               v-model="newPassword"
               type="password"
               autocomplete="new-password"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+              class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
               placeholder="至少 12 位，含大小写/数字/符号中 3 类"
               required
             />
@@ -103,7 +103,7 @@ async function submitPasswordChange() {
               v-model="confirmPassword"
               type="password"
               autocomplete="new-password"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+              class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
               placeholder="再次输入新密码"
               required
             />

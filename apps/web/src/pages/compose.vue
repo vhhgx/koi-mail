@@ -113,9 +113,9 @@ function draftStatusClass(status: string) {
 </script>
 
 <template>
-  <div class="lumina-canvas flex h-dvh min-h-[680px] flex-col overflow-hidden text-foreground">
+  <div class="koi-canvas flex h-dvh min-h-[680px] flex-col overflow-hidden text-foreground">
     <!-- Minimalist Top Navigation Bar -->
-    <header class="sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-[var(--lumina-canvas-elevated)]/90 px-4 backdrop-blur-md lg:px-6">
+    <header class="sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-[var(--koi-canvas-elevated)]/90 px-4 backdrop-blur-md lg:px-6">
       <div class="flex min-w-0 items-center gap-3">
         <button
           type="button"
@@ -158,7 +158,7 @@ function draftStatusClass(status: string) {
         </button>
         <button
           type="button"
-          class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/70 bg-[var(--koi-sheet)] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
           :class="(showDesktopSidePane || showMobileSidePane) ? 'text-foreground' : ''"
           @click="toggleSidePane"
         >
@@ -190,7 +190,7 @@ function draftStatusClass(status: string) {
             <button type="button" class="h-8 rounded-[9px] bg-amber-900 px-3 text-xs font-medium text-white hover:bg-amber-800 dark:bg-amber-200 dark:text-amber-950" @click="resolveRecoveryConflict('local')">
               恢复本地版本
             </button>
-            <button type="button" class="h-8 rounded-[9px] border border-amber-500/30 bg-[var(--lumina-sheet)] px-3 text-xs" @click="resolveRecoveryConflict('server')">
+            <button type="button" class="h-8 rounded-[9px] border border-amber-500/30 bg-[var(--koi-sheet)] px-3 text-xs" @click="resolveRecoveryConflict('server')">
               使用服务端草稿
             </button>
             <button type="button" class="h-8 rounded-[9px] px-2.5 text-xs hover:bg-amber-500/15" @click="resolveRecoveryConflict('discard')">
@@ -224,7 +224,7 @@ function draftStatusClass(status: string) {
         />
 
         <!-- Desktop Inline Right Sidebar for Drafts & Sent (xl+) -->
-        <aside v-if="showDesktopSidePane" class="lumina-stream hidden min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl xl:flex xl:h-full">
+        <aside v-if="showDesktopSidePane" class="koi-stream hidden min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl xl:flex xl:h-full">
           <div class="flex shrink-0 items-end gap-5 border-b border-border/70 px-4 pt-3">
             <button
               type="button"
@@ -271,7 +271,7 @@ function draftStatusClass(status: string) {
     <!-- Narrow Screen Slide-Over Drawer for Drafts & Sent (< xl) -->
     <div v-if="showMobileSidePane" class="fixed inset-0 z-40 flex justify-end xl:hidden">
       <div class="fixed inset-0 bg-black/30 backdrop-blur-[1px]" @click="showMobileSidePane = false" />
-      <aside class="lumina-stream relative z-10 flex h-full w-[348px] max-w-[90vw] flex-col overflow-hidden border-l border-border/70 shadow-2xl">
+      <aside class="koi-stream relative z-10 flex h-full w-[348px] max-w-[90vw] flex-col overflow-hidden border-l border-border/70 shadow-2xl">
         <div class="flex shrink-0 items-end justify-between border-b border-border/70 px-4 pt-3">
           <div class="flex items-end gap-5">
             <button
@@ -330,7 +330,7 @@ function draftStatusClass(status: string) {
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-0 backdrop-blur-[8px] lg:p-6"
       @click.self="closeSettingsModal"
     >
-      <div class="h-dvh w-full overflow-hidden bg-[var(--lumina-sheet)] lg:h-[660px] lg:max-h-[calc(100dvh-48px)] lg:w-[960px] lg:max-w-full lg:rounded-[18px] lg:shadow-[var(--lumina-shadow-modal)]">
+      <div class="h-dvh w-full overflow-hidden bg-[var(--koi-sheet)] lg:h-[660px] lg:max-h-[calc(100dvh-48px)] lg:w-[960px] lg:max-w-full lg:rounded-[18px] lg:shadow-[var(--koi-shadow-modal)]">
         <LazySettingsPanel
           embedded
           :initial-account-id="composeAccountId ?? selectedAccountId"

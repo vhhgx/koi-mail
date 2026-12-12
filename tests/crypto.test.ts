@@ -62,7 +62,7 @@ describe('encryptSecret / decryptSecret', () => {
 
 describe('isMailSecretConfigured', () => {
   it('rejects placeholders and the public development secret', () => {
-    for (const value of ['', '   ', 'replace-with-a-long-random-secret', 'lumina-mail-development-secret']) {
+    for (const value of ['', '   ', 'replace-with-a-long-random-secret', 'koi-mail-development-secret']) {
       process.env.MAIL_SECRET = value
       expect(isMailSecretConfigured(), JSON.stringify(value)).toBe(false)
     }

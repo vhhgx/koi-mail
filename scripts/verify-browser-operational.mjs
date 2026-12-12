@@ -395,7 +395,7 @@ async function seedData(prisma) {
 assert(existsSync(serverEntry), `missing ${serverEntry}; run npm run build first`)
 assert(existsSync(webIndex), `missing ${webIndex}; run npm run build first`)
 
-const dir = mkdtempSync(join(tmpdir(), 'lumina-browser-operational-'))
+const dir = mkdtempSync(join(tmpdir(), 'koi-browser-operational-'))
 const downloadDir = join(dir, 'downloads')
 const userDataDir = join(dir, 'chrome-profile')
 const dbPath = join(dir, 'browser.db')
@@ -456,7 +456,7 @@ try {
   })
 
   await page.navigate(`${baseUrl}/login`)
-  await page.waitForText('登录 Lumina Mail')
+  await page.waitForText('登录 Koi Mail')
   await page.fillByPlaceholder('用户名', 'browseradmin')
   await page.fillByPlaceholder('密码', 'Correct-Horse-Battery-Staple-2026!')
   await page.submitFirstForm()
@@ -510,7 +510,7 @@ try {
       credentials: 'include',
       headers: {
         'content-type': 'application/json',
-        'x-lumina-action': 'true',
+        'x-koi-action': 'true',
       },
       body: JSON.stringify({ dryRun: true }),
     })
@@ -548,7 +548,7 @@ try {
   page = await createPage(chromePort)
   await page.navigate(`${baseUrl}/agent/authorize?userCode=${encodeURIComponent(started.userCode)}`)
   for (const text of [
-    'Lumina Mail Agent 授权',
+    'Koi Mail Agent 授权',
     'Headless Chrome',
     seeded.account.email,
     '读邮件',

@@ -35,14 +35,14 @@ async function login() {
 </script>
 
 <template>
-  <div class="lumina-canvas flex h-dvh items-center justify-center p-4 text-foreground">
-    <form class="lumina-sheet w-full max-w-[380px] rounded-[18px] p-7" @submit.prevent="login">
+  <div class="koi-canvas flex h-dvh items-center justify-center p-4 text-foreground">
+    <form class="koi-sheet w-full max-w-[380px] rounded-[18px] p-7" @submit.prevent="login">
       <div class="mb-6 flex flex-col items-start gap-3">
         <div class="flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
           <Mail class="size-5" />
         </div>
         <div>
-          <h1 class="text-[20px] font-semibold tracking-tight text-foreground">登录 Lumina Mail</h1>
+          <h1 class="text-[20px] font-semibold tracking-tight text-foreground">登录 Koi Mail</h1>
           <p class="mt-1 text-xs text-muted-foreground">输入管理员或已授权成员账号继续</p>
         </div>
       </div>
@@ -50,11 +50,11 @@ async function login() {
       <div class="grid gap-3.5">
         <label class="grid gap-1.5">
           <span class="text-xs font-medium text-foreground/85">用户名</span>
-          <Input v-model="username" type="text" autocomplete="username" class="h-10 rounded-[10px] bg-[var(--lumina-sheet-subtle)] text-[13px]" placeholder="输入用户名或邮箱" required />
+          <Input v-model="username" type="text" autocomplete="username" class="h-10 rounded-[10px] bg-[var(--koi-sheet-subtle)] text-[13px]" placeholder="输入用户名或邮箱" required />
         </label>
         <label class="grid gap-1.5">
           <span class="text-xs font-medium text-foreground/85">密码</span>
-          <Input v-model="password" type="password" autocomplete="current-password" class="h-10 rounded-[10px] bg-[var(--lumina-sheet-subtle)] text-[13px]" placeholder="输入登录密码" required />
+          <Input v-model="password" type="password" autocomplete="current-password" class="h-10 rounded-[10px] bg-[var(--koi-sheet-subtle)] text-[13px]" placeholder="输入登录密码" required />
         </label>
       </div>
 

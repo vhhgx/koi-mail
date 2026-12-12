@@ -81,14 +81,14 @@ function getErrorMessage(error: unknown) {
         </span>
         <span>显示已下线会话</span>
       </button>
-      <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium hover:bg-black/[0.035] dark:hover:bg-white/[0.05]" @click="refresh()">
+      <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs font-medium hover:bg-black/[0.035] dark:hover:bg-white/[0.05]" @click="refresh()">
         刷新
       </button>
     </div>
 
-    <div v-if="pending" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
-    <div v-else-if="!sessions.length" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">暂无活跃会话</div>
-    <div v-else class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+    <div v-if="pending" class="koi-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
+    <div v-else-if="!sessions.length" class="koi-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">暂无活跃会话</div>
+    <div v-else class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
       <div v-for="session in sessions" :key="session.id" class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">

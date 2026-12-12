@@ -31,14 +31,14 @@ async function setup() {
 </script>
 
 <template>
-  <div class="lumina-canvas flex h-dvh items-center justify-center p-4 text-foreground">
-    <form class="lumina-sheet w-full max-w-[420px] rounded-[18px] p-7" @submit.prevent="setup">
+  <div class="koi-canvas flex h-dvh items-center justify-center p-4 text-foreground">
+    <form class="koi-sheet w-full max-w-[420px] rounded-[18px] p-7" @submit.prevent="setup">
       <div class="mb-6 flex flex-col items-start gap-3">
         <div class="flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
           <Mail class="size-5" />
         </div>
         <div>
-          <h1 class="text-[20px] font-semibold tracking-tight text-foreground">初始化 Lumina Mail</h1>
+          <h1 class="text-[20px] font-semibold tracking-tight text-foreground">初始化 Koi Mail</h1>
           <p class="mt-1 text-xs text-muted-foreground">创建首个管理员账号，完成后将自动进入工作台</p>
         </div>
       </div>
@@ -46,15 +46,15 @@ async function setup() {
       <div class="grid gap-3.5">
         <label class="grid gap-1.5">
           <span class="text-xs font-medium text-foreground/85">管理员用户名</span>
-          <Input v-model="username" type="text" autocomplete="username" class="h-10 rounded-[10px] bg-[var(--lumina-sheet-subtle)] text-[13px]" placeholder="例如：admin" required />
+          <Input v-model="username" type="text" autocomplete="username" class="h-10 rounded-[10px] bg-[var(--koi-sheet-subtle)] text-[13px]" placeholder="例如：admin" required />
         </label>
         <label class="grid gap-1.5">
           <span class="text-xs font-medium text-foreground/85">显示名称</span>
-          <Input v-model="displayName" class="h-10 rounded-[10px] bg-[var(--lumina-sheet-subtle)] text-[13px]" placeholder="可选，例如：Lumina Admin" />
+          <Input v-model="displayName" class="h-10 rounded-[10px] bg-[var(--koi-sheet-subtle)] text-[13px]" placeholder="可选，例如：Koi Admin" />
         </label>
         <label class="grid gap-1.5">
           <span class="text-xs font-medium text-foreground/85">登录密码</span>
-          <Input v-model="password" type="password" autocomplete="new-password" class="h-10 rounded-[10px] bg-[var(--lumina-sheet-subtle)] text-[13px]" placeholder="至少 12 位，包含大小写/数字/符号中的 3 类" required />
+          <Input v-model="password" type="password" autocomplete="new-password" class="h-10 rounded-[10px] bg-[var(--koi-sheet-subtle)] text-[13px]" placeholder="至少 12 位，包含大小写/数字/符号中的 3 类" required />
         </label>
       </div>
 

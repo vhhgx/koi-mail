@@ -3,12 +3,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: lumina-mail:local
-    container_name: lumina-mail-app
+    image: koi-mail:local
+    container_name: koi-mail-app
     ports:
-      - "${LUMINA_BIND_ADDRESS:-127.0.0.1}:${LUMINA_HOST_PORT:-3000}:3000"
+      - "${KOI_BIND_ADDRESS:-127.0.0.1}:${KOI_HOST_PORT:-3000}:3000"
     environment:
-      DATABASE_URL: file:/data/lumina.db
+      DATABASE_URL: file:/data/koi.db
       MAIL_SECRET: ${MAIL_SECRET:?MAIL_SECRET must be configured}
       APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
@@ -21,20 +21,20 @@ services:
       MAIL_SYNC_INTERVAL_MS: ${MAIL_SYNC_INTERVAL_MS:-300000}
       DISABLE_MAIL_SCHEDULER: ${DISABLE_MAIL_SCHEDULER:-false}
       DISABLE_MAIL_IDLE_WATCHERS: ${DISABLE_MAIL_IDLE_WATCHERS:-false}
-      LUMINA_FORWARD_WEBHOOK_SECRET: ${LUMINA_FORWARD_WEBHOOK_SECRET:-}
-      LUMINA_FORWARD_WEBHOOK_URL: ${LUMINA_FORWARD_WEBHOOK_URL:-}
-      LUMINA_FORWARD_TARGET_ACCOUNT_ID: ${LUMINA_FORWARD_TARGET_ACCOUNT_ID:-}
-      LUMINA_FORWARD_SOURCE_PROVIDER: ${LUMINA_FORWARD_SOURCE_PROVIDER:-service-provider-forward}
-      LUMINA_FORWARD_SOURCE_MAILBOX: ${LUMINA_FORWARD_SOURCE_MAILBOX:-}
-      LUMINA_ATTACHMENT_SCANNER: ${LUMINA_ATTACHMENT_SCANNER:-local}
-      LUMINA_CLAMAV_HOST: ${LUMINA_CLAMAV_HOST:-}
-      LUMINA_CLAMAV_PORT: ${LUMINA_CLAMAV_PORT:-3310}
-      LUMINA_CLAMAV_TIMEOUT_MS: ${LUMINA_CLAMAV_TIMEOUT_MS:-10000}
-      LUMINA_CLAMAV_FAIL_CLOSED: ${LUMINA_CLAMAV_FAIL_CLOSED:-true}
+      KOI_FORWARD_WEBHOOK_SECRET: ${KOI_FORWARD_WEBHOOK_SECRET:-}
+      KOI_FORWARD_WEBHOOK_URL: ${KOI_FORWARD_WEBHOOK_URL:-}
+      KOI_FORWARD_TARGET_ACCOUNT_ID: ${KOI_FORWARD_TARGET_ACCOUNT_ID:-}
+      KOI_FORWARD_SOURCE_PROVIDER: ${KOI_FORWARD_SOURCE_PROVIDER:-service-provider-forward}
+      KOI_FORWARD_SOURCE_MAILBOX: ${KOI_FORWARD_SOURCE_MAILBOX:-}
+      KOI_ATTACHMENT_SCANNER: ${KOI_ATTACHMENT_SCANNER:-local}
+      KOI_CLAMAV_HOST: ${KOI_CLAMAV_HOST:-}
+      KOI_CLAMAV_PORT: ${KOI_CLAMAV_PORT:-3310}
+      KOI_CLAMAV_TIMEOUT_MS: ${KOI_CLAMAV_TIMEOUT_MS:-10000}
+      KOI_CLAMAV_FAIL_CLOSED: ${KOI_CLAMAV_FAIL_CLOSED:-true}
       HOST: 0.0.0.0
       PORT: 3000
     volumes:
-      - lumina_data:/data
+      - koi_data:/data
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -43,4 +43,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  lumina_data:
+  koi_data:

@@ -117,9 +117,9 @@ function sendAsDraft() {
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-3 backdrop-blur-[6px] sm:p-6"
     @click.self="emit('close')"
   >
-    <div class="lumina-sheet flex max-h-[88dvh] w-full max-w-[720px] flex-col overflow-hidden rounded-2xl shadow-2xl">
+    <div class="koi-sheet flex max-h-[88dvh] w-full max-w-[720px] flex-col overflow-hidden rounded-2xl shadow-2xl">
       <!-- Header -->
-      <header class="flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-[var(--lumina-canvas-elevated)] px-5">
+      <header class="flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-[var(--koi-canvas-elevated)] px-5">
         <div class="flex min-w-0 items-center gap-2">
           <div class="flex size-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300">
             <Sparkles class="size-3.5" />
@@ -141,8 +141,8 @@ function sendAsDraft() {
       </header>
 
       <!-- Controls Bar -->
-      <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-[var(--lumina-sheet-subtle)] px-5 py-3">
-        <div v-if="props.request?.mode === 'review'" class="flex items-center gap-1 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] p-0.5">
+      <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-[var(--koi-sheet-subtle)] px-5 py-3">
+        <div v-if="props.request?.mode === 'review'" class="flex items-center gap-1 rounded-lg border border-border/70 bg-[var(--koi-sheet)] p-0.5">
           <button
             v-for="opt in [{ id: 'today', label: '今日' }, { id: 'week', label: '近 7 天' }, { id: 'month', label: '近 30 天' }] as const"
             :key="opt.id"
@@ -158,7 +158,7 @@ function sendAsDraft() {
         <input
           v-model="customFocus"
           type="text"
-          class="h-8 min-w-[180px] flex-1 rounded-[9px] border border-border/70 bg-[var(--lumina-sheet)] px-3 text-xs outline-none placeholder:text-muted-foreground/70 focus:border-foreground/40"
+          class="h-8 min-w-[180px] flex-1 rounded-[9px] border border-border/70 bg-[var(--koi-sheet)] px-3 text-xs outline-none placeholder:text-muted-foreground/70 focus:border-foreground/40"
           placeholder="可选：补充关注重点（例如：只提取报价与截止时间）"
           @keydown.enter.prevent="runDigest"
         >
@@ -197,7 +197,7 @@ function sendAsDraft() {
           </div>
 
           <!-- Overview -->
-          <div class="lumina-inset-group rounded-[13px] p-4">
+          <div class="koi-inset-group rounded-[13px] p-4">
             <div class="text-xs font-semibold text-foreground">整体概况</div>
             <p class="mt-1.5 text-[13px] leading-relaxed text-foreground/90 whitespace-pre-wrap">{{ result.overview }}</p>
           </div>
@@ -205,7 +205,7 @@ function sendAsDraft() {
           <!-- Key Points -->
           <div v-if="result.keyPoints.length" class="grid gap-2">
             <div class="px-1 text-xs font-medium text-muted-foreground">核心要点</div>
-            <div class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+            <div class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
               <div v-for="(point, idx) in result.keyPoints" :key="idx" class="px-4 py-3">
                 <div class="text-xs font-semibold text-foreground">{{ point.topic }}</div>
                 <div class="mt-1 text-xs leading-relaxed text-muted-foreground">{{ point.summary }}</div>
@@ -216,7 +216,7 @@ function sendAsDraft() {
           <!-- Interactive Checklist -->
           <div v-if="result.checklist.length" class="grid gap-2">
             <div class="px-1 text-xs font-medium text-muted-foreground">待办清单（可勾选）</div>
-            <div class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+            <div class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
               <button
                 v-for="(item, idx) in result.checklist"
                 :key="idx"
@@ -230,7 +230,7 @@ function sendAsDraft() {
                   class="mt-0.5 flex size-[17px] shrink-0 items-center justify-center rounded-[5px] border transition-all"
                   :class="checkedItems.has(idx)
                     ? 'border-primary bg-primary text-primary-foreground'
-                    : 'border-border/90 bg-[var(--lumina-sheet)] text-transparent'"
+                    : 'border-border/90 bg-[var(--koi-sheet)] text-transparent'"
                 >
                   <Check class="size-3 stroke-[2.75]" />
                 </span>
@@ -250,7 +250,7 @@ function sendAsDraft() {
           <!-- Key Facts -->
           <div v-if="result.keyFacts.length" class="grid gap-2">
             <div class="px-1 text-xs font-medium text-muted-foreground">关键信息（金额 / 日期 / 单号 / 链接）</div>
-            <div class="lumina-inset-group rounded-[13px] px-4 py-3">
+            <div class="koi-inset-group rounded-[13px] px-4 py-3">
               <ul class="grid gap-1.5 text-xs text-foreground/90">
                 <li v-for="(fact, idx) in result.keyFacts" :key="idx">· {{ fact }}</li>
               </ul>
@@ -268,10 +268,10 @@ function sendAsDraft() {
       </div>
 
       <!-- Footer -->
-      <footer v-if="result" class="flex shrink-0 items-center justify-end gap-2 border-t border-border/60 bg-[var(--lumina-sheet)] px-5 py-3">
+      <footer v-if="result" class="flex shrink-0 items-center justify-end gap-2 border-t border-border/60 bg-[var(--koi-sheet)] px-5 py-3">
         <button
           type="button"
-          class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03]"
+          class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03]"
           @click="copyMarkdown"
         >
           <Check v-if="copied" class="size-3.5 text-emerald-600" />

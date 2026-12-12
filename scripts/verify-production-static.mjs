@@ -90,7 +90,7 @@ function startProductionServer() {
 async function assertJsonHealth() {
   const response = await fetch(`${baseUrl}/api/health`)
   const payload = await response.json()
-  if (!payload?.ok || payload.service !== 'lumina-mail-api') {
+  if (!payload?.ok || payload.service !== 'koi-mail-api') {
     throw new Error(`unexpected health payload: ${JSON.stringify(payload)}`)
   }
 }
@@ -101,7 +101,7 @@ async function assertSpaFallback(path) {
   if (!response.ok) {
     throw new Error(`${path} returned ${response.status}`)
   }
-  if (!text.includes('<title>Lumina Mail</title>') || !text.includes('<div id="app">')) {
+  if (!text.includes('<title>Koi Mail</title>') || !text.includes('<div id="app">')) {
     throw new Error(`${path} did not return the Vue SPA index.html`)
   }
 }

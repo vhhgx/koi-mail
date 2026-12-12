@@ -83,15 +83,15 @@ function statusLabel(log: NotificationLogItem) {
       <form class="flex flex-col gap-5" @submit.prevent="handleSubmit">
         <div class="grid gap-2">
           <div class="px-1 text-xs font-medium text-muted-foreground">触发条件</div>
-          <div class="lumina-inset-group grid gap-3.5 rounded-[13px] p-4">
+          <div class="koi-inset-group grid gap-3.5 rounded-[13px] p-4">
             <div class="grid gap-3.5 sm:grid-cols-2">
               <label class="grid gap-1.5">
                 <span class="text-xs font-medium text-foreground/85">规则名称</span>
-                <Input v-model="props.form.name" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="例如：VIP 客户提醒" required />
+                <Input v-model="props.form.name" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="例如：VIP 客户提醒" required />
               </label>
               <label class="grid gap-1.5">
                 <span class="text-xs font-medium text-foreground/85">监听邮箱</span>
-                <select v-model="props.form.accountId" class="h-9 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-2.5 text-[13px] text-foreground">
+                <select v-model="props.form.accountId" class="h-9 rounded-[9px] border border-input bg-[var(--koi-sheet)] px-2.5 text-[13px] text-foreground">
                   <option value="">全部邮箱</option>
                   <option v-for="account in props.accounts" :key="account.id" :value="account.id">{{ account.email }}</option>
                 </select>
@@ -101,24 +101,24 @@ function statusLabel(log: NotificationLogItem) {
             <div class="grid gap-3.5 sm:grid-cols-2">
               <label class="grid gap-1.5">
                 <span class="text-xs font-medium text-foreground/85">发件人包含</span>
-                <Input v-model="props.form.fromContains" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="可选，例如：@client.com" />
+                <Input v-model="props.form.fromContains" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="可选，例如：@client.com" />
               </label>
               <label class="grid gap-1.5">
                 <span class="text-xs font-medium text-foreground/85">主题包含</span>
-                <Input v-model="props.form.subjectContains" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="可选，例如：紧急 / 告警" />
+                <Input v-model="props.form.subjectContains" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="可选，例如：紧急 / 告警" />
               </label>
             </div>
 
             <label class="grid gap-1.5">
               <span class="text-xs font-medium text-foreground/85">主题或摘要关键词</span>
-              <Input v-model="props.form.keyword" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="可选，匹配任意关键词" />
+              <Input v-model="props.form.keyword" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="可选，匹配任意关键词" />
             </label>
           </div>
         </div>
 
         <div class="grid gap-2">
           <div class="px-1 text-xs font-medium text-muted-foreground">通知渠道</div>
-          <div class="lumina-inset-group divide-y divide-border/60 rounded-[13px]">
+          <div class="koi-inset-group divide-y divide-border/60 rounded-[13px]">
             <div class="flex items-center justify-between gap-4 px-4 py-3.5">
               <div>
                 <div class="text-[13px] font-medium text-foreground">浏览器桌面通知</div>
@@ -139,7 +139,7 @@ function statusLabel(log: NotificationLogItem) {
             <div class="p-4">
               <label class="grid gap-1.5">
                 <span class="text-xs font-medium text-foreground/85">Webhook URL（可选）</span>
-                <Input v-model="props.form.webhookUrl" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+                <Input v-model="props.form.webhookUrl" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
               </label>
             </div>
           </div>
@@ -183,7 +183,7 @@ function statusLabel(log: NotificationLogItem) {
         <div class="mb-2 flex items-center gap-2">
           <button
             type="button"
-            class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.05]"
+            class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.05]"
             @click="emit('requestPermission')"
           >
             <BellRing class="size-3.5" />
@@ -202,7 +202,7 @@ function statusLabel(log: NotificationLogItem) {
 
       <!-- Notification Rules -->
       <template v-if="activeTab === 'rules'">
-        <div v-if="props.rules.length" class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+        <div v-if="props.rules.length" class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
           <div v-for="rule in props.rules" :key="rule.id" class="flex items-center justify-between gap-4 px-4 py-3.5">
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
@@ -225,7 +225,7 @@ function statusLabel(log: NotificationLogItem) {
           </div>
         </div>
 
-        <div v-else class="lumina-inset-group rounded-[13px] px-6 py-12 text-center">
+        <div v-else class="koi-inset-group rounded-[13px] px-6 py-12 text-center">
           <div class="text-sm font-medium text-foreground">暂无通知策略</div>
           <p class="mt-1 text-xs text-muted-foreground">设置重要发件人或关键词，第一时间收到桌面或 Webhook 提醒</p>
           <button
@@ -241,7 +241,7 @@ function statusLabel(log: NotificationLogItem) {
 
       <!-- Notification Logs -->
       <template v-else>
-        <div v-if="props.logs.length" class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+        <div v-if="props.logs.length" class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
           <div v-for="log in props.logs" :key="log.id" class="px-4 py-3">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div class="flex items-center gap-2">
@@ -256,7 +256,7 @@ function statusLabel(log: NotificationLogItem) {
             <div v-if="log.errorSummary" class="mt-1 text-xs text-red-600 dark:text-red-300">{{ log.errorSummary }}</div>
           </div>
         </div>
-        <div v-else class="lumina-inset-group rounded-[13px] px-6 py-12 text-center text-xs text-muted-foreground">
+        <div v-else class="koi-inset-group rounded-[13px] px-6 py-12 text-center text-xs text-muted-foreground">
           暂无通知日志
         </div>
       </template>

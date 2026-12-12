@@ -1,6 +1,6 @@
 {
-  "name": "Lumina Mail",
-  "short_name": "Lumina Mail",
+  "name": "Koi Mail",
+  "short_name": "Koi Mail",
   "description": "Self-hosted multi-account email client with AI assistant and MCP",
   "start_url": "/",
   "display": "standalone",

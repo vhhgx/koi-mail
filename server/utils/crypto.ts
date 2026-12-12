@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 
 const algorithm = 'aes-256-gcm'
-const developmentSecret = 'lumina-mail-development-secret'
+const developmentSecret = 'koi-mail-development-secret'
 const MIN_PRODUCTION_SECRET_LENGTH = 32
 const placeholderSecrets = new Set([
   '',
@@ -24,7 +24,7 @@ export function getMailSecretFingerprint() {
   }
 
   return createHash('sha256')
-    .update(`lumina-mail-secret-fingerprint:v1:${secret}`)
+    .update(`koi-mail-secret-fingerprint:v1:${secret}`)
     .digest('hex')
 }
 

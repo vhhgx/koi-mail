@@ -83,16 +83,16 @@ function actionText(rule: MailRuleItem) {
       <form class="flex flex-col gap-5" @submit.prevent="handleSubmit">
         <div class="grid gap-2">
           <div class="px-1 text-xs font-medium text-muted-foreground">匹配条件</div>
-          <div class="lumina-inset-group grid gap-3.5 rounded-[13px] p-4">
+          <div class="koi-inset-group grid gap-3.5 rounded-[13px] p-4">
             <div class="grid gap-3.5 sm:grid-cols-2">
               <label class="grid gap-1.5">
                 <span class="text-xs font-medium text-foreground/85">规则名称</span>
-                <Input v-model="props.form.name" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="例如：自动归档账单邮件" required />
+                <Input v-model="props.form.name" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="例如：自动归档账单邮件" required />
               </label>
               <label class="grid gap-1.5">
                 <span class="text-xs font-medium text-foreground/85">附件条件</span>
                 <Select v-model="props.form.hasAttachment">
-                  <SelectTrigger class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]">
+                  <SelectTrigger class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]">
                     <span>{{ props.form.hasAttachment === 'true' ? '仅含附件' : props.form.hasAttachment === 'false' ? '不含附件' : '附件不限' }}</span>
                   </SelectTrigger>
                   <SelectContent class="rounded-xl">
@@ -107,24 +107,24 @@ function actionText(rule: MailRuleItem) {
             <div class="grid gap-3.5 sm:grid-cols-2">
               <label class="grid gap-1.5">
                 <span class="text-xs font-medium text-foreground/85">发件人包含</span>
-                <Input v-model="props.form.fromContains" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="例如：billing@stripe.com" />
+                <Input v-model="props.form.fromContains" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="例如：billing@stripe.com" />
               </label>
               <label class="grid gap-1.5">
                 <span class="text-xs font-medium text-foreground/85">收件人包含</span>
-                <Input v-model="props.form.toContains" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="指定收件邮箱（可选）" />
+                <Input v-model="props.form.toContains" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="指定收件邮箱（可选）" />
               </label>
             </div>
 
             <label class="grid gap-1.5">
               <span class="text-xs font-medium text-foreground/85">主题包含</span>
-              <Input v-model="props.form.subjectContains" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="关键词，例如：发票 / Receipt" />
+              <Input v-model="props.form.subjectContains" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="关键词，例如：发票 / Receipt" />
             </label>
           </div>
         </div>
 
         <div class="grid gap-2">
           <div class="px-1 text-xs font-medium text-muted-foreground">命中后执行动作</div>
-          <div class="lumina-inset-group divide-y divide-border/60 rounded-[13px]">
+          <div class="koi-inset-group divide-y divide-border/60 rounded-[13px]">
             <div class="flex items-center justify-between gap-4 px-4 py-3">
               <div>
                 <div class="text-[13px] font-medium text-foreground">自动归档</div>
@@ -179,11 +179,11 @@ function actionText(rule: MailRuleItem) {
             <div class="grid gap-3.5 p-4 sm:grid-cols-2">
               <label class="grid gap-1.5">
                 <span class="text-xs font-medium text-foreground/85">添加标签</span>
-                <Input v-model="props.form.addLabelsText" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="多个标签用逗号分隔" />
+                <Input v-model="props.form.addLabelsText" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="多个标签用逗号分隔" />
               </label>
               <label class="grid gap-1.5">
                 <span class="text-xs font-medium text-foreground/85">分派到专属 Agent 邮箱</span>
-                <select v-model="props.form.assignToAgentAccountId" class="h-9 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-2.5 text-[13px] text-foreground">
+                <select v-model="props.form.assignToAgentAccountId" class="h-9 rounded-[9px] border border-input bg-[var(--koi-sheet)] px-2.5 text-[13px] text-foreground">
                   <option value="">不分派</option>
                   <option v-for="account in props.accounts" :key="account.id" :value="account.id">
                     {{ account.displayName || account.email }}
@@ -232,7 +232,7 @@ function actionText(rule: MailRuleItem) {
         <div class="mb-2 flex items-center gap-2">
           <button
             type="button"
-            class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.05]"
+            class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.05]"
             @click="emit('run')"
           >
             <Play class="size-3" />
@@ -251,7 +251,7 @@ function actionText(rule: MailRuleItem) {
 
       <!-- Rules List -->
       <template v-if="activeTab === 'rules'">
-        <div v-if="props.rules.length" class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+        <div v-if="props.rules.length" class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
           <div v-for="rule in props.rules" :key="rule.id" class="flex items-center justify-between gap-4 px-4 py-3.5">
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
@@ -274,7 +274,7 @@ function actionText(rule: MailRuleItem) {
           </div>
         </div>
 
-        <div v-else class="lumina-inset-group rounded-[13px] px-6 py-12 text-center">
+        <div v-else class="koi-inset-group rounded-[13px] px-6 py-12 text-center">
           <div class="text-sm font-medium text-foreground">还没有自动化规则</div>
           <p class="mt-1 text-xs text-muted-foreground">按发件人、主题或附件自动归档、标星与打标签</p>
           <button
@@ -290,7 +290,7 @@ function actionText(rule: MailRuleItem) {
 
       <!-- Execution Logs -->
       <template v-else>
-        <div v-if="props.executions.length" class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+        <div v-if="props.executions.length" class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
           <div v-for="execution in props.executions" :key="execution.id" class="px-4 py-3">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span class="font-medium text-foreground">{{ execution.ruleName }}</span>
@@ -304,7 +304,7 @@ function actionText(rule: MailRuleItem) {
             </div>
           </div>
         </div>
-        <div v-else class="lumina-inset-group rounded-[13px] px-6 py-12 text-center text-xs text-muted-foreground">
+        <div v-else class="koi-inset-group rounded-[13px] px-6 py-12 text-center text-xs text-muted-foreground">
           暂无执行日志
         </div>
       </template>

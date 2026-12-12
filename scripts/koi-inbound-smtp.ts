@@ -1,7 +1,7 @@
 #!/usr/bin/env tsx
 import { createServer, type Socket } from 'node:net'
 import { stderr, stdout, exit } from 'node:process'
-import { forwardRawEmail, readForwardOptions, readOptionMap, type ForwardOptions } from './lumina-forward-common'
+import { forwardRawEmail, readForwardOptions, readOptionMap, type ForwardOptions } from './koi-forward-common'
 
 type SmtpOptions = {
   host: string
@@ -33,7 +33,7 @@ async function main() {
     stderr.write(`SMTP server error: ${error instanceof Error ? error.message : String(error)}\n`)
   })
   server.listen(options.port, options.host, () => {
-    stdout.write(`Lumina inbound SMTP listening on ${options.host}:${options.port}\n`)
+    stdout.write(`Koi inbound SMTP listening on ${options.host}:${options.port}\n`)
   })
 }
 
@@ -48,7 +48,7 @@ function handleConnection(socket: Socket, options: SmtpOptions) {
   }
   let buffer = ''
 
-  send(socket, '220 Lumina Mail inbound SMTP ready')
+  send(socket, '220 Koi Mail inbound SMTP ready')
   socket.setEncoding('utf8')
   socket.on('data', (chunk) => {
     buffer += chunk
@@ -86,7 +86,7 @@ async function handleLine(state: SessionState, line: string, options: SmtpOption
   const arg = rest.join(' ').trim()
 
   if (command === 'EHLO' || command === 'HELO') {
-    send(state.socket, '250-Lumina Mail')
+    send(state.socket, '250-Koi Mail')
     if (options.authToken) send(state.socket, '250-AUTH PLAIN')
     send(state.socket, '250 SIZE')
     return
@@ -198,9 +198,9 @@ function handleAuth(state: SessionState, arg: string, options: SmtpOptions) {
 
 function parseOptions(args: string[], env: NodeJS.ProcessEnv): SmtpOptions {
   const values = readOptionMap(args)
-  const host = values.get('smtp-host') ?? env.LUMINA_INBOUND_SMTP_HOST ?? '127.0.0.1'
-  const port = Number(values.get('smtp-port') ?? env.LUMINA_INBOUND_SMTP_PORT ?? 2525)
-  const maxMessageBytes = Number(values.get('max-message-bytes') ?? env.LUMINA_INBOUND_SMTP_MAX_BYTES ?? 10 * 1024 * 1024)
+  const host = values.get('smtp-host') ?? env.KOI_INBOUND_SMTP_HOST ?? '127.0.0.1'
+  const port = Number(values.get('smtp-port') ?? env.KOI_INBOUND_SMTP_PORT ?? 2525)
+  const maxMessageBytes = Number(values.get('max-message-bytes') ?? env.KOI_INBOUND_SMTP_MAX_BYTES ?? 10 * 1024 * 1024)
   if (!Number.isFinite(port) || port <= 0 || port > 65535) {
     throw new Error('--smtp-port 必须是 1 到 65535 之间的数字')
   }
@@ -209,7 +209,7 @@ function parseOptions(args: string[], env: NodeJS.ProcessEnv): SmtpOptions {
   }
 
   const forward = readForwardOptions(values, env)
-  if (!values.has('source-provider') && !env.LUMINA_FORWARD_SOURCE_PROVIDER) {
+  if (!values.has('source-provider') && !env.KOI_FORWARD_SOURCE_PROVIDER) {
     forward.sourceProvider = 'inbound-smtp'
   }
 
@@ -217,7 +217,7 @@ function parseOptions(args: string[], env: NodeJS.ProcessEnv): SmtpOptions {
     host,
     port,
     maxMessageBytes,
-    authToken: values.get('smtp-auth-token') ?? env.LUMINA_INBOUND_SMTP_AUTH_TOKEN ?? null,
+    authToken: values.get('smtp-auth-token') ?? env.KOI_INBOUND_SMTP_AUTH_TOKEN ?? null,
     forward,
   }
 }
@@ -250,21 +250,21 @@ function summarizeWebhookResult(text: string) {
 }
 
 function printHelp() {
-  stdout.write(`lumina-inbound-smtp
+  stdout.write(`koi-inbound-smtp
 
-启动一个轻量入站 SMTP server，接收 DATA 后签名提交到 Lumina Mail 专属 Agent 邮箱 webhook。
+启动一个轻量入站 SMTP server，接收 DATA 后签名提交到 Koi Mail 专属 Agent 邮箱 webhook。
 
 Usage:
-  lumina-inbound-smtp --smtp-host 127.0.0.1 --smtp-port 2525 --url http://localhost:3000/api/agent-dedicated/forwarded-messages/webhook --target-account-id <accountId> --secret <secret>
+  koi-inbound-smtp --smtp-host 127.0.0.1 --smtp-port 2525 --url http://localhost:3000/api/agent-dedicated/forwarded-messages/webhook --target-account-id <accountId> --secret <secret>
 
 Options:
   --smtp-host            监听地址，默认 127.0.0.1
   --smtp-port            监听端口，默认 2525
   --smtp-auth-token      可选 AUTH PLAIN token；配置后 MAIL 前必须认证
   --max-message-bytes    单封邮件大小上限，默认 10485760
-  --url                  Lumina 转发 webhook URL，也可用 LUMINA_FORWARD_WEBHOOK_URL
-  --target-account-id    目标专属 Agent 邮箱 Account ID，也可用 LUMINA_FORWARD_TARGET_ACCOUNT_ID
-  --secret               webhook HMAC 密钥，也可用 LUMINA_FORWARD_WEBHOOK_SECRET
+  --url                  Koi 转发 webhook URL，也可用 KOI_FORWARD_WEBHOOK_URL
+  --target-account-id    目标专属 Agent 邮箱 Account ID，也可用 KOI_FORWARD_TARGET_ACCOUNT_ID
+  --secret               webhook HMAC 密钥，也可用 KOI_FORWARD_WEBHOOK_SECRET
 `)
 }
 

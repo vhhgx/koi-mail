@@ -47,7 +47,7 @@ const issueGuides = computed(() => allRawIssues.value.map((msg) => buildDiagnost
     <div class="flex flex-wrap items-center gap-2">
       <button
         type="button"
-        class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.04] disabled:opacity-50 dark:hover:bg-white/[0.06]"
+        class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.04] disabled:opacity-50 dark:hover:bg-white/[0.06]"
         :disabled="props.isTestingAccount"
         @click="emit('testImap')"
       >
@@ -56,7 +56,7 @@ const issueGuides = computed(() => allRawIssues.value.map((msg) => buildDiagnost
       </button>
       <button
         type="button"
-        class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.04] disabled:opacity-50 dark:hover:bg-white/[0.06]"
+        class="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.04] disabled:opacity-50 dark:hover:bg-white/[0.06]"
         :disabled="props.isTestingSmtpAccount"
         @click="emit('testSmtp')"
       >
@@ -121,7 +121,7 @@ const issueGuides = computed(() => allRawIssues.value.map((msg) => buildDiagnost
     </div>
 
     <!-- Capability Matrix -->
-    <div class="lumina-inset-group divide-y divide-border/60 rounded-[13px]">
+    <div class="koi-inset-group divide-y divide-border/60 rounded-[13px]">
       <div class="grid grid-cols-2 divide-x divide-border/60 sm:grid-cols-3">
         <div class="p-3.5">
           <div class="text-[11px] text-muted-foreground">IMAP 配置</div>
@@ -172,7 +172,7 @@ const issueGuides = computed(() => allRawIssues.value.map((msg) => buildDiagnost
       </div>
     </div>
 
-    <div v-if="props.diagnostics?.authType === 'oauth'" class="lumina-inset-group divide-y divide-border/60 rounded-[13px] text-xs">
+    <div v-if="props.diagnostics?.authType === 'oauth'" class="koi-inset-group divide-y divide-border/60 rounded-[13px] text-xs">
       <div class="flex items-start justify-between gap-4 px-4 py-3">
         <span class="shrink-0 text-muted-foreground">当前回调地址</span>
         <span class="break-all text-right text-foreground">{{ props.diagnostics.oauth.currentRedirectUri || '-' }}</span>

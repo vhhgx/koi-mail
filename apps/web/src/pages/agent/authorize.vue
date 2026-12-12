@@ -222,9 +222,9 @@ function formatDate(value?: string) {
 </script>
 
 <template>
-  <div class="lumina-canvas flex min-h-dvh flex-col text-foreground">
+  <div class="koi-canvas flex min-h-dvh flex-col text-foreground">
     <!-- Minimalist Top Bar -->
-    <header class="sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-[var(--lumina-canvas-elevated)]/90 px-4 backdrop-blur-md lg:px-6">
+    <header class="sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-[var(--koi-canvas-elevated)]/90 px-4 backdrop-blur-md lg:px-6">
       <div class="flex min-w-0 items-center gap-3">
         <RouterLink
           :to="{ name: 'mailbox' }"
@@ -238,18 +238,18 @@ function formatDate(value?: string) {
           <div class="flex size-6 items-center justify-center rounded-lg bg-primary text-primary-foreground">
             <Bot class="size-3.5" />
           </div>
-          <span class="truncate text-[14px] font-semibold tracking-tight">Lumina Mail · Agent 授权</span>
+          <span class="truncate text-[14px] font-semibold tracking-tight">Koi Mail · Agent 授权</span>
         </div>
       </div>
 
-      <span class="inline-flex h-7 shrink-0 items-center rounded-full border border-border/80 bg-[var(--lumina-sheet)] px-3 font-mono text-xs font-medium tracking-wider text-foreground">
+      <span class="inline-flex h-7 shrink-0 items-center rounded-full border border-border/80 bg-[var(--koi-sheet)] px-3 font-mono text-xs font-medium tracking-wider text-foreground">
         {{ userCode || '无短码' }}
       </span>
     </header>
 
     <!-- Centered Editorial Sheet -->
     <main class="mx-auto flex w-full max-w-[780px] flex-1 flex-col gap-5 px-4 py-6 sm:px-6 sm:py-8">
-      <div class="lumina-sheet overflow-hidden rounded-2xl">
+      <div class="koi-sheet overflow-hidden rounded-2xl">
         <!-- Sheet Header -->
         <div class="border-b border-border/60 px-6 py-5">
           <h1 class="text-[19px] font-semibold tracking-tight text-foreground">允许 Agent 访问选定邮箱</h1>
@@ -293,12 +293,12 @@ function formatDate(value?: string) {
             <!-- Request Metadata Group -->
             <div class="grid gap-2">
               <div class="px-1 text-xs font-medium text-muted-foreground">请求详情</div>
-              <div class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+              <div class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
                 <div class="flex flex-col gap-1.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
                   <span class="text-xs font-medium text-foreground/85">Agent 名称</span>
                   <Input
                     v-model="agentName"
-                    class="h-8 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px] sm:w-72"
+                    class="h-8 rounded-[9px] bg-[var(--koi-sheet)] text-[13px] sm:w-72"
                     placeholder="为该 Agent 命名"
                   />
                 </div>
@@ -317,21 +317,21 @@ function formatDate(value?: string) {
 
             <!-- Security Guarantees Strip -->
             <div class="grid gap-2.5 sm:grid-cols-3">
-              <div class="rounded-xl border border-border/60 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2.5">
+              <div class="rounded-xl border border-border/60 bg-[var(--koi-sheet-subtle)] px-3.5 py-2.5">
                 <div class="flex items-center gap-1.5 text-xs font-medium text-foreground">
                   <ShieldCheck class="size-3.5 text-emerald-600 dark:text-emerald-400" />
                   <span>受控 Token</span>
                 </div>
                 <div class="mt-1 text-[11.5px] text-muted-foreground">不暴露真实邮箱密码或 OAuth 凭据</div>
               </div>
-              <div class="rounded-xl border border-border/60 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2.5">
+              <div class="rounded-xl border border-border/60 bg-[var(--koi-sheet-subtle)] px-3.5 py-2.5">
                 <div class="flex items-center gap-1.5 text-xs font-medium text-foreground">
                   <Mail class="size-3.5 text-blue-600 dark:text-blue-400" />
                   <span>服务端代执行</span>
                 </div>
                 <div class="mt-1 text-[11.5px] text-muted-foreground">所有 IMAP / SMTP 均由后端统一执行</div>
               </div>
-              <div class="rounded-xl border border-border/60 bg-[var(--lumina-sheet-subtle)] px-3.5 py-2.5">
+              <div class="rounded-xl border border-border/60 bg-[var(--koi-sheet-subtle)] px-3.5 py-2.5">
                 <div class="flex items-center gap-1.5 text-xs font-medium text-foreground">
                   <ShieldAlert class="size-3.5 text-amber-600 dark:text-amber-400" />
                   <span>高风险二次确认</span>
@@ -346,14 +346,14 @@ function formatDate(value?: string) {
                 <div class="text-xs font-medium text-muted-foreground">选择授权邮箱与能力</div>
               </div>
 
-              <div v-if="!accounts.length" class="lumina-inset-group rounded-[13px] px-4 py-8 text-center text-xs text-muted-foreground">
+              <div v-if="!accounts.length" class="koi-inset-group rounded-[13px] px-4 py-8 text-center text-xs text-muted-foreground">
                 当前账号没有可授权邮箱。
               </div>
 
               <div
                 v-for="account in accounts"
                 :key="account.id"
-                class="lumina-inset-group overflow-hidden rounded-[13px] transition-opacity"
+                class="koi-inset-group overflow-hidden rounded-[13px] transition-opacity"
                 :class="selectedByAccountId[account.id] ? '' : 'opacity-65'"
               >
                 <!-- Mailbox Toggle Row -->
@@ -370,7 +370,7 @@ function formatDate(value?: string) {
                       class="flex size-[18px] shrink-0 items-center justify-center rounded-[6px] border transition-all"
                       :class="selectedByAccountId[account.id]
                         ? 'border-primary bg-primary text-primary-foreground shadow-xs'
-                        : 'border-border/90 bg-[var(--lumina-sheet)] text-transparent'"
+                        : 'border-border/90 bg-[var(--koi-sheet)] text-transparent'"
                     >
                       <Check class="size-3 stroke-[2.75]" />
                     </span>
@@ -384,7 +384,7 @@ function formatDate(value?: string) {
                     role="radio"
                     :aria-checked="defaultSenderAccountId === account.id"
                     :disabled="defaultSenderDisabled(account)"
-                    class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-[var(--lumina-sheet)] px-2.5 py-1 text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-45"
+                    class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-[var(--koi-sheet)] px-2.5 py-1 text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-45"
                     :class="defaultSenderAccountId === account.id ? 'border-primary/40 text-foreground font-medium' : 'text-muted-foreground'"
                     @click.stop="defaultSenderAccountId = account.id"
                   >
@@ -410,7 +410,7 @@ function formatDate(value?: string) {
                         role="checkbox"
                         :aria-checked="Boolean(permissionsByAccountId[account.id]?.[option.key])"
                         :disabled="permissionDisabled(account, option.key)"
-                        class="flex cursor-pointer items-start gap-2.5 rounded-xl border border-border/70 bg-[var(--lumina-sheet)] px-3 py-2.5 text-left transition-colors hover:border-foreground/20 disabled:pointer-events-none disabled:opacity-45"
+                        class="flex cursor-pointer items-start gap-2.5 rounded-xl border border-border/70 bg-[var(--koi-sheet)] px-3 py-2.5 text-left transition-colors hover:border-foreground/20 disabled:pointer-events-none disabled:opacity-45"
                         @click="togglePermission(account.id, option.key, !permissionsByAccountId[account.id]?.[option.key])"
                       >
                         <span
@@ -440,7 +440,7 @@ function formatDate(value?: string) {
                         role="checkbox"
                         :aria-checked="Boolean(permissionsByAccountId[account.id]?.[option.key])"
                         :disabled="permissionDisabled(account, option.key)"
-                        class="flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-500/20 bg-[var(--lumina-sheet)] px-3 py-2.5 text-left transition-colors hover:border-amber-500/40 disabled:pointer-events-none disabled:opacity-45"
+                        class="flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-500/20 bg-[var(--koi-sheet)] px-3 py-2.5 text-left transition-colors hover:border-amber-500/40 disabled:pointer-events-none disabled:opacity-45"
                         @click="togglePermission(account.id, option.key, !permissionsByAccountId[account.id]?.[option.key])"
                       >
                         <span
@@ -478,7 +478,7 @@ function formatDate(value?: string) {
                 <span
                   v-for="grant in selectedHighRiskGrants"
                   :key="`${grant.accountId}-${grant.label}`"
-                  class="inline-flex items-center gap-1.5 rounded-full border border-amber-500/25 bg-[var(--lumina-sheet)] px-2.5 py-0.5 text-[11px] text-foreground"
+                  class="inline-flex items-center gap-1.5 rounded-full border border-amber-500/25 bg-[var(--koi-sheet)] px-2.5 py-0.5 text-[11px] text-foreground"
                 >
                   <span class="max-w-[160px] truncate">{{ grant.email }}</span>
                   <span class="text-muted-foreground">·</span>
@@ -491,7 +491,7 @@ function formatDate(value?: string) {
             <div class="flex flex-col-reverse gap-2 border-t border-border/60 pt-4 sm:flex-row sm:justify-end">
               <button
                 type="button"
-                class="inline-flex h-9 items-center justify-center rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-4 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50"
+                class="inline-flex h-9 items-center justify-center rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-4 text-xs font-medium text-foreground transition-colors hover:bg-black/[0.03] disabled:opacity-50"
                 :disabled="isSubmitting"
                 @click="deny"
               >

@@ -539,7 +539,7 @@ const AUTH_GUIDES: Record<string, AuthGuide> = {
     steps: [
       '打开 Google 账号「安全性」页面，确认已开启「两步验证」（必选前提）。',
       '在安全页顶部搜索框输入「应用专用密码」（App passwords）并进入。',
-      '应用名称填写「Lumina Mail」，点击「创建」获得 16 位应用专用密码。',
+      '应用名称填写「Koi Mail」，点击「创建」获得 16 位应用专用密码。',
     ],
     note: '直接粘贴 Google 给出的 16 位密码即可（带空格系统会自动去除）；同时需在 Gmail 设置中开启 IMAP。',
     url: 'https://myaccount.google.com/apppasswords',
@@ -616,7 +616,7 @@ const AUTH_GUIDES: Record<string, AuthGuide> = {
     title: '华为云企业邮箱 · 客户端专有密码获取步骤',
     steps: [
       '登录华为云企业邮箱网页端，进入「设置」→「账号安全」→「客户端专有密码」。',
-      '点击「生成新密码」并备注为 Lumina Mail。',
+      '点击「生成新密码」并备注为 Koi Mail。',
       '复制生成的专有密码填入上方输入框。',
     ],
     note: '请勿填写网页登录密码，且需确认企业管理员已允许 IMAP/SMTP 访问。',
@@ -674,7 +674,7 @@ function selectPresetFromMenu(id: string) {
         <div ref="moreMenuRef" class="relative" @keydown.esc.stop="moreMenuOpen = false">
           <button
             type="button"
-            class="inline-flex h-7 w-auto max-w-[220px] items-center justify-between gap-2 rounded-lg border border-border/70 bg-[var(--lumina-sheet)] px-2.5 text-[11.5px] transition-colors hover:border-foreground/25 hover:text-foreground"
+            class="inline-flex h-7 w-auto max-w-[220px] items-center justify-between gap-2 rounded-lg border border-border/70 bg-[var(--koi-sheet)] px-2.5 text-[11.5px] transition-colors hover:border-foreground/25 hover:text-foreground"
             :aria-expanded="moreMenuOpen"
             @click="moreMenuOpen = !moreMenuOpen"
           >
@@ -761,7 +761,7 @@ function selectPresetFromMenu(id: string) {
           class="flex flex-col items-center justify-center gap-1.5 rounded-[11px] border px-2 py-2.5 text-center transition-all"
           :class="selectedPresetId === card.id
             ? 'border-primary bg-primary/[0.06] text-foreground shadow-sm dark:bg-primary/[0.12]'
-            : 'border-border/70 bg-[var(--lumina-sheet)] text-muted-foreground hover:border-foreground/25 hover:text-foreground'"
+            : 'border-border/70 bg-[var(--koi-sheet)] text-muted-foreground hover:border-foreground/25 hover:text-foreground'"
           @click="selectedPresetId = card.id"
         >
           <ProviderIcon :provider-key="card.id" size="md" />
@@ -773,13 +773,13 @@ function selectPresetFromMenu(id: string) {
     <!-- 2. Core Account Credentials & Display -->
     <div class="grid gap-2">
       <div class="px-1 text-xs font-medium text-muted-foreground">账号与外观设置</div>
-      <div class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+      <div class="koi-inset-group grid gap-4 rounded-[13px] p-4">
         <div class="grid gap-3.5 sm:grid-cols-2">
           <label class="grid gap-1.5">
             <span class="text-xs font-medium text-foreground/85">邮箱地址 <span class="text-red-500">*</span></span>
             <div
               v-if="fixedEmailDomain"
-              class="flex h-9 w-full items-center overflow-hidden rounded-[9px] border border-input bg-[var(--lumina-sheet)] transition-shadow focus-within:ring-1 focus-within:ring-ring"
+              class="flex h-9 w-full items-center overflow-hidden rounded-[9px] border border-input bg-[var(--koi-sheet)] transition-shadow focus-within:ring-1 focus-within:ring-ring"
             >
               <input
                 :value="emailLocalPart"
@@ -799,7 +799,7 @@ function selectPresetFromMenu(id: string) {
               v-model="newAccount.email"
               type="email"
               autocomplete="off"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+              class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
               placeholder="name@example.com"
               required
             />
@@ -824,7 +824,7 @@ function selectPresetFromMenu(id: string) {
               v-model="newAccount.password"
               type="password"
               autocomplete="new-password"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+              class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
               :placeholder="activePreset.passwordPlaceholder || '输入授权码或密码'"
               required
             />
@@ -837,7 +837,7 @@ function selectPresetFromMenu(id: string) {
           :class="showAuthGuide ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'"
         >
           <div class="overflow-hidden">
-            <div class="rounded-[11px] border border-border/75 bg-[var(--lumina-sheet)] p-3.5 text-xs">
+            <div class="rounded-[11px] border border-border/75 bg-[var(--koi-sheet)] p-3.5 text-xs">
               <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
                 <span class="font-semibold text-foreground">{{ activeAuthGuide.title }}</span>
                 <a
@@ -845,7 +845,7 @@ function selectPresetFromMenu(id: string) {
                   :href="activeAuthGuide.url"
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="inline-flex items-center gap-1 rounded-md border border-border/75 bg-[var(--lumina-sheet-subtle)] px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                  class="inline-flex items-center gap-1 rounded-md border border-border/75 bg-[var(--koi-sheet-subtle)] px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
                 >
                   <span>{{ activeAuthGuide.urlLabel || '前往设置页' }}</span>
                   <ExternalLink class="size-3" />
@@ -873,7 +873,7 @@ function selectPresetFromMenu(id: string) {
             <Input
               v-model="newAccount.alias"
               autocomplete="off"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+              class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
               placeholder="如：工作主邮、个人 QQ（显示在首页与左侧栏）"
             />
           </label>
@@ -882,7 +882,7 @@ function selectPresetFromMenu(id: string) {
             <Input
               v-model="newAccount.displayName"
               autocomplete="off"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+              class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
               placeholder="发信时展示给收件人的名称（可选）"
             />
           </label>
@@ -900,7 +900,7 @@ function selectPresetFromMenu(id: string) {
         <!-- Contextual Provider Tip -->
         <div
           v-if="activePreset.hint"
-          class="flex items-start gap-2 rounded-[9px] bg-[var(--lumina-sheet)] px-3 py-2 text-xs text-muted-foreground"
+          class="flex items-start gap-2 rounded-[9px] bg-[var(--koi-sheet)] px-3 py-2 text-xs text-muted-foreground"
         >
           <Info class="mt-0.5 size-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
           <span class="leading-relaxed">{{ activePreset.hint }}</span>
@@ -912,7 +912,7 @@ function selectPresetFromMenu(id: string) {
     <div class="grid gap-2">
       <button
         type="button"
-        class="lumina-inset-group flex w-full items-center justify-between gap-3 rounded-[13px] px-4 py-3 text-left transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.03]"
+        class="koi-inset-group flex w-full items-center justify-between gap-3 rounded-[13px] px-4 py-3 text-left transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.03]"
         @click="showAdvancedServer = !showAdvancedServer"
       >
         <div class="min-w-0">
@@ -941,7 +941,7 @@ function selectPresetFromMenu(id: string) {
 
       <div v-if="showAdvancedServer" class="grid gap-4 lg:grid-cols-2">
       <!-- IMAP Card -->
-      <div class="lumina-inset-group flex flex-col gap-3.5 rounded-[13px] p-4">
+      <div class="koi-inset-group flex flex-col gap-3.5 rounded-[13px] p-4">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-2 text-xs font-semibold text-foreground">
             <Server class="size-3.5 text-muted-foreground" />
@@ -973,7 +973,7 @@ function selectPresetFromMenu(id: string) {
             <Input
               v-model="newAccount.host"
               autocomplete="off"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+              class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
               placeholder="imap.example.com"
             />
           </label>
@@ -983,7 +983,7 @@ function selectPresetFromMenu(id: string) {
               v-model.number="newAccount.port"
               type="number"
               autocomplete="off"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px] tabular-nums"
+              class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px] tabular-nums"
               placeholder="993"
             />
           </label>
@@ -997,7 +997,7 @@ function selectPresetFromMenu(id: string) {
           <Input
             v-model="newAccount.username"
             autocomplete="off"
-            class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+            class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
             placeholder="同完整邮箱地址，登录名不同时可手动修改"
             @input="onImapUsernameInput"
           />
@@ -1005,7 +1005,7 @@ function selectPresetFromMenu(id: string) {
       </div>
 
       <!-- SMTP Card -->
-      <div class="lumina-inset-group flex flex-col gap-3.5 rounded-[13px] p-4">
+      <div class="koi-inset-group flex flex-col gap-3.5 rounded-[13px] p-4">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-2 text-xs font-semibold text-foreground">
             <Server class="size-3.5 text-muted-foreground" />
@@ -1037,7 +1037,7 @@ function selectPresetFromMenu(id: string) {
             <Input
               v-model="newAccount.smtpHost"
               autocomplete="off"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+              class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
               placeholder="smtp.example.com"
             />
           </label>
@@ -1047,7 +1047,7 @@ function selectPresetFromMenu(id: string) {
               v-model.number="newAccount.smtpPort"
               type="number"
               autocomplete="off"
-              class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px] tabular-nums"
+              class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px] tabular-nums"
               placeholder="465"
             />
           </label>
@@ -1061,7 +1061,7 @@ function selectPresetFromMenu(id: string) {
           <Input
             v-model="newAccount.smtpUsername"
             autocomplete="off"
-            class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]"
+            class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
             placeholder="同完整邮箱地址，登录名不同时可手动修改"
             @input="onSmtpUsernameInput"
           />

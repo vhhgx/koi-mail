@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Lumina Mail — 桌面级精致版式预览 v2.2</title>
+  <title>Koi Mail — 桌面级精致版式预览 v2.2</title>
   <style>
     :root {
       /* Warm Alabaster & Ink Palette (Apple Mail / Craft / Arc inspired) */
@@ -1315,7 +1315,7 @@
           <div class="brand-mark">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/><rect width="20" height="16" x="2" y="4" rx="2"/></svg>
           </div>
-          <span class="brand-name">Lumina</span>
+          <span class="brand-name">Koi</span>
         </div>
         <div class="sidebar-top-actions">
           <button class="icon-btn" title="同步邮箱" onclick="showToast('正在静默同步邮箱...')">
@@ -1358,17 +1358,17 @@
 
       <div class="nav-heading">邮箱</div>
       <div class="accounts-wrap">
-        <button class="account-row" title="work@lumina.dev" onclick="filterAccount('work@lumina.dev', this); closeMobileDrawer();">
+        <button class="account-row" title="work@koi.dev" onclick="filterAccount('work@koi.dev', this); closeMobileDrawer();">
           <span class="account-dot" style="background:#2563eb;"></span>
-          <span class="account-label">work@lumina.dev</span>
+          <span class="account-label">work@koi.dev</span>
         </button>
         <button class="account-row" title="alex@gmail.com" onclick="filterAccount('alex@gmail.com', this); closeMobileDrawer();">
           <span class="account-dot" style="background:#059669;"></span>
           <span class="account-label">alex@gmail.com</span>
         </button>
-        <button class="account-row" title="support@lumina.dev" onclick="filterAccount('support@lumina.dev', this); closeMobileDrawer();">
+        <button class="account-row" title="support@koi.dev" onclick="filterAccount('support@koi.dev', this); closeMobileDrawer();">
           <span class="account-dot" style="background:#d97706;"></span>
-          <span class="account-label">support@lumina.dev</span>
+          <span class="account-label">support@koi.dev</span>
         </button>
       </div>
 
@@ -1566,7 +1566,7 @@
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
     </div>
-    <div class="compose-line"><span>发件人</span><input value="work@lumina.dev" readonly style="color:var(--ink-secondary);" /></div>
+    <div class="compose-line"><span>发件人</span><input value="work@koi.dev" readonly style="color:var(--ink-secondary);" /></div>
     <div class="compose-line"><span>收件人</span><input id="c-to" placeholder="输入邮箱地址..." /></div>
     <div class="compose-line"><span>主题</span><input id="c-sub" placeholder="邮件主题" /></div>
     <textarea id="c-body" class="compose-editor" placeholder="开始书写..."></textarea>
@@ -1591,7 +1591,7 @@
         id: '1',
         fromName: 'Clara Lin',
         fromAddress: 'clara@studio-craft.io',
-        account: 'work@lumina.dev',
+        account: 'work@koi.dev',
         dot: '#2563eb',
         avatarBg: '#18181b',
         subject: '关于新版阅读器排版与留白比例的确认',
@@ -1638,7 +1638,7 @@
         id: '3',
         fromName: '王明',
         fromAddress: 'wangming@acme.cn',
-        account: 'support@lumina.dev',
+        account: 'support@koi.dev',
         dot: '#d97706',
         avatarBg: '#0369a1',
         subject: 'Outlook 企业邮箱 OAuth 回调配置确认',
@@ -1655,7 +1655,7 @@
         id: '4',
         fromName: 'Stripe',
         fromAddress: 'receipts@stripe.com',
-        account: 'work@lumina.dev',
+        account: 'work@koi.dev',
         dot: '#2563eb',
         avatarBg: '#4f46e5',
         subject: '11 月云服务账单收据已生成',
@@ -1932,7 +1932,7 @@
 
       if (query) {
         const allItems = [
-          { tab: 'accounts', title: '邮箱账号与 IMAP/SMTP 连接', desc: '管理 work@lumina.dev、alex@gmail.com 与实时 IDLE 监听' },
+          { tab: 'accounts', title: '邮箱账号与 IMAP/SMTP 连接', desc: '管理 work@koi.dev、alex@gmail.com 与实时 IDLE 监听' },
           { tab: 'general', title: '默认隐藏远程图片', desc: '防止追踪像素泄露阅读时间与 IP' },
           { tab: 'general', title: '兜底轮询间隔与附件扫描', desc: '调整同步周期与本地/ClamAV 安全检测' },
           { tab: 'rules', title: '自动归档规则与 Webhook 通知', desc: '按发件人、主题关键词触发自动化动作' },
@@ -1963,10 +1963,10 @@
             <div class="pref-section-title">身份与服务器</div>
             <div class="pref-row">
               <div><div class="pref-label">显示名称</div><div class="pref-desc">发件时展示给收件人的名字</div></div>
-              <input class="soft-input" style="width:190px;" value="Lumina Studio" />
+              <input class="soft-input" style="width:190px;" value="Koi Studio" />
             </div>
             <div class="pref-row">
-              <div><div class="pref-label">IMAP / SMTP 服务器</div><div class="pref-desc">imap.lumina.dev:993 · smtp.lumina.dev:465</div></div>
+              <div><div class="pref-label">IMAP / SMTP 服务器</div><div class="pref-desc">imap.koi.dev:993 · smtp.koi.dev:465</div></div>
               <button class="btn-ghost" onclick="showToast('IMAP 与 SMTP 连接均正常')">测试连接</button>
             </div>
 
@@ -1999,9 +1999,9 @@
 
           <div class="inset-group">
             ${[
-              { email: 'work@lumina.dev', provider: 'Custom IMAP / SMTP', status: 'IDLE 实时监听中', bg: '#2563eb', ch: 'W' },
+              { email: 'work@koi.dev', provider: 'Custom IMAP / SMTP', status: 'IDLE 实时监听中', bg: '#2563eb', ch: 'W' },
               { email: 'alex@gmail.com', provider: 'Gmail OAuth 2.0', status: '已授权 · 2分钟前', bg: '#059669', ch: 'A' },
-              { email: 'support@lumina.dev', provider: 'Agent 专属邮箱', status: '定时同步', bg: '#d97706', ch: 'S' },
+              { email: 'support@koi.dev', provider: 'Agent 专属邮箱', status: '定时同步', bg: '#d97706', ch: 'S' },
             ].map(a => `
               <button class="account-list-row" onclick="state.selectedAccountDetail='${a.email}'; renderPrefs();">
                 <div class="identity-left">

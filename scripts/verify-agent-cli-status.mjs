@@ -9,7 +9,7 @@ function assertIncludes(source, expected, label) {
   }
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'lumina-agent-status-'))
+const dir = mkdtempSync(join(tmpdir(), 'koi-agent-status-'))
 const configPath = join(dir, 'config.json')
 
 try {
@@ -17,9 +17,9 @@ try {
   const output = execFileSync('node', ['packages/agent-cli/dist/index.js', 'status'], {
     env: {
       ...process.env,
-      LUMINA_AGENT_CONFIG: configPath,
-      LUMINA_MAIL_URL: 'http://127.0.0.1:3999',
-      LUMINA_AGENT_TOKEN: '',
+      KOI_AGENT_CONFIG: configPath,
+      KOI_MAIL_URL: 'http://127.0.0.1:3999',
+      KOI_AGENT_TOKEN: '',
       AGENT_API_KEY: '',
       MCP_AGENT_TOKEN: '',
     },
@@ -27,9 +27,9 @@ try {
   })
 
   assertIncludes(output, `配置文件：${configPath}`, 'config path output')
-  assertIncludes(output, 'Lumina URL：http://127.0.0.1:3999', 'base url output')
+  assertIncludes(output, 'Koi URL：http://127.0.0.1:3999', 'base url output')
   assertIncludes(output, 'Token：未配置', 'missing token status')
-  assertIncludes(output, 'lumina-agent login --url <Lumina Mail 地址>', 'login next step')
+  assertIncludes(output, 'koi-agent login --url <Koi Mail 地址>', 'login next step')
   console.log('agent cli status verification ok')
 } finally {
   rmSync(dir, { recursive: true, force: true })

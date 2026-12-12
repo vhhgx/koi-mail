@@ -82,7 +82,7 @@ export type ExportedAccountItem = {
 
 export type ExportedBackupPayload = {
   schemaVersion: number
-  app: 'lumina-mail'
+  app: 'koi-mail'
   exportedAt: string
   exportedBy: string
   scope: 'admin' | 'personal'
@@ -425,7 +425,7 @@ export async function exportUserData(params: {
 
   return {
     schemaVersion: DATA_EXPORT_SCHEMA_VERSION,
-    app: 'lumina-mail',
+    app: 'koi-mail',
     exportedAt: new Date().toISOString(),
     exportedBy: params.user.email,
     scope: isAdmin ? 'admin' : 'personal',
@@ -447,8 +447,8 @@ export async function importUserData(params: {
     throw new Error('导入文件格式无效，必须是 JSON 对象')
   }
   const raw = params.payload as Partial<ExportedBackupPayload>
-  if (raw.app !== 'lumina-mail' || raw.schemaVersion !== DATA_EXPORT_SCHEMA_VERSION || !raw.data || typeof raw.data !== 'object') {
-    throw new Error('不支持的备份文件格式或版本（仅支持 Lumina Mail v1 备份）')
+  if (raw.app !== 'koi-mail' || raw.schemaVersion !== DATA_EXPORT_SCHEMA_VERSION || !raw.data || typeof raw.data !== 'object') {
+    throw new Error('不支持的备份文件格式或版本（仅支持 Koi Mail v1 备份）')
   }
 
   const isAdmin = params.user.role === 'admin'
@@ -1019,8 +1019,8 @@ export async function buildEmailEml(email: {
 
   const textPart = email.bodyText ?? ''
   const htmlPart = email.bodyHtml ?? ''
-  const altBoundary = `----=_LuminaAlt_${randomBytes(8).toString('hex')}`
-  const mixedBoundary = `----=_LuminaMix_${randomBytes(8).toString('hex')}`
+  const altBoundary = `----=_KoiAlt_${randomBytes(8).toString('hex')}`
+  const mixedBoundary = `----=_KoiMix_${randomBytes(8).toString('hex')}`
 
   const readableAttachments: Array<{ filename: string; contentType: string; buffer: Buffer }> = []
   for (const att of email.attachments) {

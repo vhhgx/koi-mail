@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { cwd, env, exit, stderr, stdin, stdout } from 'node:process'
-import { readLuminaAgentConfig, resolveAgentToken, resolveBaseUrl } from './config.js'
+import { readKoiAgentConfig, resolveAgentToken, resolveBaseUrl } from './config.js'
 
 type JsonRpcRequest = {
   jsonrpc?: string
@@ -12,17 +12,17 @@ type JsonRpcRequest = {
 
 loadDotenv()
 
-const config = readLuminaAgentConfig()
+const config = readKoiAgentConfig()
 const token = resolveAgentToken(config)
 if (!token) {
-  stderr.write('[mcp-stdio] 缺少 Agent token，请先执行 lumina-agent login，或设置 LUMINA_AGENT_TOKEN、AGENT_API_KEY、MCP_AGENT_TOKEN。\n')
+  stderr.write('[mcp-stdio] 缺少 Agent token，请先执行 koi-agent login，或设置 KOI_AGENT_TOKEN、AGENT_API_KEY、MCP_AGENT_TOKEN。\n')
   exit(1)
 }
 
 const baseUrl = resolveBaseUrl(config)
 const endpoint = `${baseUrl}/api/mcp`
 
-stderr.write(`[mcp-stdio] Lumina Mail MCP stdio server started. HTTP endpoint: ${endpoint}\n`)
+stderr.write(`[mcp-stdio] Koi Mail MCP stdio server started. HTTP endpoint: ${endpoint}\n`)
 
 let buffer = ''
 let pending = Promise.resolve()

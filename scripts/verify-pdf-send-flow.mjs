@@ -12,7 +12,7 @@ assertIncludes(api, "router.post('/api/attachments'", 'attachment upload route')
 assertIncludes(api, "router.get('/api/attachments/:id'", 'attachment download and preview route')
 assertIncludes(api, "const wantsPreview = ctx.query.preview === '1' || ctx.query.preview === 'true'", 'safe preview query')
 assertIncludes(api, 'buildInlineContentDisposition(attachment.filename)', 'inline preview disposition')
-assertIncludes(api, "ctx.set('x-lumina-attachment-preview'", 'preview safety header')
+assertIncludes(api, "ctx.set('x-koi-attachment-preview'", 'preview safety header')
 assertIncludes(api, "action: 'attachment.upload'", 'upload audit')
 assertIncludes(api, "action: 'attachment.download'", 'download audit')
 assertIncludes(api, 'assertAttachmentDownloadAllowed(attachment)', 'download scan gate')
@@ -30,7 +30,7 @@ assertIncludes(api, 'function summarizeOutgoingAttachmentsLocal(attachments: Out
 
 assertIncludes(compose, "new XMLHttpRequest()", 'real upload progress transport')
 assertIncludes(compose, "request.upload.addEventListener('progress'", 'upload progress handler')
-assertIncludes(compose, "request.setRequestHeader('x-lumina-action', 'true')", 'upload csrf action header')
+assertIncludes(compose, "request.setRequestHeader('x-koi-action', 'true')", 'upload csrf action header')
 assertIncludes(compose, "status: snapshot.progress >= 100 ? 'scanning' : 'uploading'", 'upload scanning transition')
 assertIncludes(compose, 'const MAX_CONCURRENT_ATTACHMENT_UPLOADS = 2', 'upload queue concurrency limit')
 assertIncludes(compose, 'await runLimitedAttachmentUploads(pending.length, uploadPendingAttachment)', 'queued attachment uploads')
@@ -134,7 +134,7 @@ async function runPdfRuntimeVerification() {
     if (!preview.headers.get('content-type')?.includes('application/pdf')) {
       throw new Error(`preview did not return application/pdf: ${preview.headers.get('content-type') || 'missing'}`)
     }
-    if (preview.headers.get('x-lumina-attachment-preview') !== 'safe-inline') {
+    if (preview.headers.get('x-koi-attachment-preview') !== 'safe-inline') {
       throw new Error('preview response did not mark safe-inline')
     }
     if (!preview.headers.get('content-disposition')?.toLowerCase().includes('inline')) {
@@ -216,7 +216,7 @@ async function login(baseUrl, email, password) {
 async function createIsolatedFailureAccount(prisma, marker) {
   const account = await prisma.account.create({
     data: {
-      email: `${marker}@lumina.test`,
+      email: `${marker}@koi.test`,
       displayName: 'Runtime PDF Fixture',
       provider: 'custom',
       authType: 'password',
@@ -224,12 +224,12 @@ async function createIsolatedFailureAccount(prisma, marker) {
       host: '127.0.0.1',
       port: 993,
       tls: true,
-      username: `${marker}@lumina.test`,
+      username: `${marker}@koi.test`,
       password: 'runtime-invalid-password',
       smtpHost: '127.0.0.1',
       smtpPort: 9,
       smtpTls: false,
-      smtpUsername: `${marker}@lumina.test`,
+      smtpUsername: `${marker}@koi.test`,
     },
   })
   return account.id
@@ -244,7 +244,7 @@ async function uploadPdf(baseUrl, cookie, accountId, filename) {
     method: 'POST',
     headers: {
       cookie,
-      'x-lumina-action': 'true',
+      'x-koi-action': 'true',
     },
     body: form,
   })
@@ -385,7 +385,7 @@ function minimalPdfBytes() {
     '2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj',
     '3 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 200 80] /Contents 4 0 R>> endobj',
     '4 0 obj <</Length 44>> stream',
-    'BT /F1 12 Tf 20 40 Td (Lumina PDF fixture) Tj ET',
+    'BT /F1 12 Tf 20 40 Td (Koi PDF fixture) Tj ET',
     'endstream endobj',
     'xref',
     '0 5',

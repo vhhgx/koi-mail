@@ -15,7 +15,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=3000
-ENV DATABASE_URL=file:/data/lumina.db
+ENV DATABASE_URL=file:/data/koi.db
 RUN apt-get update \
   && apt-get install -y --no-install-recommends openssl ca-certificates \
   && rm -rf /var/lib/apt/lists/*
@@ -31,4 +31,4 @@ RUN mkdir -p /data/attachments \
 USER node
 EXPOSE 3000
 VOLUME ["/data"]
-CMD ["sh", "-c", "touch /data/lumina.db && npm run db:migrate:deploy && npm run start"]
+CMD ["sh", "-c", "touch /data/koi.db && npm run db:migrate:deploy && npm run start"]

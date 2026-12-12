@@ -376,7 +376,7 @@ watch(notice, (value) => {
   <div class="flex flex-col gap-5">
     <section v-if="generatedKey" class="rounded-xl border border-amber-500/25 bg-amber-500/10 p-4">
       <div class="text-xs font-medium text-amber-800 dark:text-amber-200">请立即保存 API Key，关闭或刷新后无法再次查看：</div>
-      <code class="mt-2 block overflow-x-auto rounded-lg bg-[var(--lumina-sheet)] p-3 font-mono text-xs text-foreground">{{ generatedKey }}</code>
+      <code class="mt-2 block overflow-x-auto rounded-lg bg-[var(--koi-sheet)] p-3 font-mono text-xs text-foreground">{{ generatedKey }}</code>
     </section>
 
     <!-- Flush Underline Sub-Tabs -->
@@ -403,7 +403,7 @@ watch(notice, (value) => {
       </div>
 
       <div class="mb-2 flex items-center gap-2">
-        <button v-if="agentSubTab === 'operations'" type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs hover:bg-black/[0.035]" @click="refreshOperations()">
+        <button v-if="agentSubTab === 'operations'" type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs hover:bg-black/[0.035]" @click="refreshOperations()">
           刷新队列
         </button>
         <button
@@ -419,11 +419,11 @@ watch(notice, (value) => {
 
     <!-- Tab 1: Pending Confirmations -->
     <template v-if="agentSubTab === 'operations'">
-      <div v-if="!operations.length" class="lumina-inset-group rounded-[13px] py-12 text-center text-xs text-muted-foreground">
+      <div v-if="!operations.length" class="koi-inset-group rounded-[13px] py-12 text-center text-xs text-muted-foreground">
         暂无待确认的高风险 Agent 操作
       </div>
       <div v-else class="grid gap-3">
-        <div v-for="operation in operations" :key="operation.id" class="lumina-inset-group grid gap-3 rounded-[13px] p-4">
+        <div v-for="operation in operations" :key="operation.id" class="koi-inset-group grid gap-3 rounded-[13px] p-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2">
               <span class="text-[13.5px] font-medium text-foreground">{{ operation.agentApp.name }}</span>
@@ -431,19 +431,19 @@ watch(notice, (value) => {
               <span class="text-xs tabular-nums text-muted-foreground">{{ formatDate(operation.requestedAt) }}</span>
             </div>
             <div class="flex items-center gap-2">
-              <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs hover:bg-black/[0.035]" @click="cancelOperation(operation)">取消</button>
+              <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs hover:bg-black/[0.035]" @click="cancelOperation(operation)">取消</button>
               <button type="button" class="h-8 rounded-[9px] bg-primary px-3.5 text-xs font-medium text-primary-foreground" @click="confirmOperation(operation)">确认执行</button>
             </div>
           </div>
 
-          <div class="grid gap-2 rounded-[10px] bg-[var(--lumina-sheet)] p-3 text-xs sm:grid-cols-2">
+          <div class="grid gap-2 rounded-[10px] bg-[var(--koi-sheet)] p-3 text-xs sm:grid-cols-2">
             <div class="truncate"><span class="text-muted-foreground">邮箱：</span>{{ accountLabel(operation.accountId) }}</div>
             <div class="truncate"><span class="text-muted-foreground">收件人：</span>{{ summaryString(operation, 'to') || '-' }}</div>
             <div class="truncate"><span class="text-muted-foreground">主题：</span>{{ summaryString(operation, 'subject') || summaryString(operation, 'sourceSubject') || '-' }}</div>
             <div><span class="text-muted-foreground">附件/数量：</span>{{ summaryNumber(operation, 'attachmentCount') || summaryNumber(operation, 'count') || summaryNumber(operation, 'requestedCount') || 0 }}</div>
           </div>
 
-          <div v-if="summaryString(operation, 'bodyPreview')" class="line-clamp-3 whitespace-pre-wrap rounded-[10px] bg-[var(--lumina-sheet)] px-3 py-2 text-xs text-muted-foreground">
+          <div v-if="summaryString(operation, 'bodyPreview')" class="line-clamp-3 whitespace-pre-wrap rounded-[10px] bg-[var(--koi-sheet)] px-3 py-2 text-xs text-muted-foreground">
             {{ summaryString(operation, 'bodyPreview') }}
           </div>
 
@@ -456,12 +456,12 @@ watch(notice, (value) => {
 
     <!-- Tab 2: Agents List & Collapsible Create -->
     <template v-else>
-      <section v-if="showCreateAgent" class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+      <section v-if="showCreateAgent" class="koi-inset-group grid gap-4 rounded-[13px] p-4">
         <div class="text-xs font-semibold text-foreground">创建新 Agent 并生成 API Key</div>
         <div class="grid gap-3 sm:grid-cols-2">
-          <Input v-model="newAgent.name" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="Agent 名称" />
-          <Input v-model="newAgent.credentialName" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="密钥名称" />
-          <Input v-model="newAgent.description" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs sm:col-span-2" placeholder="用途描述（可选）" />
+          <Input v-model="newAgent.name" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-xs" placeholder="Agent 名称" />
+          <Input v-model="newAgent.credentialName" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-xs" placeholder="密钥名称" />
+          <Input v-model="newAgent.description" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-xs sm:col-span-2" placeholder="用途描述（可选）" />
         </div>
 
         <div class="flex flex-wrap gap-4 text-xs text-muted-foreground">
@@ -469,7 +469,7 @@ watch(notice, (value) => {
           <label class="flex cursor-pointer items-center gap-1.5"><input v-model="newAgent.allowWriteWithoutConfirmation" type="checkbox"> 允许免确认写操作</label>
         </div>
 
-        <div v-if="accounts.length" class="divide-y divide-border/50 rounded-[10px] bg-[var(--lumina-sheet)]">
+        <div v-if="accounts.length" class="divide-y divide-border/50 rounded-[10px] bg-[var(--koi-sheet)]">
           <div v-for="account in accounts" :key="account.id" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
             <span class="truncate font-medium text-foreground">{{ account.email }}</span>
             <div class="flex flex-wrap items-center gap-3 text-muted-foreground">
@@ -492,12 +492,12 @@ watch(notice, (value) => {
         </div>
       </section>
 
-      <div v-if="pending" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
-      <div v-else-if="!agents.length" class="lumina-inset-group rounded-[13px] px-6 py-12 text-center">
+      <div v-if="pending" class="koi-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
+      <div v-else-if="!agents.length" class="koi-inset-group rounded-[13px] px-6 py-12 text-center">
         <div class="text-sm font-medium text-foreground">还没有接入任何 Agent</div>
         <p class="mt-1 text-xs text-muted-foreground">创建 Agent 并生成 API Key，通过 CLI 或 MCP 安全读写邮箱</p>
       </div>
-      <div v-else class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+      <div v-else class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
         <div v-for="agent in agents" :key="agent.id">
           <div class="flex items-center justify-between gap-3 px-4 py-3.5">
             <button type="button" class="min-w-0 flex-1 text-left" @click="expandedAgentId = expandedAgentId === agent.id ? null : agent.id">
@@ -515,7 +515,7 @@ watch(notice, (value) => {
             </button>
           </div>
 
-          <div v-if="expandedAgentId === agent.id" class="grid gap-4 border-t border-border/60 bg-[var(--lumina-sheet)] p-4">
+          <div v-if="expandedAgentId === agent.id" class="grid gap-4 border-t border-border/60 bg-[var(--koi-sheet)] p-4">
             <div class="grid gap-3 sm:grid-cols-2">
               <Input v-model="agent.name" class="h-8 rounded-[9px] text-xs" />
               <Input v-model="agent.description" class="h-8 rounded-[9px] text-xs" placeholder="描述" />

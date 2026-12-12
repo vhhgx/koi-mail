@@ -15,7 +15,7 @@ const ALLOWED_TAGS = [
 
 const ALLOWED_ATTRIBUTES: sanitizeHtml.IOptions['allowedAttributes'] = {
   a: ['href', 'title', 'target', 'rel', 'style'],
-  img: ['src', 'alt', 'title', 'width', 'height', 'style', 'data-lumina-blocked-image'],
+  img: ['src', 'alt', 'title', 'width', 'height', 'style', 'data-koi-blocked-image'],
   td: ['colspan', 'rowspan', 'align', 'valign', 'width', 'style'],
   th: ['colspan', 'rowspan', 'align', 'valign', 'width', 'style'],
   table: ['align', 'width', 'cellpadding', 'cellspacing', 'border', 'style'],
@@ -71,7 +71,7 @@ export function sanitizeEmailHtml(value: string | null | undefined, options: San
         if (transformed && isSafeImageSrc(transformed)) {
           safeAttribs.src = transformed
         } else {
-          safeAttribs['data-lumina-blocked-image'] = 'true'
+          safeAttribs['data-koi-blocked-image'] = 'true'
         }
         return { tagName, attribs: safeAttribs }
       },

@@ -697,7 +697,7 @@ async function exportAttachmentCleanupReport() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Lumina-Action': 'true',
+        'X-Koi-Action': 'true',
       },
       body: JSON.stringify({ dryRun: true }),
     })
@@ -1119,9 +1119,9 @@ function goBackToMailbox() {
 </script>
 
 <template>
-  <div :class="props.embedded ? 'flex h-full min-h-0 flex-col bg-[var(--lumina-sheet)] text-foreground' : 'flex min-h-dvh flex-col bg-[var(--lumina-sheet)] text-foreground md:h-dvh md:overflow-hidden'">
+  <div :class="props.embedded ? 'flex h-full min-h-0 flex-col bg-[var(--koi-sheet)] text-foreground' : 'flex min-h-dvh flex-col bg-[var(--koi-sheet)] text-foreground md:h-dvh md:overflow-hidden'">
     <!-- Dedicated Top Header Bar (Zero overlap with content buttons) -->
-    <header class="flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-[var(--lumina-canvas-elevated)] px-4 md:px-5">
+    <header class="flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-[var(--koi-canvas-elevated)] px-4 md:px-5">
       <div class="flex min-w-0 flex-1 items-center gap-3 md:gap-4">
         <button
           v-if="!props.embedded"
@@ -1139,7 +1139,7 @@ function goBackToMailbox() {
           <input
             v-model="prefsSearch"
             type="text"
-            class="h-8 w-full rounded-[9px] border border-border/70 bg-[var(--lumina-sheet)] pl-8 pr-7 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
+            class="h-8 w-full rounded-[9px] border border-border/70 bg-[var(--koi-sheet)] pl-8 pr-7 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
             placeholder="搜索设置项..."
           >
           <button
@@ -1168,7 +1168,7 @@ function goBackToMailbox() {
 
     <!-- Body Split: Grouped Sidebar + Scrollable Content -->
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
-      <aside class="flex w-full shrink-0 gap-1.5 overflow-x-auto border-b border-border/70 bg-[var(--lumina-canvas-elevated)] px-3 py-2.5 md:w-[214px] md:flex-col md:gap-4 md:overflow-y-auto md:overflow-x-hidden md:border-b-0 md:border-r md:px-3 md:py-4">
+      <aside class="flex w-full shrink-0 gap-1.5 overflow-x-auto border-b border-border/70 bg-[var(--koi-canvas-elevated)] px-3 py-2.5 md:w-[214px] md:flex-col md:gap-4 md:overflow-y-auto md:overflow-x-hidden md:border-b-0 md:border-r md:px-3 md:py-4">
         <div
           v-for="group in sectionGroups"
           :key="group.group"
@@ -1181,7 +1181,7 @@ function goBackToMailbox() {
             v-for="section in group.items"
             :key="section.id"
             class="flex h-8 shrink-0 items-center gap-2 rounded-[9px] px-2.5 text-left text-[12.5px] transition-all md:mb-0.5 md:w-full"
-            :class="activeSection === section.id && !prefsSearch ? 'lumina-row-selected font-medium text-foreground' : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]'"
+            :class="activeSection === section.id && !prefsSearch ? 'koi-row-selected font-medium text-foreground' : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]'"
             :aria-current="activeSection === section.id ? 'page' : undefined"
             type="button"
             @click="selectPrefsSection(section.id)"
@@ -1200,7 +1200,7 @@ function goBackToMailbox() {
               <h2 class="text-[18px] font-semibold tracking-tight">搜索结果</h2>
               <p class="mt-1 text-xs text-muted-foreground">匹配 “{{ prefsSearch.trim() }}” 的设置项（{{ filteredSections.length }}）</p>
             </div>
-            <div v-if="filteredSections.length" class="lumina-inset-group overflow-hidden rounded-[13px]">
+            <div v-if="filteredSections.length" class="koi-inset-group overflow-hidden rounded-[13px]">
               <button
                 v-for="section in filteredSections"
                 :key="section.id"
@@ -1250,7 +1250,7 @@ function goBackToMailbox() {
                   </button>
                 </div>
 
-                <div v-if="accounts.length" class="lumina-inset-group overflow-hidden rounded-[13px]">
+                <div v-if="accounts.length" class="koi-inset-group overflow-hidden rounded-[13px]">
                   <button
                     v-for="account in accounts"
                     :key="account.id"
@@ -1259,10 +1259,10 @@ function goBackToMailbox() {
                     @click="openAccountDetail(account.id, hasAccountIssue(account) ? 'diagnostics' : 'config')"
                   >
                     <div class="flex min-w-0 items-center gap-3">
-                      <div class="relative flex size-9 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-[var(--lumina-sheet)] shadow-xs">
+                      <div class="relative flex size-9 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-[var(--koi-sheet)] shadow-xs">
                         <ProviderIcon :provider-key="detectAccountProvider(account).key" size="md" />
                         <span
-                          class="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-[var(--lumina-sheet)]"
+                          class="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-[var(--koi-sheet)]"
                           :style="{ backgroundColor: resolveAccountColor(account) }"
                         />
                       </div>
@@ -1298,7 +1298,7 @@ function goBackToMailbox() {
                   </button>
                 </div>
 
-                <div v-else class="lumina-inset-group rounded-[13px] px-6 py-10 text-center">
+                <div v-else class="koi-inset-group rounded-[13px] px-6 py-10 text-center">
                   <div class="text-sm font-medium text-foreground">还没有连接任何邮箱</div>
                   <p class="mt-1 text-xs text-muted-foreground">支持 Gmail / Outlook OAuth 或自定义 IMAP/SMTP 接入</p>
                   <button
@@ -1380,7 +1380,7 @@ function goBackToMailbox() {
                   <div class="flex shrink-0 items-center gap-2">
                     <button
                       type="button"
-                      class="inline-flex h-7 items-center rounded-lg border border-amber-500/40 bg-[var(--lumina-sheet)] px-2.5 text-[11.5px] font-medium text-amber-900 transition-colors hover:bg-amber-500/10 dark:text-amber-200"
+                      class="inline-flex h-7 items-center rounded-lg border border-amber-500/40 bg-[var(--koi-sheet)] px-2.5 text-[11.5px] font-medium text-amber-900 transition-colors hover:bg-amber-500/10 dark:text-amber-200"
                       @click="testSelectedAccount()"
                     >
                       测试 IMAP
@@ -1487,7 +1487,7 @@ function goBackToMailbox() {
         />
 
         <section v-else-if="activeSection === 'system'" class="flex flex-col gap-5">
-          <div v-if="systemPending" class="lumina-inset-group rounded-[13px] p-8 text-center text-xs text-muted-foreground">
+          <div v-if="systemPending" class="koi-inset-group rounded-[13px] p-8 text-center text-xs text-muted-foreground">
             正在加载系统设置...
           </div>
           <template v-else>
@@ -1532,27 +1532,27 @@ function goBackToMailbox() {
             <template v-if="systemSubTab === 'general'">
               <div class="grid gap-2">
                 <div class="px-1 text-xs font-medium text-muted-foreground">同步与会话</div>
-                <div class="lumina-inset-group divide-y divide-border/60 rounded-[13px]">
+                <div class="koi-inset-group divide-y divide-border/60 rounded-[13px]">
                   <div class="flex items-center justify-between gap-4 px-4 py-3.5">
                     <div>
                       <div class="text-[13px] font-medium text-foreground">后台同步间隔（分钟）</div>
                       <div class="text-xs text-muted-foreground">实时推送之外的全局兜底轮询频率</div>
                     </div>
-                    <Input v-model.number="syncIntervalMinutes" type="number" min="1" max="1440" class="h-8 w-24 rounded-[9px] bg-[var(--lumina-sheet)] text-right text-xs tabular-nums" />
+                    <Input v-model.number="syncIntervalMinutes" type="number" min="1" max="1440" class="h-8 w-24 rounded-[9px] bg-[var(--koi-sheet)] text-right text-xs tabular-nums" />
                   </div>
                   <div class="flex items-center justify-between gap-4 px-4 py-3.5">
                     <div>
                       <div class="text-[13px] font-medium text-foreground">登录会话有效期（天）</div>
                       <div class="text-xs text-muted-foreground">超过设定天数后需重新验证登录</div>
                     </div>
-                    <Input v-model.number="systemForm.sessionTtlDays" type="number" min="1" max="90" class="h-8 w-24 rounded-[9px] bg-[var(--lumina-sheet)] text-right text-xs tabular-nums" />
+                    <Input v-model.number="systemForm.sessionTtlDays" type="number" min="1" max="90" class="h-8 w-24 rounded-[9px] bg-[var(--koi-sheet)] text-right text-xs tabular-nums" />
                   </div>
                 </div>
               </div>
 
               <div class="grid gap-2">
                 <div class="px-1 text-xs font-medium text-muted-foreground">发信权限与 Agent 管控</div>
-                <div class="lumina-inset-group divide-y divide-border/60 rounded-[13px]">
+                <div class="koi-inset-group divide-y divide-border/60 rounded-[13px]">
                   <div class="flex items-center justify-between gap-4 px-4 py-3.5">
                     <div>
                       <div class="text-[13px] font-medium text-foreground">允许普通用户发信</div>
@@ -1592,7 +1592,7 @@ function goBackToMailbox() {
                       <div class="text-[13px] font-medium text-foreground">Agent API 速率限制（次/分钟）</div>
                       <div class="text-xs text-muted-foreground">限制单个 Agent 凭证每分钟最大调用次数</div>
                     </div>
-                    <Input v-model.number="systemForm.agentRateLimitPerMinute" type="number" min="1" max="600" class="h-8 w-24 rounded-[9px] bg-[var(--lumina-sheet)] text-right text-xs tabular-nums" />
+                    <Input v-model.number="systemForm.agentRateLimitPerMinute" type="number" min="1" max="600" class="h-8 w-24 rounded-[9px] bg-[var(--koi-sheet)] text-right text-xs tabular-nums" />
                   </div>
                 </div>
               </div>
@@ -1600,13 +1600,13 @@ function goBackToMailbox() {
 
             <!-- System Tab 2: Mail Content & Attachment Policy -->
             <template v-else-if="systemSubTab === 'mail'">
-              <div class="lumina-inset-group divide-y divide-border/60 rounded-[13px]">
+              <div class="koi-inset-group divide-y divide-border/60 rounded-[13px]">
                 <div class="flex items-center justify-between gap-4 px-4 py-3.5">
                   <div>
                     <div class="text-[13px] font-medium text-foreground">远程图片默认策略</div>
                     <div class="text-xs text-muted-foreground">阻止外链追踪像素，或默认通过代理安全加载</div>
                   </div>
-                  <select v-model="systemForm.remoteImageDefaultPolicy" class="h-8 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-2.5 text-xs text-foreground">
+                  <select v-model="systemForm.remoteImageDefaultPolicy" class="h-8 rounded-[9px] border border-input bg-[var(--koi-sheet)] px-2.5 text-xs text-foreground">
                     <option value="block">默认阻止</option>
                     <option value="allow">通过代理加载</option>
                   </select>
@@ -1617,7 +1617,7 @@ function goBackToMailbox() {
                     <div class="text-[13px] font-medium text-foreground">Agent 大附件确认阈值（MB）</div>
                     <div class="text-xs text-muted-foreground">超过此大小触发人工确认</div>
                   </div>
-                  <Input v-model.number="largeAttachmentConfirmMb" type="number" min="1" max="100" class="h-8 w-24 rounded-[9px] bg-[var(--lumina-sheet)] text-right text-xs tabular-nums" />
+                  <Input v-model.number="largeAttachmentConfirmMb" type="number" min="1" max="100" class="h-8 w-24 rounded-[9px] bg-[var(--koi-sheet)] text-right text-xs tabular-nums" />
                 </div>
 
                 <div class="flex items-center justify-between gap-4 px-4 py-3.5">
@@ -1625,7 +1625,7 @@ function goBackToMailbox() {
                     <div class="text-[13px] font-medium text-foreground">单附件下载上限（MB）</div>
                     <div class="text-xs text-muted-foreground">超过上限的附件不提供在线下载</div>
                   </div>
-                  <Input v-model.number="maxAttachmentDownloadMb" type="number" min="1" max="100" class="h-8 w-24 rounded-[9px] bg-[var(--lumina-sheet)] text-right text-xs tabular-nums" />
+                  <Input v-model.number="maxAttachmentDownloadMb" type="number" min="1" max="100" class="h-8 w-24 rounded-[9px] bg-[var(--koi-sheet)] text-right text-xs tabular-nums" />
                 </div>
 
                 <div class="flex items-center justify-between gap-4 px-4 py-3.5">
@@ -1633,7 +1633,7 @@ function goBackToMailbox() {
                     <div class="text-[13px] font-medium text-foreground">未绑定草稿附件保留（天）</div>
                     <div class="text-xs text-muted-foreground">0 表示不自动删除</div>
                   </div>
-                  <Input v-model.number="systemForm.orphanDraftAttachmentTtlDays" type="number" min="0" max="3650" class="h-8 w-24 rounded-[9px] bg-[var(--lumina-sheet)] text-right text-xs tabular-nums" />
+                  <Input v-model.number="systemForm.orphanDraftAttachmentTtlDays" type="number" min="0" max="3650" class="h-8 w-24 rounded-[9px] bg-[var(--koi-sheet)] text-right text-xs tabular-nums" />
                 </div>
 
                 <div class="flex items-center justify-between gap-4 px-4 py-3.5">
@@ -1641,7 +1641,7 @@ function goBackToMailbox() {
                     <div class="text-[13px] font-medium text-foreground">超限附件内容保留（天）</div>
                     <div class="text-xs text-muted-foreground">到期仅清空文件内容，保留元数据</div>
                   </div>
-                  <Input v-model.number="systemForm.oversizedAttachmentContentTtlDays" type="number" min="0" max="3650" class="h-8 w-24 rounded-[9px] bg-[var(--lumina-sheet)] text-right text-xs tabular-nums" />
+                  <Input v-model.number="systemForm.oversizedAttachmentContentTtlDays" type="number" min="0" max="3650" class="h-8 w-24 rounded-[9px] bg-[var(--koi-sheet)] text-right text-xs tabular-nums" />
                 </div>
 
                 <div class="flex items-center justify-between gap-4 px-4 py-3.5">
@@ -1650,9 +1650,9 @@ function goBackToMailbox() {
                     <div class="text-xs text-muted-foreground">防止超大邮件撑爆本地 SQLite 存储</div>
                   </div>
                   <div class="flex items-center gap-2">
-                    <Input v-model.number="systemForm.maxBodyTextChars" type="number" min="10000" max="2000000" step="10000" class="h-8 w-24 rounded-[9px] bg-[var(--lumina-sheet)] text-right text-xs tabular-nums" />
+                    <Input v-model.number="systemForm.maxBodyTextChars" type="number" min="10000" max="2000000" step="10000" class="h-8 w-24 rounded-[9px] bg-[var(--koi-sheet)] text-right text-xs tabular-nums" />
                     <span class="text-xs text-muted-foreground">/</span>
-                    <Input v-model.number="systemForm.maxBodyHtmlChars" type="number" min="10000" max="5000000" step="10000" class="h-8 w-24 rounded-[9px] bg-[var(--lumina-sheet)] text-right text-xs tabular-nums" />
+                    <Input v-model.number="systemForm.maxBodyHtmlChars" type="number" min="10000" max="5000000" step="10000" class="h-8 w-24 rounded-[9px] bg-[var(--koi-sheet)] text-right text-xs tabular-nums" />
                   </div>
                 </div>
               </div>
@@ -1660,7 +1660,7 @@ function goBackToMailbox() {
 
             <!-- System Tab 3: Storage, Cleanup & Scanner -->
             <template v-else>
-              <div class="lumina-inset-group divide-y divide-border/60 rounded-[13px]">
+              <div class="koi-inset-group divide-y divide-border/60 rounded-[13px]">
                 <div class="grid grid-cols-2 divide-x divide-border/60 sm:grid-cols-4">
                   <div class="p-3.5">
                     <div class="text-[11px] text-muted-foreground">附件总数</div>
@@ -1689,9 +1689,9 @@ function goBackToMailbox() {
                 <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                   <span class="text-xs text-muted-foreground">清理过期孤儿草稿附件与超限旧附件</span>
                   <div class="flex flex-wrap items-center gap-2">
-                    <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs hover:bg-black/[0.035]" @click="refreshAttachmentSummary()">刷新</button>
-                    <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs hover:bg-black/[0.035]" @click="runAttachmentCleanup(true)">预览清理</button>
-                    <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-2.5 text-xs hover:bg-black/[0.035]" @click="exportAttachmentCleanupReport">导出报告</button>
+                    <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-2.5 text-xs hover:bg-black/[0.035]" @click="refreshAttachmentSummary()">刷新</button>
+                    <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-2.5 text-xs hover:bg-black/[0.035]" @click="runAttachmentCleanup(true)">预览清理</button>
+                    <button type="button" class="h-8 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-2.5 text-xs hover:bg-black/[0.035]" @click="exportAttachmentCleanupReport">导出报告</button>
                     <button type="button" class="h-8 rounded-[9px] bg-primary px-3 text-xs font-medium text-primary-foreground" @click="runAttachmentCleanup(false)">执行清理</button>
                   </div>
                 </div>
@@ -1701,10 +1701,10 @@ function goBackToMailbox() {
 
               <div class="grid gap-2">
                 <div class="px-1 text-xs font-medium text-muted-foreground">手动重新扫描</div>
-                <div class="lumina-inset-group grid gap-3 rounded-[13px] p-4">
+                <div class="koi-inset-group grid gap-3 rounded-[13px] p-4">
                   <div class="flex gap-2">
-                    <Input v-model="attachmentRescanId" class="h-9 flex-1 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="输入单个附件 ID 立即重扫" />
-                    <button type="button" class="h-9 shrink-0 rounded-[9px] border border-border/80 bg-[var(--lumina-sheet)] px-3 text-xs font-medium hover:bg-black/[0.035]" @click="rescanAttachmentById">
+                    <Input v-model="attachmentRescanId" class="h-9 flex-1 rounded-[9px] bg-[var(--koi-sheet)] text-xs" placeholder="输入单个附件 ID 立即重扫" />
+                    <button type="button" class="h-9 shrink-0 rounded-[9px] border border-border/80 bg-[var(--koi-sheet)] px-3 text-xs font-medium hover:bg-black/[0.035]" @click="rescanAttachmentById">
                       重扫单个
                     </button>
                   </div>
@@ -1714,7 +1714,7 @@ function goBackToMailbox() {
                     <label class="flex cursor-pointer items-center gap-1.5"><input v-model="attachmentRescanStatuses" value="infected" type="checkbox"> 已拦截</label>
                     <div class="ml-auto flex items-center gap-2">
                       <span>上限</span>
-                      <Input v-model.number="attachmentRescanLimit" type="number" min="1" max="200" class="h-8 w-20 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" />
+                      <Input v-model.number="attachmentRescanLimit" type="number" min="1" max="200" class="h-8 w-20 rounded-[9px] bg-[var(--koi-sheet)] text-xs" />
                       <button type="button" class="h-8 rounded-[9px] bg-primary px-3 text-xs font-medium text-primary-foreground" @click="rescanAttachmentsByStatus">
                         批量重扫
                       </button>
@@ -1726,7 +1726,7 @@ function goBackToMailbox() {
 
               <div v-if="attachmentSummaryData.recentDownloads.length" class="grid gap-2">
                 <div class="px-1 text-xs font-medium text-muted-foreground">最近附件下载记录</div>
-                <div class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+                <div class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
                   <div
                     v-for="log in attachmentSummaryData.recentDownloads.slice(0, 5)"
                     :key="log.id"
@@ -1758,26 +1758,26 @@ function goBackToMailbox() {
             </div>
 
             <form class="flex flex-col gap-4" @submit.prevent="saveContact().then(() => { showCreateContact = false })">
-              <div class="lumina-inset-group grid gap-3.5 rounded-[13px] p-4">
+              <div class="koi-inset-group grid gap-3.5 rounded-[13px] p-4">
                 <div class="grid gap-3.5 sm:grid-cols-2">
                   <label class="grid gap-1.5">
                     <span class="text-xs font-medium text-foreground/85">邮箱地址</span>
-                    <Input v-model="contactForm.email" type="email" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="name@example.com" required />
+                    <Input v-model="contactForm.email" type="email" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="name@example.com" required />
                   </label>
                   <label class="grid gap-1.5">
                     <span class="text-xs font-medium text-foreground/85">姓名</span>
-                    <Input v-model="contactForm.displayName" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="联系人姓名" />
+                    <Input v-model="contactForm.displayName" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="联系人姓名" />
                   </label>
                 </div>
 
                 <div class="grid gap-3.5 sm:grid-cols-2">
                   <label class="grid gap-1.5">
                     <span class="text-xs font-medium text-foreground/85">公司 / 组织</span>
-                    <Input v-model="contactForm.company" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="可选" />
+                    <Input v-model="contactForm.company" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="可选" />
                   </label>
                   <label class="grid gap-1.5">
                     <span class="text-xs font-medium text-foreground/85">可见范围</span>
-                    <select v-model="contactForm.scope" class="h-9 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-2.5 text-[13px] text-foreground">
+                    <select v-model="contactForm.scope" class="h-9 rounded-[9px] border border-input bg-[var(--koi-sheet)] px-2.5 text-[13px] text-foreground">
                       <option value="shared">共享联系人</option>
                       <option value="personal">管理员个人联系人</option>
                     </select>
@@ -1786,12 +1786,12 @@ function goBackToMailbox() {
 
                 <label class="grid gap-1.5">
                   <span class="text-xs font-medium text-foreground/85">标签</span>
-                  <Input v-model="contactForm.labelsText" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-[13px]" placeholder="多个标签用逗号分隔" />
+                  <Input v-model="contactForm.labelsText" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]" placeholder="多个标签用逗号分隔" />
                 </label>
 
                 <label class="grid gap-1.5">
                   <span class="text-xs font-medium text-foreground/85">备注</span>
-                  <textarea v-model="contactForm.notes" class="min-h-20 rounded-[9px] border border-input bg-[var(--lumina-sheet)] px-3 py-2 text-[13px] outline-none focus:border-foreground" placeholder="补充信息..." />
+                  <textarea v-model="contactForm.notes" class="min-h-20 rounded-[9px] border border-input bg-[var(--koi-sheet)] px-3 py-2 text-[13px] outline-none focus:border-foreground" placeholder="补充信息..." />
                 </label>
               </div>
 
@@ -1832,7 +1832,7 @@ function goBackToMailbox() {
               </div>
 
               <div class="mb-2 flex items-center gap-2">
-                <Input v-model="contactSearch" class="h-8 w-40 rounded-[9px] bg-[var(--lumina-sheet-subtle)] text-xs" placeholder="搜索联系人..." />
+                <Input v-model="contactSearch" class="h-8 w-40 rounded-[9px] bg-[var(--koi-sheet-subtle)] text-xs" placeholder="搜索联系人..." />
                 <button type="button" class="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-primary px-3 text-xs font-medium text-primary-foreground" @click="showCreateContact = true">
                   <Plus class="size-3.5" />
                   新增联系人
@@ -1840,8 +1840,8 @@ function goBackToMailbox() {
               </div>
             </div>
 
-            <div v-if="contactsPending" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
-            <div v-else-if="!contacts.length" class="lumina-inset-group rounded-[13px] px-6 py-12 text-center">
+            <div v-if="contactsPending" class="koi-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
+            <div v-else-if="!contacts.length" class="koi-inset-group rounded-[13px] px-6 py-12 text-center">
               <div class="text-sm font-medium text-foreground">暂无联系人</div>
               <p class="mt-1 text-xs text-muted-foreground">添加常用收件人，写信时支持自动补全</p>
               <button type="button" class="mt-4 inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-primary px-4 text-xs font-medium text-primary-foreground" @click="showCreateContact = true">
@@ -1849,7 +1849,7 @@ function goBackToMailbox() {
                 新增联系人
               </button>
             </div>
-            <div v-else class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+            <div v-else class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
               <div v-for="contact in contacts" :key="contact.id" class="flex items-center justify-between gap-3 px-4 py-3">
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-2">
@@ -1915,11 +1915,11 @@ function goBackToMailbox() {
         <RetryJobsPanel v-else-if="activeSection === 'retry'" />
         <DataTransferPanel v-else-if="activeSection === 'data'" :is-admin="isAdmin" @imported="refreshAfterImport" />
 
-            <section v-else class="lumina-inset-group rounded-[13px] p-4">
+            <section v-else class="koi-inset-group rounded-[13px] p-4">
               <h3 class="text-sm font-semibold">部署与备份</h3>
               <div class="mt-3 grid gap-3 text-sm text-muted-foreground">
                 <p class="text-pretty">部署与备份内容已整理在 `BACKUP_AND_DEPLOYMENT.md`，覆盖 Docker、HTTPS、MAIL_SECRET、SQLite、OAuth、systemd、pm2 和生产文件监听。</p>
-                <div class="rounded-lg border border-border/70 bg-[var(--lumina-sheet)] p-3">
+                <div class="rounded-lg border border-border/70 bg-[var(--koi-sheet)] p-3">
                   <div class="font-medium text-foreground">当前设置中心说明</div>
                   <div class="mt-1">该文档作为运维手册保留；设置中心只展示部署状态和关键要求，不再把用户带离当前页面。</div>
                 </div>

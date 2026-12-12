@@ -58,7 +58,7 @@ export function normalizeForwardedMessagePayload(input: ForwardedMessageInput): 
 
   const externalId = normalizeOptionalToken(input.externalId, 'externalId', 160)
   const messageId = normalizeOptionalMessageId(input.messageId)
-    ?? `<lumina-forward-${externalId ?? randomUUID()}@lumina.local>`
+    ?? `<koi-forward-${externalId ?? randomUUID()}@koi.local>`
 
   return {
     targetAccountId: normalizeRequiredId(input.targetAccountId, 'targetAccountId'),

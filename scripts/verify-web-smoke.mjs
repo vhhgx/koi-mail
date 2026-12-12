@@ -24,10 +24,10 @@ try {
   await waitForHttp(`${rootUrl}/login`, 'web')
   await waitForApiHealth()
 
-  await assertPage('/login', ['登录 Lumina Mail'])
-  await assertPage('/', ['登录 Lumina Mail', '创建初始管理员', 'Lumina Mail'])
-  await assertPage('/setup', ['创建初始管理员', '登录 Lumina Mail'])
-  await assertPage('/agent/authorize', ['Lumina Mail Agent 授权'])
+  await assertPage('/login', ['登录 Koi Mail'])
+  await assertPage('/', ['登录 Koi Mail', '创建初始管理员', 'Koi Mail'])
+  await assertPage('/setup', ['创建初始管理员', '登录 Koi Mail'])
+  await assertPage('/agent/authorize', ['Koi Mail Agent 授权'])
 
   console.log(`web smoke ok: ${rootUrl}`)
 } finally {

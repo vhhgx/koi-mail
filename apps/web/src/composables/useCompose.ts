@@ -78,13 +78,13 @@ export function useCompose() {
   const restoredRecoverySnapshot = readComposeRecoverySnapshot()
   if (route.query.aiDraft === '1' && import.meta.client) {
     try {
-      const rawAiDraft = sessionStorage.getItem('lumina-ai-draft')
+      const rawAiDraft = sessionStorage.getItem('koi-ai-draft')
       if (rawAiDraft) {
         const parsed = JSON.parse(rawAiDraft) as { subject?: string; bodyText?: string }
         compose.value.subject = parsed.subject || ''
         compose.value.bodyText = parsed.bodyText || ''
         compose.value.bodyHtml = textToHtml(parsed.bodyText || '')
-        sessionStorage.removeItem('lumina-ai-draft')
+        sessionStorage.removeItem('koi-ai-draft')
         appliedDefaultSignatureKey.value = 'ai-draft'
       }
     } catch {}
@@ -221,9 +221,9 @@ export function useCompose() {
       let initialReplyText = ''
       if (typeof window !== 'undefined') {
         try {
-          const rawDraft = sessionStorage.getItem('lumina-reply-draft')
+          const rawDraft = sessionStorage.getItem('koi-reply-draft')
           if (rawDraft) {
-            sessionStorage.removeItem('lumina-reply-draft')
+            sessionStorage.removeItem('koi-reply-draft')
             const parsed = JSON.parse(rawDraft) as { emailId?: string; bodyText?: string }
             if (parsed.emailId === email.id && typeof parsed.bodyText === 'string') {
               initialReplyText = parsed.bodyText.replace(/\r\n?/g, '\n').trim()

@@ -7,7 +7,7 @@ function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'lumina-agent-mcp-'))
+const dir = mkdtempSync(join(tmpdir(), 'koi-agent-mcp-'))
 const configPath = join(dir, 'config.json')
 
 try {
@@ -15,7 +15,7 @@ try {
   writeFileSync(configPath, JSON.stringify({
     baseUrl: 'https://mail.example.test',
     mcpServer: {
-      command: 'lumina-agent',
+      command: 'koi-agent',
       args: ['mcp'],
     },
   }, null, 2))
@@ -26,12 +26,12 @@ try {
     '--format',
     'codex',
     '--server-name',
-    'lumina-mail-test',
+    'koi-mail-test',
   ], {
     env: {
       ...process.env,
-      LUMINA_AGENT_CONFIG: configPath,
-      LUMINA_AGENT_TOKEN: '',
+      KOI_AGENT_CONFIG: configPath,
+      KOI_AGENT_TOKEN: '',
       AGENT_API_KEY: '',
       MCP_AGENT_TOKEN: '',
     },
@@ -39,12 +39,12 @@ try {
   })
 
   const parsed = JSON.parse(output)
-  const server = parsed.mcp_servers?.['lumina-mail-test']
+  const server = parsed.mcp_servers?.['koi-mail-test']
   assert(server, 'codex mcp server entry is missing')
-  assert(server.command === 'lumina-agent', 'mcp command should be lumina-agent')
+  assert(server.command === 'koi-agent', 'mcp command should be koi-agent')
   assert(Array.isArray(server.args) && server.args[0] === 'mcp', 'mcp args should start with mcp')
-  assert(server.env.LUMINA_AGENT_CONFIG === configPath, 'mcp config path env is wrong')
-  assert(server.env.LUMINA_MAIL_URL === 'https://mail.example.test', 'mcp base url env is wrong')
+  assert(server.env.KOI_AGENT_CONFIG === configPath, 'mcp config path env is wrong')
+  assert(server.env.KOI_MAIL_URL === 'https://mail.example.test', 'mcp base url env is wrong')
   console.log('agent cli mcp config verification ok')
 } finally {
   rmSync(dir, { recursive: true, force: true })

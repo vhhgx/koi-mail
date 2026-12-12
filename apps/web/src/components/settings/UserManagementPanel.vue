@@ -165,33 +165,33 @@ function toggleUserExpand(id: string) {
     </div>
 
     <!-- Collapsible Create User Form -->
-    <section v-if="showCreateUser" class="lumina-inset-group grid gap-4 rounded-[13px] p-4">
+    <section v-if="showCreateUser" class="koi-inset-group grid gap-4 rounded-[13px] p-4">
       <div class="text-xs font-semibold text-foreground">新建成员账号</div>
       <div class="grid gap-3 sm:grid-cols-2">
         <label class="grid gap-1">
           <span class="text-[11.5px] text-muted-foreground">用户名 / 邮箱</span>
-          <Input v-model="newUser.email" autocomplete="off" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="用户名或邮箱" />
+          <Input v-model="newUser.email" autocomplete="off" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-xs" placeholder="用户名或邮箱" />
         </label>
         <label class="grid gap-1">
           <span class="text-[11.5px] text-muted-foreground">显示名称</span>
-          <Input v-model="newUser.displayName" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="成员姓名" />
+          <Input v-model="newUser.displayName" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-xs" placeholder="成员姓名" />
         </label>
         <label class="grid gap-1">
           <span class="text-[11.5px] text-muted-foreground">初始密码</span>
-          <Input v-model="newUser.password" type="password" autocomplete="new-password" class="h-9 rounded-[9px] bg-[var(--lumina-sheet)] text-xs" placeholder="至少 12 位，含 3 类字符" />
+          <Input v-model="newUser.password" type="password" autocomplete="new-password" class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-xs" placeholder="至少 12 位，含 3 类字符" />
         </label>
         <div class="grid gap-1">
           <span class="text-[11.5px] text-muted-foreground">角色</span>
           <div class="grid grid-cols-2 gap-1.5 rounded-[9px] bg-black/[0.045] p-1 dark:bg-white/[0.06]">
-            <button type="button" class="h-7 rounded-[7px] text-xs font-medium transition-all" :class="newUser.role === 'user' ? 'lumina-row-selected text-foreground' : 'text-muted-foreground'" @click="newUser.role = 'user'">普通用户</button>
-            <button type="button" class="h-7 rounded-[7px] text-xs font-medium transition-all" :class="newUser.role === 'admin' ? 'lumina-row-selected text-foreground' : 'text-muted-foreground'" @click="newUser.role = 'admin'">管理员</button>
+            <button type="button" class="h-7 rounded-[7px] text-xs font-medium transition-all" :class="newUser.role === 'user' ? 'koi-row-selected text-foreground' : 'text-muted-foreground'" @click="newUser.role = 'user'">普通用户</button>
+            <button type="button" class="h-7 rounded-[7px] text-xs font-medium transition-all" :class="newUser.role === 'admin' ? 'koi-row-selected text-foreground' : 'text-muted-foreground'" @click="newUser.role = 'admin'">管理员</button>
           </div>
         </div>
       </div>
 
       <div v-if="newUser.role !== 'admin' && accounts.length" class="grid gap-1.5 border-t border-border/60 pt-3">
         <div class="text-[11.5px] font-medium text-muted-foreground">邮箱访问权限</div>
-        <div class="divide-y divide-border/50 rounded-[10px] bg-[var(--lumina-sheet)]">
+        <div class="divide-y divide-border/50 rounded-[10px] bg-[var(--koi-sheet)]">
           <div v-for="account in accounts" :key="account.id" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
             <span class="truncate font-medium text-foreground">{{ account.email }}</span>
             <div class="flex items-center gap-3 text-muted-foreground">
@@ -210,8 +210,8 @@ function toggleUserExpand(id: string) {
     </section>
 
     <!-- Users Inset List -->
-    <div v-if="usersPending" class="lumina-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
-    <div v-else class="lumina-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
+    <div v-if="usersPending" class="koi-inset-group rounded-[13px] py-10 text-center text-xs text-muted-foreground">加载中...</div>
+    <div v-else class="koi-inset-group divide-y divide-border/60 overflow-hidden rounded-[13px]">
       <div v-for="user in users" :key="user.id" class="transition-colors">
         <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <button type="button" class="flex min-w-0 flex-1 items-center gap-3 text-left" @click="toggleUserExpand(user.id)">
@@ -233,7 +233,7 @@ function toggleUserExpand(id: string) {
         </div>
 
         <!-- Expanded Inline Editor -->
-        <div v-if="expandedUserId === user.id" class="grid gap-3 border-t border-border/60 bg-[var(--lumina-sheet)] p-4">
+        <div v-if="expandedUserId === user.id" class="grid gap-3 border-t border-border/60 bg-[var(--koi-sheet)] p-4">
           <div class="grid gap-3 sm:grid-cols-3">
             <Input v-model="user.email" aria-label="用户名" autocomplete="off" class="h-8 rounded-[9px] text-xs" />
             <Input v-model="user.displayName" class="h-8 rounded-[9px] text-xs" placeholder="显示名称" />
@@ -241,7 +241,7 @@ function toggleUserExpand(id: string) {
           </div>
 
           <div v-if="user.role !== 'admin'" class="grid gap-2">
-            <div v-if="user.groups?.length" class="rounded-[9px] bg-[var(--lumina-sheet-subtle)] px-3 py-2 text-xs text-muted-foreground">
+            <div v-if="user.groups?.length" class="rounded-[9px] bg-[var(--koi-sheet-subtle)] px-3 py-2 text-xs text-muted-foreground">
               继承用户组：{{ user.groups.map((g) => g.name).join('、') }}
             </div>
             <div class="divide-y divide-border/50 rounded-[10px] border border-border/60">

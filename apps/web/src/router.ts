@@ -9,7 +9,7 @@ type AuthMe = {
   setupRequired?: boolean
 }
 
-const AUTH_CACHE_KEY = 'lumina-auth-me-cache-v1'
+const AUTH_CACHE_KEY = 'koi-auth-me-cache-v1'
 let authRevalidationStarted = false
 
 function readCachedAuth(): AuthMe | null {

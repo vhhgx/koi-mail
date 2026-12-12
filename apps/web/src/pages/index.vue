@@ -120,7 +120,7 @@ const {
 function toggleSidebar() {
   sidebarCollapsed.value = !sidebarCollapsed.value
   try {
-    localStorage.setItem('lumina:sidebar-collapsed', sidebarCollapsed.value ? '1' : '0')
+    localStorage.setItem('koi:sidebar-collapsed', sidebarCollapsed.value ? '1' : '0')
   } catch {}
 }
 
@@ -131,10 +131,10 @@ function pushOverlayHistory(layer: HistoryOverlayLayer) {
   const currentState = (window.history.state && typeof window.history.state === 'object')
     ? window.history.state as Record<string, unknown>
     : {}
-  if (currentState.luminaLayer === layer) return
+  if (currentState.koiLayer === layer) return
   const currentFullPath = `${window.location.pathname}${window.location.search}${window.location.hash}`
   window.history.pushState(
-    { ...currentState, current: currentFullPath, luminaLayer: layer },
+    { ...currentState, current: currentFullPath, koiLayer: layer },
     '',
     currentFullPath,
   )
@@ -151,7 +151,7 @@ function restoreListScrollPosition() {
 }
 
 function closeOverlayWithHistory(layer: HistoryOverlayLayer, applyClose: () => void) {
-  if (typeof window !== 'undefined' && window.history.state?.luminaLayer === layer) {
+  if (typeof window !== 'undefined' && window.history.state?.koiLayer === layer) {
     window.history.back()
     return
   }
@@ -389,7 +389,7 @@ function openAiDigestSender(payload: { fromAddress: string; fromName: string | n
 
 function draftFromAiMarkdown(payload: { subject: string; bodyText: string }) {
   try {
-    sessionStorage.setItem('lumina-ai-draft', JSON.stringify(payload))
+    sessionStorage.setItem('koi-ai-draft', JSON.stringify(payload))
   } catch {}
   void router.push({
     name: 'compose',
@@ -501,7 +501,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   try {
-    sidebarCollapsed.value = localStorage.getItem('lumina:sidebar-collapsed') === '1'
+    sidebarCollapsed.value = localStorage.getItem('koi:sidebar-collapsed') === '1'
   } catch {}
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('popstate', handlePopstate)
@@ -517,7 +517,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="lumina-canvas relative flex h-dvh w-full overflow-x-auto overflow-y-hidden text-foreground lg:py-2.5 lg:pr-2.5">
+  <div class="koi-canvas relative flex h-dvh w-full overflow-x-auto overflow-y-hidden text-foreground lg:py-2.5 lg:pr-2.5">
     <!-- Mobile Drawer Backdrop -->
     <div
       v-if="mobileDrawerOpen"
@@ -669,7 +669,7 @@ onBeforeUnmount(() => {
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-0 backdrop-blur-[8px] lg:p-6"
       @click.self="closeSettings"
     >
-      <div class="h-dvh w-full overflow-hidden bg-[var(--lumina-sheet)] lg:h-[660px] lg:max-h-[calc(100dvh/var(--lumina-font-scale,1)-48px)] lg:w-[960px] lg:max-w-full lg:rounded-[18px] lg:shadow-[var(--lumina-shadow-modal)]">
+      <div class="h-dvh w-full overflow-hidden bg-[var(--koi-sheet)] lg:h-[660px] lg:max-h-[calc(100dvh/var(--koi-font-scale,1)-48px)] lg:w-[960px] lg:max-w-full lg:rounded-[18px] lg:shadow-[var(--koi-shadow-modal)]">
         <LazySettingsPanel
           embedded
           :initial-accounts="accounts"

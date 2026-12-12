@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 import { stdin, stderr, stdout, exit } from 'node:process'
-import { forwardRawEmail, readForwardOptions, readOptionMap } from './lumina-forward-common'
+import { forwardRawEmail, readForwardOptions, readOptionMap } from './koi-forward-common'
 
 async function main() {
   const args = process.argv.slice(2)
@@ -15,17 +15,17 @@ async function main() {
 }
 
 function printHelp() {
-  stdout.write(`lumina-forward-gateway
+  stdout.write(`koi-forward-gateway
 
-从 stdin 读取 RFC822 原始邮件，解析后签名提交到 Lumina Mail 专属 Agent 邮箱转发 webhook。
+从 stdin 读取 RFC822 原始邮件，解析后签名提交到 Koi Mail 专属 Agent 邮箱转发 webhook。
 
 Usage:
-  lumina-forward-gateway --url http://localhost:3000/api/agent-dedicated/forwarded-messages/webhook --target-account-id <accountId> --secret <secret> < message.eml
+  koi-forward-gateway --url http://localhost:3000/api/agent-dedicated/forwarded-messages/webhook --target-account-id <accountId> --secret <secret> < message.eml
 
 Options:
-  --url                 Lumina 转发 webhook URL，也可用 LUMINA_FORWARD_WEBHOOK_URL
-  --target-account-id   目标专属 Agent 邮箱 Account ID，也可用 LUMINA_FORWARD_TARGET_ACCOUNT_ID
-  --secret              webhook HMAC 密钥，也可用 LUMINA_FORWARD_WEBHOOK_SECRET
+  --url                 Koi 转发 webhook URL，也可用 KOI_FORWARD_WEBHOOK_URL
+  --target-account-id   目标专属 Agent 邮箱 Account ID，也可用 KOI_FORWARD_TARGET_ACCOUNT_ID
+  --secret              webhook HMAC 密钥，也可用 KOI_FORWARD_WEBHOOK_SECRET
   --source-provider     来源标识，默认 service-provider-forward
   --source-mailbox      服务商侧来源邮箱
   --original-recipient  原始收件人，未传时尝试从 To / Delivered-To 推断

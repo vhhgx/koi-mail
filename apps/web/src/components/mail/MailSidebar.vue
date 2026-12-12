@@ -85,7 +85,7 @@ function openDeleteLabelPopover(event: MouseEvent, name: string) {
     emit('deleteLabel', name)
     return
   }
-  const rawZoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--lumina-font-scale').trim())
+  const rawZoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--koi-font-scale').trim())
   const scale = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1
   const rect = target.getBoundingClientRect()
   const vw = window.innerWidth / scale
@@ -168,7 +168,7 @@ async function logout() {
 
 <template>
   <aside
-    class="fixed inset-y-0 left-0 z-50 flex h-full w-[264px] shrink-0 flex-col overflow-hidden border-r border-border/60 bg-[var(--lumina-canvas-elevated)] px-3.5 py-3 shadow-2xl transition-all duration-200 ease-out select-none lg:static lg:z-auto lg:border-r-0 lg:bg-transparent lg:shadow-none"
+    class="fixed inset-y-0 left-0 z-50 flex h-full w-[264px] shrink-0 flex-col overflow-hidden border-r border-border/60 bg-[var(--koi-canvas-elevated)] px-3.5 py-3 shadow-2xl transition-all duration-200 ease-out select-none lg:static lg:z-auto lg:border-r-0 lg:bg-transparent lg:shadow-none"
     :class="[
       props.mobileOpen ? 'translate-x-0' : '-translate-x-[105%] lg:translate-x-0',
       props.collapsed ? 'lg:w-[62px] lg:items-center lg:px-2.5' : 'lg:w-[214px] lg:px-3 lg:pl-3.5',
@@ -182,7 +182,7 @@ async function logout() {
       <button
         type="button"
         class="flex min-w-0 items-center gap-2.5 text-left"
-        :title="props.collapsed ? '展开侧边栏 ([)' : 'Lumina Mail'"
+        :title="props.collapsed ? '展开侧边栏 ([)' : 'Koi Mail'"
         @click="props.collapsed ? emit('toggleCollapse') : undefined"
       >
         <div class="flex size-[26px] shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm">
@@ -192,7 +192,7 @@ async function logout() {
           class="truncate text-[14.5px] font-semibold tracking-tight text-foreground"
           :class="props.collapsed ? 'lg:hidden' : ''"
         >
-          Lumina
+          Koi
         </span>
       </button>
 
@@ -249,7 +249,7 @@ async function logout() {
         class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
         :class="[
           props.activeWorkspace === 'today'
-            ? 'lumina-row-selected font-medium text-foreground'
+            ? 'koi-row-selected font-medium text-foreground'
             : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
           props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
         ]"
@@ -274,7 +274,7 @@ async function logout() {
         class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
         :class="[
           props.activeWorkspace === 'mail' && !props.selectedLabel && mailboxView === 'all'
-            ? 'lumina-row-selected font-medium text-foreground'
+            ? 'koi-row-selected font-medium text-foreground'
             : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
           props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
         ]"
@@ -290,7 +290,7 @@ async function logout() {
         class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
         :class="[
           props.activeWorkspace === 'mail' && !props.selectedLabel && mailboxView === 'starred'
-            ? 'lumina-row-selected font-medium text-foreground'
+            ? 'koi-row-selected font-medium text-foreground'
             : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
           props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
         ]"
@@ -313,7 +313,7 @@ async function logout() {
         class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
         :class="[
           props.activeWorkspace === 'mail' && !props.selectedLabel && mailboxView === 'archive'
-            ? 'lumina-row-selected font-medium text-foreground'
+            ? 'koi-row-selected font-medium text-foreground'
             : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
           props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
         ]"
@@ -330,7 +330,7 @@ async function logout() {
         class="flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] transition-all"
         :class="[
           isMoreNavActive && !showMoreNav
-            ? 'lumina-row-selected font-medium text-foreground'
+            ? 'koi-row-selected font-medium text-foreground'
             : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
           props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
         ]"
@@ -354,7 +354,7 @@ async function logout() {
           class="flex h-[32px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[12.5px] transition-all"
           :class="[
             props.activeWorkspace === 'mail' && !props.selectedLabel && mailboxView === 'sent'
-              ? 'lumina-row-selected font-medium text-foreground'
+              ? 'koi-row-selected font-medium text-foreground'
               : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
             props.collapsed ? 'lg:mx-auto lg:size-[34px] lg:justify-center lg:px-0' : '',
           ]"
@@ -370,7 +370,7 @@ async function logout() {
           class="flex h-[32px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[12.5px] transition-all"
           :class="[
             props.activeWorkspace === 'attachments'
-              ? 'lumina-row-selected font-medium text-foreground'
+              ? 'koi-row-selected font-medium text-foreground'
               : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
             props.collapsed ? 'lg:mx-auto lg:size-[34px] lg:justify-center lg:px-0' : '',
           ]"
@@ -385,7 +385,7 @@ async function logout() {
           class="flex h-[32px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-[12.5px] transition-all"
           :class="[
             props.activeWorkspace === 'contacts'
-              ? 'lumina-row-selected font-medium text-foreground'
+              ? 'koi-row-selected font-medium text-foreground'
               : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
             props.collapsed ? 'lg:mx-auto lg:size-[34px] lg:justify-center lg:px-0' : '',
           ]"
@@ -418,7 +418,7 @@ async function logout() {
             class="flex h-[36px] w-full items-center gap-2 rounded-[9px] px-2.5 text-left transition-all"
             :class="[
               mailboxView === 'history' && selectedAccountId === account.id
-                ? 'lumina-row-selected font-medium text-foreground'
+                ? 'koi-row-selected font-medium text-foreground'
                 : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]',
               props.collapsed ? 'lg:mx-auto lg:size-[36px] lg:justify-center lg:px-0' : '',
             ]"
@@ -430,7 +430,7 @@ async function logout() {
                 size="sm"
               />
               <span
-                class="absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-[1.5px] ring-[var(--lumina-canvas-elevated)] lg:ring-[var(--lumina-canvas)]"
+                class="absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-[1.5px] ring-[var(--koi-canvas-elevated)] lg:ring-[var(--koi-canvas)]"
                 :style="{ backgroundColor: resolveAccountColor(account) }"
               />
             </span>
@@ -507,7 +507,7 @@ async function logout() {
             v-model="newLabelName"
             type="text"
             maxlength="32"
-            class="h-7 min-w-0 flex-1 rounded-lg border border-border/80 bg-[var(--lumina-sheet)] px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
+            class="h-7 min-w-0 flex-1 rounded-lg border border-border/80 bg-[var(--koi-sheet)] px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/30 focus:outline-none"
             placeholder="输入标签名回车"
             @keydown.esc.stop="showNewLabelInput = false"
           >
@@ -525,7 +525,7 @@ async function logout() {
             :key="label.name"
             class="group flex h-9 shrink-0 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-[13px] transition-all"
             :class="props.activeWorkspace === 'mail' && props.selectedLabel === label.name
-              ? 'lumina-row-selected font-medium text-foreground'
+              ? 'koi-row-selected font-medium text-foreground'
               : 'text-muted-foreground hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.055]'"
           >
             <button
@@ -608,7 +608,7 @@ async function logout() {
         @contextmenu.prevent="deleteLabelPopover = null"
       >
         <div
-          class="fixed w-[210px] -translate-y-1/2 rounded-xl border border-border bg-[var(--lumina-sheet)] p-3 shadow-[var(--lumina-shadow-float)]"
+          class="fixed w-[210px] -translate-y-1/2 rounded-xl border border-border bg-[var(--koi-sheet)] p-3 shadow-[var(--koi-shadow-float)]"
           :style="{ left: `${deleteLabelPopover.left}px`, top: `${deleteLabelPopover.top}px` }"
           @click.stop
         >

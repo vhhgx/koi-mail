@@ -17,7 +17,7 @@ export async function fetchRemoteImage(value: string, redirectCount = 0): Promis
     timeoutMs: REMOTE_IMAGE_FETCH_TIMEOUT_MS,
     headers: {
       accept: 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/gif,image/*;q=0.8',
-      'user-agent': 'LuminaMailImageProxy/1.0',
+      'user-agent': 'KoiMailImageProxy/1.0',
     },
   }, CODE_PREFIX)
   const status = response.statusCode ?? 0

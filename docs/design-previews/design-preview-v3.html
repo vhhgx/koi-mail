@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Lumina Mail — 极简轨道版预览 v3</title>
+  <title>Koi Mail — 极简轨道版预览 v3</title>
   <style>
     :root {
       /* Swiss Porcelain & Graphite Palette (Superhuman / Amie / Raycast inspired) */
@@ -770,7 +770,7 @@
   <div class="shell">
     <!-- 1. SLIM ACCOUNT RAIL -->
     <aside class="rail">
-      <div class="rail-brand" title="Lumina Mail">
+      <div class="rail-brand" title="Koi Mail">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
       </div>
 
@@ -780,7 +780,7 @@
 
       <div class="rail-sep"></div>
 
-      <button class="rail-account" title="work@lumina.dev (2 封未读)" onclick="selectRailAccount('work@lumina.dev', this)">
+      <button class="rail-account" title="work@koi.dev (2 封未读)" onclick="selectRailAccount('work@koi.dev', this)">
         <span class="rail-account-colored" style="background:#2563eb;">W</span>
         <span class="rail-dot" style="background:#2563eb;"></span>
       </button>
@@ -788,7 +788,7 @@
         <span class="rail-account-colored" style="background:#059669;">A</span>
         <span class="rail-dot" style="background:#059669;"></span>
       </button>
-      <button class="rail-account" title="support@lumina.dev" onclick="selectRailAccount('support@lumina.dev', this)">
+      <button class="rail-account" title="support@koi.dev" onclick="selectRailAccount('support@koi.dev', this)">
         <span class="rail-account-colored" style="background:#d97706;">S</span>
       </button>
 
@@ -924,7 +924,7 @@
     const mails = [
       {
         id: '1', group: '今天', fromName: 'Clara Lin', fromAddress: 'clara@studio-craft.io',
-        account: 'work@lumina.dev', color: '#2563eb', time: '10:18', isRead: false, isFlagged: true,
+        account: 'work@koi.dev', color: '#2563eb', time: '10:18', isRead: false, isFlagged: true,
         subject: 'v3 极简轨道版：把更多横向空间留给正文阅读',
         snippet: '左侧收窄为 60px 账号切换轨，邮件列表按日期分组，阅读区保底 520px 最小宽度，视觉更利落。',
         attachments: [{ name: 'Rail-Layout-Grid.pdf', size: '1.4 MB', ext: 'PDF' }],
@@ -949,7 +949,7 @@
       },
       {
         id: '3', group: '昨天', fromName: '王明', fromAddress: 'wangming@acme.cn',
-        account: 'support@lumina.dev', color: '#d97706', time: '昨天 18:22', isRead: false, isFlagged: true,
+        account: 'support@koi.dev', color: '#d97706', time: '昨天 18:22', isRead: false, isFlagged: true,
         subject: 'Outlook 企业邮箱 OAuth 回调配置确认',
         snippet: '反向代理上已开启 X-Forwarded-Proto，附上当前 nginx 片段请帮忙看一眼。',
         attachments: [{ name: 'nginx-proxy.conf', size: '4 KB', ext: 'CONF' }],
@@ -957,7 +957,7 @@
       },
       {
         id: '4', group: '更早', fromName: 'Stripe', fromAddress: 'receipts@stripe.com',
-        account: 'work@lumina.dev', color: '#2563eb', time: '11月30日', isRead: true, isFlagged: false,
+        account: 'work@koi.dev', color: '#2563eb', time: '11月30日', isRead: true, isFlagged: false,
         subject: '11 月云服务账单收据已生成',
         snippet: '自动扣款已完成，总计 $20.00 USD，PDF 收据已随信附上。',
         attachments: [{ name: 'Receipt-2026-11.pdf', size: '96 KB', ext: 'PDF' }],
@@ -1131,9 +1131,9 @@
 
           <div class="acc-grid">
             ${[
-              { email: 'work@lumina.dev', type: 'Custom IMAP / SMTP', status: 'IDLE 实时监听中', color: '#2563eb', ch: 'W' },
+              { email: 'work@koi.dev', type: 'Custom IMAP / SMTP', status: 'IDLE 实时监听中', color: '#2563eb', ch: 'W' },
               { email: 'alex@gmail.com', type: 'Gmail OAuth 2.0', status: '已授权 · 2分钟前同步', color: '#059669', ch: 'A' },
-              { email: 'support@lumina.dev', type: 'Agent 专属邮箱', status: '定时同步 · 工单队列已开', color: '#d97706', ch: 'S' },
+              { email: 'support@koi.dev', type: 'Agent 专属邮箱', status: '定时同步 · 工单队列已开', color: '#d97706', ch: 'S' },
             ].map(a => `
               <div class="acc-tile">
                 <div class="acc-tile-top">

@@ -138,7 +138,7 @@ export async function $fetch<T = unknown>(request: string | URL | Request, optio
   }
 
   if (isInternalMutatingApi(url, method)) {
-    headers.set('x-lumina-action', 'true')
+    headers.set('x-koi-action', 'true')
   }
 
   const defaultTimeout = method === 'GET' && !url.includes('/api/ai/') && !url.includes('/export-invoices') ? 20_000 : 0

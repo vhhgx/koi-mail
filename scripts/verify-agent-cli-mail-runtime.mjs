@@ -200,12 +200,12 @@ async function main() {
   const address = server.address()
   assert(address && typeof address === 'object', 'mock server address is unavailable')
 
-  const dir = mkdtempSync(join(tmpdir(), 'lumina-agent-mail-runtime-'))
+  const dir = mkdtempSync(join(tmpdir(), 'koi-agent-mail-runtime-'))
   const env = {
     ...process.env,
-    LUMINA_AGENT_CONFIG: join(dir, 'config.json'),
-    LUMINA_MAIL_URL: `http://127.0.0.1:${address.port}`,
-    LUMINA_AGENT_TOKEN: 'test-token',
+    KOI_AGENT_CONFIG: join(dir, 'config.json'),
+    KOI_MAIL_URL: `http://127.0.0.1:${address.port}`,
+    KOI_AGENT_TOKEN: 'test-token',
     AGENT_API_KEY: '',
     MCP_AGENT_TOKEN: '',
   }
@@ -233,11 +233,11 @@ async function main() {
     assert(readFileSync(join(downloadDir, 'invoice.txt'), 'utf8') === 'hello agent', 'downloaded file content is wrong')
 
     const send = await execFileAsync('node', [cli, 'send', '--to', 'user@example.com', '--subject', 'Runtime', '--text', 'Hello'], { env })
-    assertIncludes(send.stdout, '需要在 Lumina Mail 中确认', 'send confirmation output')
+    assertIncludes(send.stdout, '需要在 Koi Mail 中确认', 'send confirmation output')
     assertIncludes(send.stdout, 'operationId：op_123', 'send operation id output')
 
     const batch = await execFileAsync('node', [cli, 'batch', '--action', 'archive', 'msg_1', 'msg_2'], { env })
-    assertIncludes(batch.stdout, '需要在 Lumina Mail 中确认', 'batch confirmation output')
+    assertIncludes(batch.stdout, '需要在 Koi Mail 中确认', 'batch confirmation output')
     assertIncludes(batch.stdout, 'operationId：op_batch', 'batch operation id output')
 
     const toolNames = calls.map((call) => call.toolName)
