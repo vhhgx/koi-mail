@@ -25,7 +25,7 @@ try {
     process.exit(2)
   }
 
-  const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canRead')
+  const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canWrite')
   const accountIds = authorizedAccountIds ?? (await prisma.account.findMany({ select: { id: true } })).map((account) => account.id)
   console.log(JSON.stringify(await applyRulesForMailbox(user.id, accountIds)))
 } catch (error) {

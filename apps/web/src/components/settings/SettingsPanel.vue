@@ -1335,6 +1335,7 @@ function goBackToMailbox() {
                   v-model:new-account="newAccount"
                   :accounts="accounts"
                   :selected-account="selectedAccount"
+                  :is-admin="isAdmin"
                   :is-creating-account="isCreatingAccount"
                   @create="createAccount"
                 />
@@ -1361,11 +1362,11 @@ function goBackToMailbox() {
                   </div>
                   <p class="mt-0.5 text-xs text-muted-foreground">
                     <span v-if="selectedAccount?.alias?.trim()">{{ selectedAccount.email }} · </span>
-                    管理外观、连接参数、同步策略与连接诊断
+                    {{ selectedAccount?.access?.canWrite === false ? '此邮箱为只读共享，可在收件箱查看邮件和附件。' : '管理外观、连接参数、同步策略与连接诊断' }}
                   </p>
                 </div>
 
-                <!-- Inline Issue Alert Banner when account needs attention -->
+                <template v-if="selectedAccount?.access?.canWrite !== false">
                 <div
                   v-if="selectedAccountGuide && accountDetailTab !== 'diagnostics'"
                   class="flex flex-wrap items-start justify-between gap-3 rounded-[13px] border border-amber-500/30 bg-amber-500/[0.08] p-3.5 text-xs"
@@ -1468,6 +1469,7 @@ function goBackToMailbox() {
                   @sync="syncSelectedAccount"
                   @go-config="accountDetailTab = 'config'"
                 />
+                </template>
               </template>
             </section>
 

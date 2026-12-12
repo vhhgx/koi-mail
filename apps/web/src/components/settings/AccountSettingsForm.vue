@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AccountVisibilitySwitch from './AccountVisibilitySwitch.vue'
 import { Loader2, RefreshCw } from 'lucide-vue-next'
 import { ACCOUNT_COLOR_PRESETS, resolveAccountColor } from '~/lib/account-appearance'
 import type { AccountSettingsForm, AccountSummary, FolderItem, FoldersResponse } from '~/types/mail'
@@ -143,6 +144,10 @@ const previewLabel = computed(() => (
           </label>
         </div>
 
+        <AccountVisibilitySwitch
+          v-if="!props.isAdmin && typeof props.selectedAccount?.adminVisible === 'boolean'"
+          v-model="accountSettings.adminVisible"
+        />
         <div class="grid gap-3.5 border-t border-border/60 pt-3.5 lg:grid-cols-2">
           <!-- IMAP -->
           <div class="grid gap-3">

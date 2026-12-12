@@ -1,4 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes, scrypt as scryptCallback } from 'node:crypto'
+import { mailboxScope } from './auth.js'
+import { getSystemSettingsDefaults, refreshSystemSettingsCache } from './system-settings.js'
 import { prisma } from './prisma.js'
 import { decryptSecret, encryptSecret } from './crypto.js'
 import { readStoredAttachmentContent } from './attachments.js'
@@ -243,7 +245,10 @@ export async function exportUserData(params: {
   }
 
   const allAccounts = await prisma.account.findMany({
-    where: isAdmin ? undefined : { id: { in: params.authorizedAccountIds } },
+    where: {
+      ...mailboxScope({ ...params.user, status: 'active' }),
+      ...(isAdmin ? { ownerUserId: null } : { id: { in: params.authorizedAccountIds } }),
+    },
     orderBy: { createdAt: 'asc' },
   })
   const accountEmailById = new Map(allAccounts.map((acc) => [acc.id, acc.email]))
@@ -394,7 +399,10 @@ export async function exportUserData(params: {
   }
 
   if (isAdmin && modules.includes('systemSettings')) {
-    const settings = await prisma.systemSetting.findMany({ orderBy: { key: 'asc' } })
+    const settings = await prisma.systemSetting.findMany({
+      where: { key: { in: Object.keys(getSystemSettingsDefaults()) } },
+      orderBy: { key: 'asc' },
+    })
     data.systemSettings = settings.map((s) => ({ key: s.key, value: s.value }))
   }
 
@@ -470,7 +478,9 @@ export async function importUserData(params: {
     warnings: [],
   }
 
-  const existingAccounts = await prisma.account.findMany()
+  const existingAccounts = await prisma.account.findMany({
+    where: isAdmin ? { ownerUserId: null } : mailboxScope({ ...params.user, status: 'active' }, 'canWrite'),
+  })
   const accountIdByEmail = new Map(existingAccounts.map((a) => [a.email.toLowerCase(), a.id]))
 
   // 先解密全部凭据再开始写入：口令错误必须在任何写操作之前失败，
@@ -852,7 +862,7 @@ export async function importUserData(params: {
     const byKey = new Map(existingList.map((s) => [s.key, s]))
     for (const item of raw.data.systemSettings) {
       const key = typeof item?.key === 'string' ? item.key.trim() : ''
-      if (!key || typeof item?.value !== 'string') {
+      if (!Object.hasOwn(getSystemSettingsDefaults(), key) || typeof item?.value !== 'string') {
         stats.skipped += 1
         continue
       }
@@ -872,6 +882,7 @@ export async function importUserData(params: {
         }
       }
     }
+    if (!dryRun) await refreshSystemSettingsCache()
     summary.modules.systemSettings = stats
   }
 

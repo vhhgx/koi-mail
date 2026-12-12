@@ -70,12 +70,22 @@ function readStoredMailboxState() {
   }
 }
 
+// Shared mailboxes can be withdrawn while the browser is closed.
+function canCacheMailbox() {
+  const user = useState<{ user?: { id?: string, role?: string } | null } | null>('auth-me').value?.user
+  return Boolean(user?.id && user.role === 'user')
+}
+
 function readStoredMailboxCache(expectedState: MailboxStateSnapshot): MailboxCacheSnapshot | null {
   if (!import.meta.client) {
     return null
   }
 
   try {
+    if (!canCacheMailbox()) {
+      localStorage.removeItem(MAILBOX_CACHE_KEY)
+      return null
+    }
     const parsed = JSON.parse(localStorage.getItem(MAILBOX_CACHE_KEY) || 'null') as Partial<MailboxCacheSnapshot> | null
     if (!parsed || parsed.version !== MAILBOX_CACHE_VERSION || !parsed.savedAt) {
       return null
@@ -123,6 +133,7 @@ function writeStoredMailboxCache(snapshot: Omit<MailboxCacheSnapshot, 'version' 
   }
 
   try {
+    if (!canCacheMailbox()) return
     localStorage.setItem(MAILBOX_CACHE_KEY, JSON.stringify({
       version: MAILBOX_CACHE_VERSION,
       savedAt: new Date().toISOString(),
@@ -981,6 +992,8 @@ export function useMailbox() {
       void refreshDetail().catch(() => undefined)
     }
 
+    const account = accounts.value.find(item => item.id === email.accountId)
+    if (account?.access?.canWrite === false) return
     if (!email.isRead || email.isNew) {
       const snapshot = takeMailboxSnapshot()
       patchEmailInLocalState(email.id, { isRead: true, isNew: false })

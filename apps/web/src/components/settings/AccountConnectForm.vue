@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AccountVisibilitySwitch from './AccountVisibilitySwitch.vue'
 import { onClickOutside } from '@vueuse/core'
 import { Check, ChevronDown, ChevronUp, ExternalLink, HelpCircle, Info, Loader2, Lock, Server } from 'lucide-vue-next'
 import { ACCOUNT_COLOR_PRESETS } from '~/lib/account-appearance'
@@ -332,6 +333,7 @@ const newAccount = defineModel<AccountForm>('newAccount', { required: true })
 const props = defineProps<{
   accounts: AccountSummary[]
   selectedAccount: AccountSummary | null
+  isAdmin: boolean
   isCreatingAccount: boolean
 }>()
 
@@ -1069,6 +1071,8 @@ function selectPresetFromMenu(id: string) {
       </div>
       </div>
     </div>
+
+    <AccountVisibilitySwitch v-if="!props.isAdmin" v-model="newAccount.adminVisible" />
 
     <!-- Submit Footer -->
     <div class="flex items-center justify-end gap-3 pt-1">

@@ -18,6 +18,7 @@ declare module 'vue' {
     AccountSecurityPanel: typeof import('./components/settings/AccountSecurityPanel.vue')['default']
     AccountSettingsForm: typeof import('./components/settings/AccountSettingsForm.vue')['default']
     AccountSyncControls: typeof import('./components/settings/AccountSyncControls.vue')['default']
+    AccountVisibilitySwitch: typeof import('./components/settings/AccountVisibilitySwitch.vue')['default']
     AgentManagementPanel: typeof import('./components/settings/AgentManagementPanel.vue')['default']
     AiDigestModal: typeof import('./components/mail/AiDigestModal.vue')['default']
     AiSettingsPanel: typeof import('./components/settings/AiSettingsPanel.vue')['default']

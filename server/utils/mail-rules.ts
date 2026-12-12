@@ -1,3 +1,4 @@
+import { mailboxActorIds } from './auth.js'
 import type { Email, MailRule } from '@prisma/client'
 import { Prisma } from '@prisma/client'
 import { prisma } from './prisma.js'
@@ -79,10 +80,12 @@ export async function applyRulesForEmail(emailId: string, userId?: string) {
   })
   if (!email) return { applied: 0 }
 
+  const allowed = await mailboxActorIds(email.accountId, 'canWrite')
+  if (!allowed.length || (userId && !allowed.includes(userId))) return { applied: 0 }
   const rules = await prisma.mailRule.findMany({
     where: {
       status: 'active',
-      ...(userId ? { userId } : {}),
+      userId: userId ?? { in: allowed },
     },
     orderBy: { createdAt: 'asc' },
   })
@@ -133,6 +136,9 @@ async function applyRule(rule: MailRule, email: RuleEmail) {
   })
   if (existing) return { applied: false }
 
+  if (rule.assignToAgentAccountId && !(await mailboxActorIds(rule.assignToAgentAccountId, 'canWrite')).includes(rule.userId)) {
+    return { applied: false }
+  }
   const currentLabels = deserializeLabels(email.labelsJson)
   const addLabels = deserializeLabels(rule.addLabelsJson)
   const nextLabels = [...new Set([...currentLabels, ...addLabels])]

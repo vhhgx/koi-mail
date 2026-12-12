@@ -29,6 +29,7 @@ const providerPresets = {
 
 function createEmptyAccountForm(): AccountConnectionForm {
   return {
+    adminVisible: false,
     email: '',
     displayName: '',
     alias: '',
@@ -128,6 +129,7 @@ export function useAccounts(options: {
       }
 
       accountSettings.value = {
+        adminVisible: account.adminVisible,
         displayName: account.displayName ?? '',
         alias: account.alias ?? '',
         color: account.color ?? '',
@@ -214,6 +216,8 @@ export function useAccounts(options: {
       await $fetch(`/api/accounts/${selectedAccountId.value}`, {
         method: 'PATCH',
         body: {
+          ...(typeof selectedAccount.value?.adminVisible === 'boolean'
+            ? { adminVisible: accountSettings.value.adminVisible } : {}),
           displayName: accountSettings.value.displayName,
           alias: accountSettings.value.alias,
           color: accountSettings.value.color || null,

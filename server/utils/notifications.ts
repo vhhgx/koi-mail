@@ -1,3 +1,4 @@
+import { mailboxActorIds } from './auth.js'
 import { lookup } from 'node:dns/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
@@ -74,7 +75,7 @@ export async function triggerNotificationsForEmail(emailId: string) {
   })
   if (!email) return { matched: 0, delivered: 0 }
 
-  const userIds = await getVisibleUserIds(email.accountId)
+  const userIds = await mailboxActorIds(email.accountId, 'canRead')
   if (!userIds.length) return { matched: 0, delivered: 0 }
 
   const rules = await prisma.notificationRule.findMany({
@@ -107,46 +108,6 @@ export function matchesNotificationRule(rule: NotificationRule, email: Notificat
   if (rule.subjectContains && !contains(email.subject, rule.subjectContains)) return false
   if (rule.keyword && !contains(`${email.subject} ${email.snippet ?? ''}`, rule.keyword)) return false
   return true
-}
-
-async function getVisibleUserIds(accountId: string) {
-  const [admins, direct, groups] = await Promise.all([
-    prisma.user.findMany({
-      where: { role: 'admin', status: 'active' },
-      select: { id: true },
-    }),
-    prisma.userMailboxPermission.findMany({
-      where: { accountId, canRead: true, user: { status: 'active' } },
-      select: { userId: true },
-    }),
-    prisma.userGroupMailboxPermission.findMany({
-      where: {
-        accountId,
-        canRead: true,
-        group: {
-          status: 'active',
-          members: {
-            some: { user: { status: 'active' } },
-          },
-        },
-      },
-      select: {
-        group: {
-          select: {
-            members: {
-              select: { userId: true },
-            },
-          },
-        },
-      },
-    }),
-  ])
-
-  return [...new Set([
-    ...admins.map((user) => user.id),
-    ...direct.map((permission) => permission.userId),
-    ...groups.flatMap((permission) => permission.group.members.map((member) => member.userId)),
-  ])]
 }
 
 function isPrivateOrReservedIp(address: string) {

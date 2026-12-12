@@ -1,4 +1,5 @@
 export type AccountSummary = {
+  adminVisible?: boolean
   id: string
   email: string
   provider: string
@@ -158,6 +159,7 @@ export type AccountsResponse = {
 }
 
 export type AccountConnectionForm = {
+  adminVisible?: boolean
   email: string
   displayName: string
   alias: string
@@ -175,6 +177,7 @@ export type AccountConnectionForm = {
 }
 
 export type AccountSettingsForm = {
+  adminVisible?: boolean
   displayName: string
   alias: string
   color: string

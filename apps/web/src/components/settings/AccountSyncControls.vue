@@ -143,7 +143,7 @@ const emit = defineEmits<{
     </div>
 
     <!-- 3. Danger Zone -->
-    <div class="koi-inset-group flex items-center justify-between gap-4 rounded-[13px] px-4 py-3.5">
+    <div v-if="props.selectedAccount?.access?.canDelete" class="koi-inset-group flex items-center justify-between gap-4 rounded-[13px] px-4 py-3.5">
       <div>
         <div class="text-[13px] font-medium text-red-600 dark:text-red-400">移除此邮箱账号</div>
         <div class="text-xs text-muted-foreground">仅从 Koi 移除本地同步记录与凭据，不影响远端邮箱数据</div>
