@@ -9,3 +9,16 @@ export function inferFolderRole(folder: string) {
   if (['spam', 'junk', 'junk email'].some((name) => normalized === name || normalized.endsWith(`/${name}`) || normalized.endsWith(`\\${name}`))) return 'junk'
   return 'folder'
 }
+
+export function toFolderItem({ folder }: { folder: string }) {
+  const role = inferFolderRole(folder)
+  return {
+    path: folder,
+    name: folder,
+    delimiter: '/',
+    flags: [],
+    specialUse: role === 'inbox' ? '\\Inbox' : null,
+    role,
+    source: 'local',
+  }
+}

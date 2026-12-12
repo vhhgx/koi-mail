@@ -42,6 +42,8 @@ type AccountInput = {
   smtpPort?: number
   smtpTls?: boolean
   smtpUsername?: string
+  syncEnabled?: boolean
+  idleEnabled?: boolean
 }
 
 type RemoteMailboxFolder = {
@@ -114,19 +116,22 @@ export function serializeAgentAccount(account: Pick<Account, 'id' | 'email' | 'p
   }
 }
 
-export async function createPasswordAccount(input: AccountInput) {
+export async function createPasswordAccount(input: AccountInput, ownerUserId: string | null = null, adminVisible = false) {
   const provider = input.provider || 'custom'
   const defaults = provider === 'gmail' || provider === 'outlook'
     ? providerDefaults[provider]
     : null
   const existing = await prisma.account.findUnique({
     where: { email: input.email },
-    select: { id: true },
+    select: { id: true, ownerUserId: true },
   })
+  if (existing && existing.ownerUserId !== ownerUserId) {
+    throw createApiError(409, 'ACCOUNT_ALREADY_OWNED', '该邮箱无法重复绑定')
+  }
   const accountData = {
     displayName: input.displayName,
-    alias: input.alias,
-    color: input.color,
+    alias: input.alias ?? null,
+    color: input.color ?? null,
     provider,
     authType: input.authType || 'password',
     status: 'connected',
@@ -140,30 +145,31 @@ export async function createPasswordAccount(input: AccountInput) {
     smtpPort: input.smtpPort || defaults?.smtpPort,
     smtpTls: input.smtpTls ?? defaults?.smtpTls ?? true,
     smtpUsername: input.smtpUsername || input.username || input.email,
+    oauthProvider: null,
+    oauthAccessToken: null,
+    oauthRefreshToken: null,
+    oauthExpiresAt: null,
+    oauthScopes: null,
+    oauthRedirectUri: null,
+    syncEnabled: input.syncEnabled,
+    idleEnabled: input.idleEnabled,
     syncSpecialFolders: true,
-    ...(input.authType !== 'oauth'
-      ? {
-          oauthProvider: null,
-          oauthAccessToken: null,
-          oauthRefreshToken: null,
-          oauthExpiresAt: null,
-          oauthScopes: null,
-          oauthRedirectUri: null,
-        }
-      : {}),
   }
 
-  const account = await prisma.account.upsert({
-    where: { email: input.email },
-    create: {
-      ...accountData,
-      email: input.email,
-    },
-    update: accountData,
-  })
-
+  // Keep the owner predicate on the write too. A racing insert must never become an update.
+  const account = existing
+    ? await prisma.account.update({ where: { id: existing.id, ownerUserId }, data: accountData })
+    : await prisma.account.create({
+        data: {
+          ...accountData, email: input.email, ownerUserId, adminVisible: Boolean(ownerUserId && adminVisible),
+          ...(ownerUserId ? { userPermissions: { create: {
+            userId: ownerUserId, canRead: true, canWrite: true, canSend: true,
+          } } } : {}),
+        },
+      })
   return {
     ...serializeAccount(account),
+    ...(ownerUserId ? { adminVisible: account.adminVisible } : {}),
     created: !existing,
   }
 }
