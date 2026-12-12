@@ -1,3 +1,4 @@
+import { readApiSource } from './api-source.mjs'
 import { readFileSync } from 'node:fs'
 
 function assert(condition, message) {
@@ -16,7 +17,7 @@ for (const script of ['typecheck', 'verify:sync-policy-runtime', 'verify:route-c
 // 原先这里校验 docs/0721-项目功能审计与开发报告.md 的散文短语，但该文档从未提交，
 // 脚本必然 ENOENT；而且文档措辞检查无法发现功能回归。改为断言 AUDIT.md 中
 // 各项修复在代码里的实际落点。
-const api = read('apps/api/src/index.ts')
+const api = readApiSource()
 const attachments = read('server/utils/attachments.ts')
 const aiService = read('server/utils/ai-service.ts')
 const urlSafety = read('server/utils/url-safety.ts')

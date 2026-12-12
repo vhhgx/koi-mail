@@ -1,6 +1,7 @@
+import { readApiSource } from './api-source.mjs'
 import { readFileSync } from 'node:fs'
 
-const api = readFileSync('apps/api/src/index.ts', 'utf8')
+const api = readApiSource()
 const settings = readFileSync('apps/web/src/components/settings/SettingsPanel.vue', 'utf8')
 
 assertIncludes(api, "router.get('/api/admin/attachments/summary'", 'admin attachment summary route')

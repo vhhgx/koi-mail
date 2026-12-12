@@ -1,7 +1,8 @@
+import { readApiSource } from './api-source.mjs'
 import { readFileSync } from 'node:fs'
 
 const schema = readFileSync('prisma/schema.prisma', 'utf8')
-const api = readFileSync('apps/api/src/index.ts', 'utf8')
+const api = readApiSource()
 const types = readFileSync('apps/web/src/types/mail.ts', 'utf8')
 const compose = readFileSync('apps/web/src/composables/useCompose.ts', 'utf8')
   + readFileSync('apps/web/src/composables/compose-utils.ts', 'utf8')

@@ -126,6 +126,15 @@ try {
     throw new Error(`${error.message}\n${serverLogs.join('')}`)
   })
 
+  // Exercise the public HTTP contract before any test session exists.
+  for (const path of ['accounts', 'emails', 'ai/config', 'admin/users']) {
+    const { response, body } = await requestJson(baseUrl + '/api/' + path)
+    assert(response.status === 401 && body.error?.message === '请先登录', 'expected authentication error for ' + path)
+    assert(response.headers.get('x-content-type-options') === 'nosniff', 'missing response header for ' + path)
+  }
+  const missing = await fetch(baseUrl + '/api/unknown-route')
+  assert(missing.status === 404, 'API paths must not return the SPA fallback')
+
   const setup = await requestJson(`${baseUrl}/api/setup`, {
     method: 'POST',
     body: JSON.stringify({

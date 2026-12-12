@@ -1,6 +1,7 @@
+import { readApiSource } from './api-source.mjs'
 import { readFileSync } from 'node:fs'
 
-const api = readFileSync('apps/api/src/index.ts', 'utf8')
+const api = readApiSource()
 const form = readFileSync('apps/web/src/components/compose/ComposeForm.vue', 'utf8')
 const compose = readFileSync('apps/web/src/composables/useCompose.ts', 'utf8')
 
@@ -26,7 +27,7 @@ assertIncludes(form, 'function addContactRecipient(field: RecipientField, contac
 assertIncludes(form, 'commitAllRecipientDrafts()', 'send button commits recipient drafts')
 assertIncludes(form, '&& !hasInvalidRecipients.value', 'send disabled by invalid recipients')
 assertIncludes(form, '&& hasValidToRecipient.value', 'send requires valid to recipient')
-assertIncludes(form, 'v-for="field in recipientFieldDefs"', 'recipient fields render from definitions')
+assertIncludes(form, 'v-for="field in visibleRecipientFields"', 'recipient fields render from definitions')
 assertIncludes(form, 'v-for="(recipient, index) in getRecipientChips(field.id)"', 'recipient chip rendering')
 assertIncludes(form, 'aria-label="移除收件人"', 'recipient chip remove button')
 assertIncludes(form, '邮箱地址无效', 'invalid recipient tooltip')

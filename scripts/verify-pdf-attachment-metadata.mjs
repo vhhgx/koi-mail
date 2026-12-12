@@ -1,3 +1,4 @@
+import { readApiSource } from './api-source.mjs'
 import { readFileSync } from 'node:fs'
 
 function assertIncludes(source, needle, label) {
@@ -8,7 +9,7 @@ function assertIncludes(source, needle, label) {
 
 const schema = readFileSync('prisma/schema.prisma', 'utf8')
 const attachments = readFileSync('server/utils/attachments.ts', 'utf8')
-const api = readFileSync('apps/api/src/index.ts', 'utf8')
+const api = readApiSource()
 const types = readFileSync('apps/web/src/types/mail.ts', 'utf8')
 const compose = readFileSync('apps/web/src/components/compose/ComposeForm.vue', 'utf8')
 const detail = readFileSync('apps/web/src/components/mail/MailDetail.vue', 'utf8')

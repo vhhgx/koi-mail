@@ -1,6 +1,7 @@
+import { readApiSource } from './api-source.mjs'
 import { readFileSync } from 'node:fs'
 
-const api = readFileSync('apps/api/src/index.ts', 'utf8')
+const api = readApiSource()
 const draftList = readFileSync('apps/web/src/components/compose/DraftList.vue', 'utf8')
 const types = readFileSync('apps/web/src/types/mail.ts', 'utf8')
 
@@ -24,7 +25,7 @@ assertIncludes(draftList, "attachment.filename.toLowerCase().endsWith('.pdf')", 
 assertIncludes(draftList, 'function draftPdfCount(message: DraftMessageItem)', 'draft pdf count helper')
 assertIncludes(draftList, 'placeholder="搜索草稿、收件人、附件"', 'draft search input')
 assertIncludes(draftList, 'v-for="message in filteredDraftMessages"', 'filtered draft rendering')
-assertIncludes(draftList, '更新 {{ formatEmailDate(message.updatedAt) }}', 'updated timestamp label')
+assertIncludes(draftList, '{{ formatEmailDate(message.updatedAt) }}', 'updated timestamp label')
 assertIncludes(draftList, 'PDF {{ draftPdfCount(message) }}', 'pdf count badge')
 assertIncludes(draftList, "{{ props.draftMessages.length ? '没有匹配的草稿' : '暂无草稿' }}", 'empty search state')
 

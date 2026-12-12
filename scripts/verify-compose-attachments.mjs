@@ -1,6 +1,7 @@
+import { readApiSource } from './api-source.mjs'
 import { readFileSync } from 'node:fs'
 
-const api = readFileSync('apps/api/src/index.ts', 'utf8')
+const api = readApiSource()
 const compose = readFileSync('apps/web/src/composables/useCompose.ts', 'utf8')
   + readFileSync('apps/web/src/composables/compose-utils.ts', 'utf8')
 const form = readFileSync('apps/web/src/components/compose/ComposeForm.vue', 'utf8')
