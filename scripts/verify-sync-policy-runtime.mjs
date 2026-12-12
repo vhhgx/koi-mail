@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
+import { verifyMailboxPrivacy } from './verify-mailbox-privacy.mjs'
 import { PrismaClient } from '@prisma/client'
 
 const serverEntry = 'dist/api/apps/api/src/index.js'
@@ -247,7 +248,8 @@ try {
   await prisma.$disconnect()
   prisma = null
 
-  console.log('sync policy and production runtime verification ok')
+  await verifyMailboxPrivacy(baseUrl, headers, requestJson, accountId)
+  console.log('sync policy, mailbox privacy and production runtime verification ok')
 } finally {
   if (prisma) await prisma.$disconnect().catch(() => undefined)
   await stopProcess(server)

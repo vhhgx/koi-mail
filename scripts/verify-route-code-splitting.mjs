@@ -10,8 +10,8 @@ const indexPage = readFileSync('apps/web/src/pages/index.vue', 'utf8')
 for (const route of ['compose', 'settings', 'admin/account-health', 'admin/agents', 'admin/audit']) {
   assert(router.includes(`import('./pages/${route}.vue')`), `route is not lazy-loaded: ${route}`)
 }
-assert(indexPage.includes("name: 'settings'"), 'mailbox does not navigate through the settings route')
-assert(!indexPage.includes('SettingsPanel'), 'settings page is still bundled into the mailbox page')
+assert(indexPage.includes("import('~/components/settings/SettingsPanel.vue')") && indexPage.includes('defineAsyncComponent('), 'settings overlay must load asynchronously')
+assert(!/import\s+.*from ['"].*SettingsPanel.vue/.test(indexPage), 'settings overlay must not be eagerly imported')
 
 const assetsDir = 'apps/web/dist/assets'
 const scripts = readdirSync(assetsDir).filter((file) => file.endsWith('.js'))

@@ -38,5 +38,8 @@ jobs:
       - name: Build web, api, and agent-cli
         run: npm run build && npm run build:agent-cli
 
+      - name: Mailbox isolation and sync integration tests
+        run: npm run verify:sync-policy-runtime
+
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org

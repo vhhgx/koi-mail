@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 
 const pkg = readFileSync('package.json', 'utf8')
 const editor = readFileSync('apps/web/src/components/compose/RichTextEditor.vue', 'utf8')
-const serverSanitizer = readFileSync('server/utils/html-sanitizer.ts', 'utf8')
+import { tsImport } from 'tsx/esm/api'
+const { sanitizeEmailHtml } = await tsImport('../server/utils/html-sanitizer.ts', import.meta.url)
 
 assertIncludes(pkg, '"@tiptap/extension-text-align"', 'text align dependency')
 assertIncludes(pkg, '"@tiptap/extension-text-style"', 'text style dependency')
@@ -48,14 +49,11 @@ assertIncludes(editor, "property === 'text-align'", 'safe text-align property')
 assertIncludes(editor, 'function isSafeCssColor(value: string)', 'safe css color validator')
 assertIncludes(editor, 'function isSafeFontSize(value: string)', 'safe font size validator')
 
-assertIncludes(serverSanitizer, 'const styleAttributePattern =', 'server style attribute parser')
-assertIncludes(serverSanitizer, 'sanitizeInlineStyle(unquote(rawValue), normalizedTagName)', 'server style sanitizer hook')
-assertIncludes(serverSanitizer, 'function sanitizeInlineStyle(style: string, tagName: string)', 'server inline style sanitizer')
-assertIncludes(serverSanitizer, "property === 'color' || property === 'background-color'", 'server safe color properties')
-assertIncludes(serverSanitizer, "property === 'font-size'", 'server safe font-size property')
-assertIncludes(serverSanitizer, "property === 'text-align'", 'server safe text-align property')
-assertIncludes(serverSanitizer, 'function isSafeCssColor(value: string)', 'server safe css color validator')
-assertIncludes(serverSanitizer, 'function isSafeFontSize(value: string)', 'server safe font size validator')
+const markup = sanitizeEmailHtml('<p style="text-align:center"><span style="color:#123456;background-color:#fff;font-size:14px;position:fixed">text</span></p>')
+for (const property of ['text-align', 'background-color', 'font-size', 'color']) {
+  assertIncludes(markup, property + ':', 'sanitized formatting ' + property)
+}
+if (markup.includes('position:')) throw new Error('unexpected layout CSS')
 
 console.log('rich text toolbar verification ok')
 
