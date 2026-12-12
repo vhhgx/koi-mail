@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 
 const schema = readFileSync('prisma/schema.prisma', 'utf8')
 const api = readApiSource()
+const serializers = readFileSync('server/utils/templates.ts', 'utf8')
 const types = readFileSync('apps/web/src/types/mail.ts', 'utf8')
 const compose = readFileSync('apps/web/src/composables/useCompose.ts', 'utf8')
   + readFileSync('apps/web/src/composables/compose-utils.ts', 'utf8')
@@ -17,8 +18,8 @@ assertIncludes(schema, 'bodyHtml  String?', 'template html schema field')
 
 assertIncludes(api, 'contentHtml: payload.contentHtml', 'signature create stores html')
 assertIncludes(api, 'bodyHtml: payload.bodyHtml', 'template create stores html')
-assertIncludes(api, 'contentHtml: signature.contentHtml', 'signature serializer returns html')
-assertIncludes(api, 'bodyHtml: template.bodyHtml', 'template serializer returns html')
+assertIncludes(serializers, 'contentHtml: signature.contentHtml', 'signature serializer returns html')
+assertIncludes(serializers, 'bodyHtml: template.bodyHtml', 'template serializer returns html')
 assertIncludes(api, "contentHtml: normalizeOptionalRichHtml(body.contentHtml, '签名 HTML', 20_000)", 'signature html validation')
 assertIncludes(api, "bodyHtml: normalizeOptionalRichHtml(body.bodyHtml, '模板 HTML', 50_000)", 'template html validation')
 assertIncludes(api, 'function normalizeOptionalRichHtml', 'rich html sanitizer helper')
