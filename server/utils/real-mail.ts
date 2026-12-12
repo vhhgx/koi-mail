@@ -79,7 +79,7 @@ export function serializeAccount(account: Account) {
     smtpUsername: account.smtpUsername,
     syncEnabled: account.syncEnabled,
     idleEnabled: account.idleEnabled,
-    syncFolders: parseSyncFolders(account.syncFoldersJson),
+    syncFolders: storedSyncFolders(account.syncFoldersJson),
     syncInitialDays: account.syncInitialDays,
     syncSpecialFolders: account.syncSpecialFolders,
     syncIntervalMs: account.syncIntervalMs,
@@ -93,17 +93,19 @@ export function serializeAccount(account: Account) {
   }
 }
 
-export function parseSyncFolders(value: string | null | undefined) {
+// API responses expose the stored list. Only the sync worker needs a fallback.
+function storedSyncFolders(value: string | null | undefined): string[] {
   try {
     const folders = JSON.parse(value || '[]')
-    if (Array.isArray(folders)) {
-      const normalized = folders.filter((folder): folder is string => typeof folder === 'string' && Boolean(folder.trim()))
-      if (normalized.length) return [...new Set(normalized)]
-    }
+    return Array.isArray(folders) ? folders.filter((folder): folder is string => typeof folder === 'string') : []
   } catch {
-    // Invalid legacy values fall back to the inbox.
+    return []
   }
-  return ['INBOX']
+}
+
+export function parseSyncFolders(value: string | null | undefined) {
+  const folders = storedSyncFolders(value).filter(folder => folder.trim())
+  return folders.length ? [...new Set(folders)] : ['INBOX']
 }
 
 export function serializeAgentAccount(account: Pick<Account, 'id' | 'email' | 'provider' | 'displayName' | 'status'>) {

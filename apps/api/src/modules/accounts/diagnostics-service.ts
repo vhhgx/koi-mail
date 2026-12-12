@@ -4,7 +4,7 @@ import { getKoaRequestOrigin } from '../../shared/origin.js'
 import { getMailSchedulerState } from '../../../../../server/utils/mail-scheduler.js'
 import { getOAuthRedirectUri } from '../../../../../server/utils/providers.js'
 import { hasValue } from '../../shared/request.js'
-import { isLocalDemoAccount } from './serializer.js'
+import { isDemoAccount } from '../../../../../server/utils/real-mail.js'
 import { isMailSecretConfigured } from '../../../../../server/utils/crypto.js'
 
 export function buildAccountDiagnostics(ctx: Koa.Context, account: any) {
@@ -27,7 +27,7 @@ export function buildAccountDiagnostics(ctx: Koa.Context, account: any) {
   const schedulerState = getMailSchedulerState()
   const mailSecretConfigured = isMailSecretConfigured()
   const activeSync = getAccountSyncRun(account.id)
-  const demoAccount = isLocalDemoAccount(account)
+  const demoAccount = isDemoAccount(account)
   const disabledAccount = account.status === 'disabled'
   const currentOAuthRedirectUri = usesOAuth && (oauthProvider === 'gmail' || oauthProvider === 'outlook')
     ? getOAuthRedirectUri(oauthProvider, requestOrigin)

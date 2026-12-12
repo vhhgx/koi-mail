@@ -191,18 +191,6 @@ export function normalizeOptionalQueryString(value: unknown, maxLength: number) 
   return text
 }
 
-function normalizeLimit(value: unknown) {
-  if (typeof value === 'undefined' || value === null || value === '') return 100
-  if (Array.isArray(value) || typeof value !== 'string' || !/^\d+$/.test(value)) {
-    throw createHttpError(400, '列表数量必须是正整数', 'LIMIT_INVALID')
-  }
-  const limit = Number(value)
-  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
-    throw createHttpError(400, '列表数量必须在 1 到 200 之间', 'LIMIT_INVALID')
-  }
-  return limit
-}
-
 export function normalizeOptionalString(value: unknown, field: string) {
   if (value === null || value === '') return null
   if (typeof value === 'undefined') return undefined

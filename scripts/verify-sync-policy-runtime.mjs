@@ -148,6 +148,16 @@ try {
   assert(cookie.includes('koi_session='), 'setup did not create a session cookie')
   const headers = { cookie, 'x-koi-action': 'true' }
 
+  const settingsUrl = baseUrl + '/api/admin/system-settings'
+  const before = await requestJson(settingsUrl, { headers })
+  const invalidSettings = await requestJson(settingsUrl, {
+    method: 'PATCH', headers, body: JSON.stringify({ maxAttachmentDownloadBytes: 101 * 1024 * 1024 }),
+  })
+  assert(invalidSettings.response.status === 400 && invalidSettings.body.error?.code === 'SYSTEM_SETTING_INVALID', 'invalid download limit')
+  const after = await requestJson(settingsUrl, { headers })
+  assert(before.response.ok && after.response.ok && after.body.settings.maxAttachmentDownloadBytes === before.body.settings.maxAttachmentDownloadBytes,
+    'invalid settings must not be persisted')
+
   const created = await requestJson(`${baseUrl}/api/accounts`, {
     method: 'POST',
     headers,

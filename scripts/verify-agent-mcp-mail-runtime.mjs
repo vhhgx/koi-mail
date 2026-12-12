@@ -348,6 +348,30 @@ try {
     bodyText: 'Reply body from runtime verifier.',
   })
   assert(replyConfirm.requiresConfirmation === true && replyConfirm.operationId, 'reply_message should require confirmation')
+  assert(!('payload' in replyConfirm.operation) && replyConfirm.confirmationUrl, 'MCP should return a compact confirmation')
+
+  async function agentPost(path, args, status = 200) {
+    const response = await fetch(baseUrl + '/api/agent/' + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify(args),
+    })
+    const body = await response.json()
+    assert(response.status === status, 'Agent ' + path + ' returned ' + response.status + ' ' + (body.error?.message ?? ''))
+    return body
+  }
+  const message = { to: 'send-target@example.com', subject: 'REST send', bodyText: 'Testing pending delivery' }
+  const restDraft = await agentPost('drafts', message)
+  assert(restDraft.draft.subject === message.subject && restDraft.accountResolution.accountId === seeded.account.id, 'Agent draft')
+  const restSend = await agentPost('send', message)
+  assert(restSend.requiresConfirmation && restSend.operation.payload.subject === message.subject, 'Agent pending send')
+  const replyPath = 'messages/' + seeded.root.id + '/reply'
+  const restReply = await agentPost(replyPath, { bodyText: 'REST reply' })
+  assert(restReply.requiresConfirmation && restReply.operation.payload.inReplyTo === seeded.root.messageId, 'Agent pending reply')
+  const pending = await agentPost('send', { operationId: restSend.operation.id }, 400)
+  assert(pending.error.code === 'AGENT_SEND_NOT_CONFIRMED', 'Pending operation must not send')
+  const mismatch = await agentPost(replyPath, { operationId: restSend.operation.id }, 403)
+  assert(mismatch.error.code === 'AGENT_SEND_CONFIRMATION_MISMATCH', 'Reply and send confirmations must be distinct')
 
   prisma = new PrismaClient()
   await prisma.agentApp.update({

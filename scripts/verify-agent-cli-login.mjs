@@ -203,7 +203,7 @@ try {
   assert(request.body.status === 'pending', 'Device request should be pending before confirmation')
   assert(request.body.accounts.some((item) => item.id === account.id), 'Authorizable account is missing from device request')
 
-  await requestJson(`${baseUrl}/api/agent-auth/device/confirm`, {
+  const approval = await requestJson(`${baseUrl}/api/agent-auth/device/confirm`, {
     method: 'POST',
     headers: { cookie, 'x-koi-action': 'true' },
     body: JSON.stringify({
@@ -221,6 +221,7 @@ try {
     }),
   })
 
+  assert(approval.body.status === 'approved', 'Device request should be approved before token delivery')
   await waitForExit(login, 15000, `koi-agent login\nstdout:\n${loginStdout}\nstderr:\n${loginStderr}`)
   assert(loginStdout.includes('授权成功'), 'CLI login did not report success')
   assert(loginStdout.includes('授权邮箱数：1'), 'CLI login did not report authorized mailbox count')
@@ -243,12 +244,13 @@ try {
   assert(tokenOutput === config.token, 'CLI token --show did not read the saved token')
 
   prisma = new PrismaClient()
-  const authorization = await prisma.agentDeviceAuthorization.findFirst({
-    where: { status: 'approved' },
+  const authorization = await prisma.agentDeviceAuthorization.findUnique({
+    where: { id: request.body.request.id },
   })
-  assert(authorization, 'Approved device authorization was not persisted')
+  assert(authorization?.status === 'claimed', 'CLI did not claim the approved device authorization')
   const credential = await prisma.agentCredential.findFirst({
     where: {
+      id: authorization.credentialId,
       type: 'cli_device',
       status: 'active',
       tokenHash: hashAgentToken(config.token),
@@ -257,6 +259,7 @@ try {
   assert(credential, 'CLI device credential was not persisted with the expected token hash')
   const permission = await prisma.agentMailboxPermission.findFirst({
     where: {
+      agentAppId: credential.agentAppId,
       accountId: account.id,
       canRead: true,
       canWrite: true,

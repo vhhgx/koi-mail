@@ -63,6 +63,27 @@ export async function verifyMailboxPrivacy(baseUrl, admin, requestJson, instance
       },
     })
     const detail = 'emails/' + email.id
+    async function checkLists(headers, expected) {
+      const { emails } = await call(headers, 'emails?view=all&subject=private-subject')
+      const { senders } = await call(headers, 'emails/senders?view=all&subject=private-subject')
+      assert.equal(emails.some(item => item.id === email.id), expected, 'private mail in message list')
+      assert.equal(senders.some(item => item.latestEmailId === email.id), expected, 'private mail in sender list')
+    }
+    await checkLists(owner, true)
+    await checkLists(admin, false)
+    await checkLists(other, false)
+
+    const { signature } = await call(owner, 'signatures', 'POST', {
+      name: 'Personal', accountId: id, contentText: 'Owner', contentHtml: '<b>Owner</b>',
+    })
+    const { template } = await call(owner, 'templates', 'POST', {
+      name: 'Personal', bodyText: 'Hello', bodyHtml: '<p>Hello</p>',
+    })
+    assert.equal(signature.contentHtml, '<b>Owner</b>')
+    assert.equal(template.bodyHtml, '<p>Hello</p>')
+    assert.equal((await call(owner, 'signatures')).signatures[0].contentHtml, signature.contentHtml)
+    assert.equal((await call(owner, 'templates')).templates[0].bodyHtml, template.bodyHtml)
+
     const totalAttachments = async () => (await call(admin, 'admin/attachments/summary')).summary.total
     const initialTotal = await totalAttachments()
     const attachment = await db.mailAttachment.create({
@@ -105,6 +126,10 @@ export async function verifyMailboxPrivacy(baseUrl, admin, requestJson, instance
     const visible = (await call(admin, 'accounts')).accounts.find((item) => item.id === id)
     assert(visible && !visible.access.canSend && !visible.access.canWrite)
     await call(admin, detail)
+    await checkLists(admin, true)
+    await checkLists(other, false)
+    assert(!(await call(admin, 'signatures')).signatures.some(item => item.id === signature.id))
+    assert(!(await call(admin, 'templates')).templates.some(item => item.id === template.id))
     assert.equal(await totalAttachments(), initialTotal + 1)
     await call(admin, detail, 'PATCH', { isRead: true }, 403)
     await call(admin, 'admin/agents', 'POST', grant, 403)
@@ -118,6 +143,9 @@ export async function verifyMailboxPrivacy(baseUrl, admin, requestJson, instance
     assert.equal(await totalAttachments(), initialTotal)
     await call(admin, 'attachments/' + attachment.id, 'GET', null, 403)
     await call(admin, detail, 'GET', null, 403)
+
+    await checkLists(admin, false)
+    await checkLists(owner, true)
 
     const config = {
       enabled: true,

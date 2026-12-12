@@ -3,7 +3,7 @@ import { buildAdminAccess, buildSharedAccess } from './service.js'
 import { getAuthorizedAccountIds } from '../../../../../server/utils/auth.js'
 import { prisma } from '../../../../../server/utils/prisma.js'
 import { requireUser } from '../../shared/session.js'
-import { serializeAccount } from './serializer.js'
+import { serializeAccount } from '../../../../../server/utils/real-mail.js'
 
 export function registerAccountsRoutes(router: Router) {
   router.get('/api/accounts', async (ctx) => {

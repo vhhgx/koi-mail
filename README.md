@@ -477,6 +477,12 @@ koi-mail/
 └── docker-compose.yml       # Docker Compose 编排文件
 ```
 
+后端从 [index.ts](apps/api/src/index.ts) 启动，负责初始化、监听端口和退出清理。测试可直接调用 [createApp()](apps/api/src/app.ts) 装配 Koa 应用，无需启动定时任务或监听端口。
+
+- 新增接口时，在 [modules](apps/api/src/modules) 对应业务目录中定义路由。新增路由组需要在 [routes.ts](apps/api/src/routes.ts) 注册，固定路径和参数路径有重叠时注意匹配顺序。
+- 跨接口共用的认证、权限和审计逻辑在 [shared](apps/api/src/shared)。Agent REST 和 MCP 共用 [发信与确认流程](apps/api/src/modules/agents/delivery.ts)，各自负责请求解析和响应格式。
+- 有意增删或调整路由顺序时，同步更新 [路由清单](tests/fixtures/api-routes.txt)，运行 `npm test` 校验。运行 `npm run build` 后可通过 `npm run verify:sync-policy-runtime` 在临时库验证生产入口、邮箱权限和 AI 配置隔离。
+
 | 脚本 | 用途 |
 | --- | --- |
 | `npm run dev` | 同时启动前端与后端开发服务（可用 `VITE_PORT` 指定前端端口） |
