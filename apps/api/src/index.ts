@@ -2635,6 +2635,10 @@ router.patch('/api/agent/messages/:id', async (ctx) => {
   const remoteSync = Object.keys(remotePayload).length > 0
     ? await syncRemoteEmailState(id, remotePayload)
     : { ok: true, skipped: true, reason: 'no-remote-state-change' }
+  if (remotePayload.folder) {
+    const current = await prisma.email.findUniqueOrThrow({ where: { id }, select: { folder: true, labelsJson: true, uid: true } })
+    Object.assign(updated, current)
+  }
 
   await auditAgentSuccessLocal(ctx, agent, {
     action: 'agent.message.update',
@@ -7510,6 +7514,8 @@ router.post('/api/emails/mark-all-read', async (ctx) => {
       id: true,
       accountId: true,
       folder: true,
+      remoteFolder: true,
+      uidValidity: true,
       uid: true,
     },
   })
@@ -7889,6 +7895,10 @@ router.patch('/api/emails/:id', async (ctx) => {
   const remoteSync = Object.keys(remotePayload).length
     ? await syncRemoteEmailState(id, remotePayload)
     : { ok: true, skipped: true, reason: 'no-remote-state-change' }
+  if (remotePayload.folder) {
+    const current = await prisma.email.findUniqueOrThrow({ where: { id }, select: { folder: true, labelsJson: true, uid: true } })
+    Object.assign(updated, current)
+  }
 
   await writeAuditLog(ctx, {
     actorType: 'user',
@@ -8768,6 +8778,8 @@ async function updateSystemSettingsLocal(input: unknown) {
     create: { key, value },
     update: { value },
   })))
+  await refreshSystemSettingsCache()
+  startMailScheduler()
   return settings
 }
 
@@ -14338,7 +14350,7 @@ async function applyBatchEmailOperationLocal(ids: string[], action: ReturnType<t
         data: buildBatchEmailUpdate(action),
       })
       const remoteSync = await syncRemoteEmailState(id, buildBatchRemoteEmailUpdate(action, existing.folder))
-      results.push({ id, ok: true, remoteSync })
+      results.push({ id, ok: remoteSync.ok, remoteSync, ...('error' in remoteSync ? { error: remoteSync.error } : {}) })
     } catch (error) {
       results.push({ id, ok: false, error: error instanceof Error ? error.message : 'Batch operation failed' })
     }

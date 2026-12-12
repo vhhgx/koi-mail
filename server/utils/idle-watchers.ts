@@ -1,6 +1,6 @@
 import type { ImapFlow } from 'imapflow'
 import { prisma } from './prisma.js'
-import { createImapClient, isDemoAccount, syncAccount } from './real-mail.js'
+import { createImapClient, isDemoAccount, syncAccount, syncableAccounts } from './real-mail.js'
 import { createApiError } from './route-errors.js'
 import { emitMailEvent } from './mail-events.js'
 
@@ -148,12 +148,8 @@ export async function startAllIdleWatchers() {
 
   const accounts = await prisma.account.findMany({
     where: {
+      ...syncableAccounts,
       idleEnabled: true,
-      syncEnabled: true,
-      status: { in: ['connected', 'error'] },
-      NOT: [
-        { password: 'encrypted-demo-token' },
-      ],
     },
   })
 

@@ -1,3 +1,4 @@
+import { refreshSystemSettingsCache } from '../server/utils/system-settings'
 import { runDueRetryJobs, runRetryJob } from '../server/utils/retry-runner'
 
 const chunks: Buffer[] = []
@@ -5,6 +6,7 @@ const chunks: Buffer[] = []
 process.stdin.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
 process.stdin.on('end', async () => {
   try {
+    await refreshSystemSettingsCache()
     const input = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as {
       operation?: string
       payload?: {

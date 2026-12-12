@@ -681,12 +681,14 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
       // 会与外层命令的未标记响应交错。
       const pendingMessages = []
       for await (const message of fetchSource) {
-        if (!message.uid) continue
+        if (!message.uid || message.uid <= cursorLastUid) continue
         if (pendingMessages.length >= account.syncMaxMessages) break
         pendingMessages.push(message)
       }
 
+      pendingMessages.sort((a, b) => a.uid - b.uid)
       for (const message of pendingMessages) {
+        const identity = { accountId, remoteFolder: folderPath, uidValidity: uidValidity ?? '', uid: message.uid }
         highestSeenUid = Math.max(highestSeenUid, message.uid)
 
         // 超大邮件只登记信封，不做 simpleParser，避免整封原始邮件与附件把内存和数据库打爆。
@@ -694,19 +696,14 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
           const envelope = message.envelope
           const oversizedMessageId = envelope?.messageId || `${account.id}:${message.uid}`
           const alreadyStored = await prisma.email.findFirst({
-            where: {
-              accountId,
-              folder: folderPath,
-              OR: [{ uid: message.uid }, { messageId: oversizedMessageId }],
-            },
+            where: identity,
             select: { id: true },
           })
           if (!alreadyStored) {
             const note = `邮件原始大小 ${Math.round(message.size / 1024 / 1024)} MB，超过同步上限 ${Math.round(MAX_INCOMING_MESSAGE_BYTES / 1024 / 1024)} MB，正文与附件未同步，请到原邮箱查看。`
             await prisma.email.create({
               data: {
-                accountId,
-                uid: message.uid,
+                ...identity,
                 messageId: oversizedMessageId,
                 folder: folderPath,
                 subject: envelope?.subject || '(No subject)',
@@ -731,17 +728,21 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
         // 第二阶段：只对通过大小预检的邮件单独取正文。
         const bodyMessage = await client.fetchOne(String(message.uid), { source: true }, { uid: true })
         if (!bodyMessage || !bodyMessage.source) {
-          continue
+          // A vanished message can be skipped only when a second lookup confirms expunge.
+          const remaining = await client.search({ uid: String(message.uid) }, { uid: true })
+          if (Array.isArray(remaining) && remaining.length === 0) continue
+          throw new Error('IMAP 未返回邮件正文，保留游标等待重试：' + message.uid)
         }
         const parsed = await simpleParser(bodyMessage.source)
         const messageId = parsed.messageId || `${account.id}:${message.uid}`
-        const existing = await prisma.email.findFirst({
-          where: {
-            accountId,
-            folder: folderPath,
-            OR: [{ uid: message.uid }, { messageId }],
-          },
-        })
+        let existing = await prisma.email.findFirst({ where: identity })
+        if (!existing && parsed.messageId) {
+          const pending = await prisma.email.findMany({
+            where: { accountId, folder: folderPath, messageId, uidValidity: { startsWith: 'pending:' } },
+            take: 2,
+          })
+          if (pending.length === 1) existing = pending[0]
+        }
 
         const labels = [folderPath]
         const isRead = hasImapFlag(message.flags, '\\Seen')
@@ -754,8 +755,7 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
         const attachments = prepareIncomingAttachments(parsed.attachments)
         const systemSettings = getCachedSystemSettings()
         const data: Prisma.EmailUncheckedCreateInput = {
-          accountId,
-          uid: message.uid,
+          ...identity,
           messageId,
           inReplyTo: parsed.inReplyTo || null,
           referencesJson: JSON.stringify(normalizeMessageReferences(parsed.references)),
@@ -788,13 +788,13 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
           const updatedEmail = await prisma.email.update({
             where: { id: existing.id },
             data: {
+              ...identity,
               isRead: data.isRead,
               isFlagged: data.isFlagged,
               isDeleted: data.isDeleted,
               inReplyTo: data.inReplyTo,
               referencesJson: data.referencesJson,
               hasAttachment: data.hasAttachment,
-              attachmentsJson: data.attachmentsJson,
               remoteImagesJson: data.remoteImagesJson,
               cidImagesJson: data.cidImagesJson,
               snippet: data.snippet,
@@ -910,16 +910,16 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
   }
 }
 
-export async function syncAllAccounts(mode = 'manual') {
+// Nullable passwords are normal for OAuth. SQL NOT equality alone also drops NULL.
+export const syncableAccounts = {
+  syncEnabled: true,
+  status: { notIn: ['disabled', 'demo'] },
+  OR: [{ password: null }, { password: { not: 'encrypted-demo-token' } }],
+} satisfies Prisma.AccountWhereInput
+
+export async function syncAllAccounts(mode = 'manual', allowedIds?: string[]) {
   const accounts = await prisma.account.findMany({
-    where: {
-      syncEnabled: true,
-      status: { not: 'disabled' },
-      NOT: [
-        { status: 'demo' },
-        { password: 'encrypted-demo-token' },
-      ],
-    },
+    where: { ...syncableAccounts, ...(allowedIds ? { id: { in: allowedIds } } : {}) },
   })
 
   const results = []
@@ -1316,8 +1316,14 @@ export async function syncRemoteEmailState(emailId: string, updates: {
   try {
     client = await createImapClient(email.account)
     await client.connect()
-    const mailboxPath = normalizeMailboxPath(updates.sourceFolder || email.folder)
-    await client.mailboxOpen(mailboxPath)
+    const mailboxPath = normalizeMailboxPath(email.remoteFolder || updates.sourceFolder || email.folder)
+    const opened = await client.mailboxOpen(mailboxPath)
+    if (!email.remoteFolder || String(opened.uidValidity ?? '') !== email.uidValidity) {
+      throw new Error('远端邮件标识待重新同步，已暂停操作')
+    }
+    if (updates.sourceFolder && normalizeMailboxPath(updates.sourceFolder) !== mailboxPath && updates.folder) {
+      throw new Error('邮件来源文件夹已变更，请刷新邮件')
+    }
 
     const uidRange = `${email.uid}`
     const imapClient = client as unknown as {
@@ -1349,7 +1355,27 @@ export async function syncRemoteEmailState(emailId: string, updates: {
     let movedTo: string | undefined
     if (updates.folder && normalizeMailboxPath(updates.folder) !== mailboxPath) {
       movedTo = await resolveMoveTarget(client, updates.folder)
-      await imapClient.messageMove(uidRange, movedTo, { uid: true })
+      const moved = await client.messageMove(uidRange, movedTo, { uid: true })
+      if (!moved) throw new Error('IMAP 移动未完成')
+      const newUid = moved.uidMap?.get(email.uid)
+      const validity = moved.uidValidity == null ? null : String(moved.uidValidity)
+      const pending = { remoteFolder: null, uidValidity: 'pending:' + email.id }
+      const target = { folder: movedTo, labelsJson: JSON.stringify([movedTo]) }
+      // Never reuse a source UID for an unconfirmed destination.
+      await prisma.email.update({
+        where: { id: email.id },
+        data: { ...target, ...pending },
+      })
+      if (newUid && validity) {
+        await prisma.email.update({
+          where: { id: email.id },
+          data: { remoteFolder: movedTo, uid: newUid, uidValidity: validity },
+        }).catch(async error => {
+          if (error?.code !== 'P2002') throw error
+          // Destination sync raced MOVE. Keep the local references but retire the duplicate.
+          await prisma.email.update({ where: { id: email.id }, data: { isDeleted: true } })
+        })
+      }
     }
 
     await safeCloseImapClient(client)
@@ -1359,6 +1385,13 @@ export async function syncRemoteEmailState(emailId: string, updates: {
     await safeCloseImapClient(client)
     client = null
 
+    if (updates.folder && email.remoteFolder && updates.folder !== email.remoteFolder) {
+      // Only revert this optimistic change if a later move has not superseded it.
+      await prisma.email.updateMany({
+        where: { id: email.id, folder: updates.folder, remoteFolder: email.remoteFolder, uid: email.uid, uidValidity: email.uidValidity },
+        data: { folder: email.remoteFolder, labelsJson: JSON.stringify([email.remoteFolder]) },
+      })
+    }
     const message = error instanceof Error ? error.message : 'Remote state sync failed'
     await prisma.syncLog.create({
       data: {
@@ -1395,8 +1428,9 @@ export async function syncRemoteEmailState(emailId: string, updates: {
 }
 
 export async function markEmailsReadRemoteBatch(
-  entries: Array<{ accountId: string; folder: string; uid: number }>,
+  entries: Array<{ accountId: string; folder: string; uid: number; remoteFolder?: string | null; uidValidity?: string }>,
 ) {
+  const unconfirmed = new Set<string>()
   const byAccount = new Map<string, Map<string, number[]>>()
   for (const entry of entries) {
     if (!entry.uid || entry.uid <= 0) continue
@@ -1405,7 +1439,11 @@ export async function markEmailsReadRemoteBatch(
       folderMap = new Map()
       byAccount.set(entry.accountId, folderMap)
     }
-    const normalizedFolder = normalizeMailboxPath(entry.folder)
+    if (!entry.remoteFolder || !entry.uidValidity) {
+      unconfirmed.add(entry.accountId)
+      continue
+    }
+    const normalizedFolder = JSON.stringify([normalizeMailboxPath(entry.remoteFolder), entry.uidValidity])
     const uids = folderMap.get(normalizedFolder) ?? []
     uids.push(entry.uid)
     folderMap.set(normalizedFolder, uids)
@@ -1420,6 +1458,11 @@ export async function markEmailsReadRemoteBatch(
       continue
     }
 
+    if (unconfirmed.has(accountId)) {
+      errors.push({ accountId, email: account.email, error: '有邮件的远端标识待同步，请同步后再批量标记' })
+      continue
+    }
+
     let client: ImapFlow | null = null
     try {
       client = await createImapClient(account)
@@ -1428,10 +1471,12 @@ export async function markEmailsReadRemoteBatch(
         messageFlagsAdd: (range: string, flags: string[], options: { uid: boolean }) => Promise<unknown>
       }
 
-      for (const [folder, rawUids] of folderMap.entries()) {
+      for (const [key, rawUids] of folderMap.entries()) {
+        const [folder, validity] = JSON.parse(key) as [string, string]
         const uniqueUids = [...new Set(rawUids)].sort((a, b) => a - b)
         if (!uniqueUids.length) continue
-        await client.mailboxOpen(folder)
+        const mailbox = await client.mailboxOpen(folder)
+        if (String(mailbox.uidValidity) !== validity) throw new Error('文件夹 UIDVALIDITY 已变更，请重新同步')
         const chunkSize = 200
         for (let i = 0; i < uniqueUids.length; i += chunkSize) {
           const chunk = uniqueUids.slice(i, i + chunkSize)
