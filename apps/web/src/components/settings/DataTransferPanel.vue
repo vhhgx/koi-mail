@@ -173,7 +173,7 @@ async function onSelectImportFile(event: Event) {
   try {
     const text = await file.text()
     const parsed = JSON.parse(text) as Record<string, unknown>
-    if (!parsed || typeof parsed !== 'object' || parsed.app !== 'koi-mail') {
+    if (!parsed || typeof parsed !== 'object' || !['koi-mail', 'lumina-mail'].includes(String(parsed.app))) {
       throw new Error('不是有效的 Koi Mail 备份文件')
     }
     importFileName.value = file.name

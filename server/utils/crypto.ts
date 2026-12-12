@@ -17,14 +17,14 @@ export function isMailSecretConfigured() {
   return secret.length >= MIN_PRODUCTION_SECRET_LENGTH
 }
 
-export function getMailSecretFingerprint() {
+export function getMailSecretFingerprint(namespace: 'lumina' | 'koi' = 'koi') {
   const secret = process.env.MAIL_SECRET?.trim() || ''
   if (!secret) {
     return null
   }
 
   return createHash('sha256')
-    .update(`koi-mail-secret-fingerprint:v1:${secret}`)
+    .update(`${namespace}-mail-secret-fingerprint:v1:${secret}`)
     .digest('hex')
 }
 

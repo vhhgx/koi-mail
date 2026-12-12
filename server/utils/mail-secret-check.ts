@@ -48,6 +48,16 @@ export async function assertMailSecretConsistency() {
     }
   }
 
+  // The old branded fingerprint used the same underlying encryption key.
+  if (existing.value === getMailSecretFingerprint('lumina')) {
+    await prisma.systemSetting.updateMany({
+      where: { key: MAIL_SECRET_FINGERPRINT_KEY, value: existing.value },
+      data: { value: fingerprint },
+    })
+    await auditSecretCheck('migrated', 'Legacy fingerprint migrated', encryptedCredentialCount)
+    return { status: 'ok' as const, encryptedCredentialCount }
+  }
+
   if (existing.value !== fingerprint) {
     const message = 'MAIL_SECRET fingerprint mismatch; encrypted mailbox credentials may be unreadable'
     await auditSecretCheck('mismatch', message, encryptedCredentialCount)

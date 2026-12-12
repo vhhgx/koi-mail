@@ -447,8 +447,8 @@ export async function importUserData(params: {
     throw new Error('导入文件格式无效，必须是 JSON 对象')
   }
   const raw = params.payload as Partial<ExportedBackupPayload>
-  if (raw.app !== 'koi-mail' || raw.schemaVersion !== DATA_EXPORT_SCHEMA_VERSION || !raw.data || typeof raw.data !== 'object') {
-    throw new Error('不支持的备份文件格式或版本（仅支持 Koi Mail v1 备份）')
+  if (!['koi-mail', 'lumina-mail'].includes(raw.app ?? '') || raw.schemaVersion !== DATA_EXPORT_SCHEMA_VERSION || !raw.data || typeof raw.data !== 'object') {
+    throw new Error('不支持的备份文件格式或版本（仅支持 Koi Mail / Lumina Mail v1 备份）')
   }
 
   const isAdmin = params.user.role === 'admin'

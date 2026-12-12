@@ -31,4 +31,4 @@ RUN mkdir -p /data/attachments \
 USER node
 EXPOSE 3000
 VOLUME ["/data"]
-CMD ["sh", "-c", "touch /data/koi.db && npm run db:migrate:deploy && npm run start"]
+CMD ["sh", "-c", "npm run db:migrate:deploy && npm run start"]
