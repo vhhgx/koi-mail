@@ -68,7 +68,7 @@ export type AttachmentSummary = {
   }>
 }
 
-type ScanResult = {
+export type ScanResult = {
   scanStatus: 'clean' | 'infected' | 'skipped'
   scanVerdict: string
   scanDetail: string | null
@@ -81,7 +81,7 @@ type PreviewMetadata = {
   previewError: string | null
 }
 
-type ClamAvConfig = {
+export type ClamAvConfig = {
   host: string
   port: number
   timeoutMs: number
@@ -572,12 +572,12 @@ export function inspectAttachmentPreview(filename: string, contentType: string, 
   return { pdfPageCount: null, previewStatus: 'error', previewError: '无法解析 PDF 页数，仍可下载原文件' }
 }
 
-function isPdfAttachment(filename: string, contentType: string) {
+export function isPdfAttachment(filename: string, contentType: string) {
   return contentType.toLowerCase().split(';')[0].trim() === 'application/pdf'
     || filename.toLowerCase().endsWith('.pdf')
 }
 
-function extractPdfPageCount(content: Buffer) {
+export function extractPdfPageCount(content: Buffer) {
   const head = content.subarray(0, Math.min(content.length, 1024)).toString('latin1')
   if (!head.includes('%PDF-')) return 0
 
@@ -749,7 +749,7 @@ function getClamAvConfig(env: NodeJS.ProcessEnv): ClamAvConfig | null {
   }
 }
 
-function scanAttachmentWithClamAv(content: Buffer, config: ClamAvConfig): Promise<ScanResult> {
+export function scanAttachmentWithClamAv(content: Buffer, config: ClamAvConfig): Promise<ScanResult> {
   return new Promise((resolve, reject) => {
     const socket = createConnection({ host: config.host, port: config.port })
     const timer = setTimeout(() => {

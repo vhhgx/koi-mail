@@ -21,13 +21,13 @@ assertIncludes(api, 'function inspectAttachmentPreviewLocal', 'pdf preview metad
 assertIncludes(api, 'pdfPageCount: typeof attachment.pdfPageCount ===', 'pdf metadata mapping')
 
 assertIncludes(api, "router.post('/api/send'", 'send route')
-assertIncludes(api, 'const uploadedAttachmentIds = normalizeAttachmentIdsLocal(body.draftAttachmentIds ?? [])', 'send accepts uploaded attachment ids')
+assertIncludes(api, 'const uploadedAttachmentIds = normalizeAttachmentIds(body.draftAttachmentIds ?? [])', 'send accepts uploaded attachment ids')
 assertIncludes(api, 'const uploadedAttachments = await getOutgoingAttachmentsByIdsLocal(message.accountId, uploadedAttachmentIds)', 'send loads uploaded attachments')
 assertIncludes(api, '...uploadedAttachments', 'send merges uploaded attachments')
-assertIncludes(api, 'assertOutgoingAttachmentLimitsLocal(outgoingMessage.attachments)', 'send enforces attachment limits')
-assertIncludes(api, '...summarizeOutgoingAttachmentsLocal(outgoingMessage.attachments)', 'send audit includes attachment summary')
+assertIncludes(api, 'assertOutgoingAttachmentLimits(outgoingMessage.attachments)', 'send enforces attachment limits')
+assertIncludes(api, '...summarizeOutgoingAttachments(outgoingMessage.attachments)', 'send audit includes attachment summary')
 assertIncludes(api, 'messages: await serializeSentMessages(messages)', 'sent list returns serialized attachments')
-assertIncludes(api, 'function summarizeOutgoingAttachmentsLocal(attachments: OutgoingAttachment[])', 'attachment send audit helper')
+assertIncludes(readFileSync('server/utils/attachments.ts', 'utf8'), 'export function summarizeOutgoingAttachments(attachments: OutgoingAttachment[])', 'attachment send audit helper')
 
 assertIncludes(compose, "new XMLHttpRequest()", 'real upload progress transport')
 assertIncludes(compose, "request.upload.addEventListener('progress'", 'upload progress handler')

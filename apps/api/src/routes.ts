@@ -10,7 +10,6 @@ import {
   asRecord,
   deserializeStringArray,
   getRequestIp,
-  normalizeBodyLimit,
   normalizeOptionalId,
   normalizeOptionalPlainText,
   normalizeOptionalQueryString,
@@ -22,12 +21,17 @@ import {
   readBearerToken,
 } from './shared/request.js'
 import {
-  buildSentMessageWhere,
-  normalizeSentMessageFilters,
-  sentMessageInclude,
-  serializeSentMessage,
-  serializeSentMessages,
-} from '../../../server/utils/sent-messages.js'
+  assertOutgoingAttachmentLimits,
+  normalizeAttachmentIds,
+  readStoredAttachmentContent,
+  summarizeOutgoingAttachments,
+} from '../../../server/utils/attachments.js'
+import {
+  attachDraftAttachmentIdsLocal,
+  createUploadedDraftAttachmentLocal,
+  getOutgoingAttachmentsByIdsLocal,
+  replaceDraftAttachmentsLocal,
+} from './modules/attachments/drafts.js'
 import {
   createHttpError,
   getUnknownErrorMessage,
@@ -40,28 +44,25 @@ import {
   normalizeForwardedMessagePayload,
 } from '../../../server/utils/agent-dedicated-forwarding.js'
 import {
-  prepareSentAttachmentRecords,
-  readAttachmentContentById,
-  readStoredAttachmentContent,
-} from '../../../server/utils/attachments.js'
-import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_DOWNLOAD_BYTES } from './modules/attachments/limits.js'
+  normalizeAddressList,
+  normalizeHeaderString,
+  normalizeOptionalMessageString,
+  normalizeRequiredString,
+} from './modules/compose/fields.js'
 import { Prisma } from '@prisma/client'
+import { assertAttachmentDownloadAllowed, mapAttachmentRecord } from './modules/attachments/serializer.js'
 import { assertMailboxAccess, getAuthorizedAccountIds, mailboxScope } from '../../../server/utils/auth.js'
-import { buildAuditActionFilter, visibleAuditScope } from './shared/audit-scope.js'
-import { buildStoredZip, type StoredZipEntry, uniqueZipEntryName } from '../../../server/utils/zip.js'
-import { createConnection } from 'node:net'
+import { assertWritableAccount, normalizeDraftCreatePayload } from './modules/compose/validation.js'
+import { buildContentDisposition, formatBytes } from './modules/attachments/files.js'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { findNewRecipientDomains } from '../../../server/utils/recipient-risk.js'
-import { formatBytes } from './modules/attachments/files.js'
 import { getKoaRequestOrigin } from './shared/origin.js'
 import { getSystemSettings } from '../../../server/utils/system-settings.js'
 import { getSystemSettingsLocal } from './shared/settings.js'
-import { isInvoiceAttachment } from './modules/emails/analysis.js'
 import { labelsForMailboxFolder } from './modules/emails/folder-labels.js'
-import { mapAttachmentRecord } from './modules/attachments/serializer.js'
 import { mapEmailRecord } from './modules/emails/serializer.js'
-import { normalizeMessageListQuery } from './modules/emails/validation.js'
-import { normalizeRequiredString } from './modules/compose/fields.js'
+import { normalizeMessageIdHeaderLocal, normalizeMessageReferencesLocal } from './modules/compose/headers.js'
+import { normalizeOutgoingAttachmentsLocal } from './modules/attachments/validation.js'
 import { prisma } from '../../../server/utils/prisma.js'
 import { registerAccountsDiagnostics } from './modules/accounts/diagnostics.js'
 import { registerAccountsHealth } from './modules/accounts/health.js'
@@ -80,7 +81,17 @@ import { registerAiEmail } from './modules/ai/email.js'
 import { registerAiExtract } from './modules/ai/extract.js'
 import { registerAiModels } from './modules/ai/models.js'
 import { registerAiWrite } from './modules/ai/write.js'
+import { registerAttachmentsAdmin } from './modules/attachments/admin.js'
+import { registerAttachmentsDownload } from './modules/attachments/download.js'
+import { registerAttachmentsInvoices } from './modules/attachments/invoices.js'
+import { registerAttachmentsList } from './modules/attachments/list.js'
+import { registerAttachmentsUpload } from './modules/attachments/upload.js'
 import { registerAuthRoutes } from './modules/auth/routes.js'
+import { registerComposeDrafts } from './modules/compose/drafts.js'
+import { registerComposeFollowUps } from './modules/compose/follow-ups.js'
+import { registerComposeRetries } from './modules/compose/retries.js'
+import { registerComposeSend } from './modules/compose/send.js'
+import { registerComposeSent } from './modules/compose/sent.js'
 import { registerContactsAdmin } from './modules/contacts/admin.js'
 import { registerContactsHub } from './modules/contacts/hub.js'
 import { registerContactsPolicy } from './modules/contacts/policy.js'
@@ -106,13 +117,10 @@ import { registerTasksToday } from './modules/tasks/today.js'
 import { registerTemplatesRoutes } from './modules/templates/routes.js'
 import { requireAccountPermission } from './shared/permissions.js'
 import { requireAdmin, requireUser, type AuthUser } from './shared/session.js'
-import { runAttachmentRetentionCleanup } from '../../../server/utils/attachment-retention.js'
-import { runRetryBridge } from './bridges/retry.js'
-import { runRetrySentBridge, runSendBridge } from './bridges/send.js'
-import { sanitizeEmailHtml } from '../../../server/utils/html-sanitizer.js'
+import { runSendBridge } from './bridges/send.js'
 import { serializeAccount } from './modules/accounts/serializer.js'
 import { syncRemoteEmailState } from '../../../server/utils/real-mail.js'
-import { upload } from './middleware/upload.js'
+import { visibleAuditScope } from './shared/audit-scope.js'
 import { writeAuditLog } from './shared/audit.js'
 
 export function createRouter() {
@@ -672,235 +680,9 @@ export function createRouter() {
 
   registerAdminSettings(router)
 
-  router.get('/api/admin/retry-jobs', async (ctx) => {
-    const user = await requireUser(ctx)
-    const status = normalizeQueryString(ctx.query.status) ?? 'pending'
-    const type = normalizeQueryString(ctx.query.type)
-    const accountId = normalizeQueryString(ctx.query.accountId)
-    const limit = normalizeQueryLimit(ctx.query.limit, 100, 200)
-    const allJobs = await listRetryJobsLocal({ status, type, accountId, limit })
-    let jobs = allJobs
-    {
-      const allowedIds = new Set(await getAuthorizedAccountIds(user, 'canRead') ?? [])
-      jobs = allJobs.filter((job) => Boolean(job.accountId && allowedIds.has(job.accountId)))
-    }
+  registerComposeRetries(router)
 
-    await writeAuditLog(ctx, {
-      actorType: 'user',
-      actorId: user.id,
-      actorEmail: user.email,
-      action: 'admin.retryJob.list',
-      targetType: 'retryJob',
-      metadata: { status, type, accountId, limit, count: jobs.length },
-    })
-
-    ctx.body = { jobs }
-  })
-
-  router.post('/api/admin/retry-jobs/:id/run', async (ctx) => {
-    const user = await requireUser(ctx)
-    const id = String(ctx.params.id || '')
-    if (!id) throw createHttpError(400, 'Retry job id is required', 'RETRY_JOB_ID_REQUIRED')
-    const job = await prisma.retryJob.findUnique({ where: { id }, select: { accountId: true, type: true } })
-    if (!job?.accountId) throw createHttpError(404, '重试任务不存在', 'RETRY_JOB_NOT_FOUND')
-    await assertMailboxAccess(user, job.accountId, ['mail.send', 'mail.appendSent'].includes(job.type) ? 'canSend' : 'canWrite')
-    ctx.body = await runRetryBridge('run-one', { id, actorId: user.id, actorEmail: user.email })
-  })
-
-  router.post('/api/admin/retry-jobs/run-due', async (ctx) => {
-    const user = await requireUser(ctx)
-    const body = asOptionalRecord(ctx.request.body)
-    const limit = normalizeBodyLimit(body.limit, 10, 50)
-    const [write, send] = await Promise.all([getAuthorizedAccountIds(user, 'canWrite'), getAuthorizedAccountIds(user, 'canSend')])
-    const sendTypes = ['mail.send', 'mail.appendSent']
-    const dueJobs = await prisma.retryJob.findMany({
-      where: { status: 'pending', nextRunAt: { lte: new Date() }, OR: [
-        { type: { in: sendTypes }, accountId: { in: send } },
-        { type: { notIn: sendTypes }, accountId: { in: write } },
-      ] },
-      orderBy: { nextRunAt: 'asc' }, take: limit, select: { id: true },
-    })
-    const results = []
-    for (const job of dueJobs) {
-      results.push(await runRetryBridge('run-one', { id: job.id, actorId: user.id, actorEmail: user.email }))
-    }
-    const result = { results }
-    await writeAuditLog(ctx, {
-      actorType: 'user',
-      actorId: user.id,
-      actorEmail: user.email,
-      action: 'admin.retryJob.runDue',
-      targetType: 'retryJob',
-      metadata: {
-        limit,
-        successCount: Array.isArray((result as any).results) ? (result as any).results.filter((item: any) => item.ok).length : undefined,
-        failureCount: Array.isArray((result as any).results) ? (result as any).results.filter((item: any) => !item.ok).length : undefined,
-      },
-    })
-    ctx.body = result
-  })
-
-  router.post('/api/admin/attachments/cleanup', async (ctx) => {
-    const admin = await requireAdmin(ctx)
-    const body = asOptionalRecord(ctx.request.body)
-    const dryRun = body.dryRun !== false
-    const result = await runAttachmentRetentionCleanupLocal({ dryRun })
-
-    await writeAuditLog(ctx, {
-      actorType: 'user',
-      actorId: admin.id,
-      actorEmail: admin.email,
-      action: dryRun ? 'admin.attachments.cleanup.preview' : 'admin.attachments.cleanup',
-      targetType: 'mailAttachment',
-      metadata: result,
-    })
-
-    ctx.body = { result }
-  })
-
-  router.post('/api/admin/attachments/cleanup-report', async (ctx) => {
-    const admin = await requireAdmin(ctx)
-    const body = asOptionalRecord(ctx.request.body)
-    const dryRun = body.dryRun !== false
-    const result = await runAttachmentRetentionCleanupLocal({ dryRun })
-    const report = buildAttachmentCleanupReportLocal(result)
-
-    await writeAuditLog(ctx, {
-      actorType: 'user',
-      actorId: admin.id,
-      actorEmail: admin.email,
-      action: dryRun ? 'admin.attachments.cleanup.report.preview' : 'admin.attachments.cleanup.report',
-      targetType: 'mailAttachment',
-      metadata: report,
-    })
-
-    ctx.set('Content-Type', 'application/json; charset=utf-8')
-    ctx.set('Content-Disposition', `attachment; filename="${report.filename}"`)
-    ctx.body = JSON.stringify(report, null, 2)
-  })
-
-  router.get('/api/admin/attachments/summary', async (ctx) => {
-    const admin = await requireAdmin(ctx)
-    const account = mailboxScope(admin)
-    const downloads = { ...buildAuditActionFilter(null, 'attachment_downloads'), AND: [await visibleAuditScope(ctx)] }
-    const [
-      total,
-      stored,
-      pdf,
-      infected,
-      skipped,
-      pending,
-      failed,
-      contentUnavailable,
-      unscanned,
-      bySource,
-      byScanStatus,
-      byScanVerdict,
-      sizeAggregate,
-      downloadCount,
-      recentDownloads,
-    ] = await Promise.all([
-      prisma.mailAttachment.count({ where: { account } }),
-      prisma.mailAttachment.count({ where: { account, OR: [{ content: { not: null } }, { contentPath: { not: null } }] } }),
-      prisma.mailAttachment.count({ where: { account, contentType: 'application/pdf' } }),
-      prisma.mailAttachment.count({ where: { account, scanStatus: 'infected' } }),
-      prisma.mailAttachment.count({ where: { account, scanStatus: 'skipped' } }),
-      prisma.mailAttachment.count({ where: { account, scanStatus: 'pending' } }),
-      prisma.mailAttachment.count({ where: { account, scanVerdict: 'external_scan_failed' } }),
-      prisma.mailAttachment.count({ where: { account, scanVerdict: 'content_unavailable' } }),
-      prisma.mailAttachment.count({ where: { account, scannedAt: null } }),
-      prisma.mailAttachment.groupBy({
-        where: { account },
-        by: ['source'],
-        _count: { _all: true },
-        _sum: { size: true },
-      }),
-      prisma.mailAttachment.groupBy({
-        where: { account },
-        by: ['scanStatus'],
-        _count: { _all: true },
-        _sum: { size: true },
-      }),
-      prisma.mailAttachment.groupBy({
-        by: ['scanVerdict'],
-        where: { account, scanVerdict: { not: null } },
-        _count: { _all: true },
-        _sum: { size: true },
-      }),
-      prisma.mailAttachment.aggregate({ where: { account }, _sum: { size: true } }),
-      prisma.auditLog.count({ where: downloads }),
-      prisma.auditLog.findMany({
-        where: downloads,
-        orderBy: { createdAt: 'desc' },
-        take: 8,
-      }),
-    ])
-
-    ctx.body = {
-      summary: {
-        total,
-        stored,
-        pdf,
-        infected,
-        skipped,
-        pending,
-        failed,
-        contentUnavailable,
-        unscanned,
-        totalBytes: sizeAggregate._sum.size ?? 0,
-        downloadCount,
-      },
-      scanner: await buildAttachmentScannerStatusLocal(),
-      bySource: bySource.map((item) => ({
-        source: item.source,
-        count: item._count._all,
-        bytes: item._sum.size ?? 0,
-      })),
-      byScanStatus: byScanStatus.map((item) => ({
-        status: item.scanStatus,
-        count: item._count._all,
-        bytes: item._sum.size ?? 0,
-      })),
-      byScanVerdict: byScanVerdict.map((item) => ({
-        verdict: item.scanVerdict,
-        count: item._count._all,
-        bytes: item._sum.size ?? 0,
-      })),
-      recentDownloads: recentDownloads.map((log) => ({
-        id: log.id,
-        action: log.action,
-        actorEmail: log.actorEmail,
-        accountId: log.accountId,
-        status: log.status,
-        errorSummary: log.errorSummary,
-        createdAt: log.createdAt,
-        metadata: parseJsonObject(log.metadataJson),
-      })),
-    }
-  })
-
-  router.post('/api/admin/attachments/rescan', async (ctx) => {
-    const admin = await requireAdmin(ctx)
-    const body = asOptionalRecord(ctx.request.body)
-    const input = normalizeAdminAttachmentRescanPayload(body)
-    const result = await runAdminAttachmentRescanLocal(input)
-
-    await writeAuditLog(ctx, {
-      actorType: 'user',
-      actorId: admin.id,
-      actorEmail: admin.email,
-      action: 'admin.attachments.rescan',
-      targetType: 'mailAttachment',
-      metadata: {
-        ...input,
-        scanned: result.scanned,
-        failed: result.failed,
-        skipped: result.skipped,
-      },
-    })
-
-    ctx.body = { result }
-  })
+  registerAttachmentsAdmin(router)
 
   registerAccountsHealth(router)
 
@@ -1394,7 +1176,7 @@ export function createRouter() {
       include: { attachments: true },
     })
     await replaceDraftAttachmentsLocal(draft.id, draft.accountId, attachments)
-    const uploadedAttachmentIds = normalizeAttachmentIdsLocal(body.draftAttachmentIds ?? [])
+    const uploadedAttachmentIds = normalizeAttachmentIds(body.draftAttachmentIds ?? [])
     if (uploadedAttachmentIds.length) {
       await attachDraftAttachmentIdsLocal(draft.id, draft.accountId, uploadedAttachmentIds)
     }
@@ -1447,7 +1229,7 @@ export function createRouter() {
             subject: payload.subject,
             fromName: payload.fromName ?? null,
             bodyType: getAgentSendBodyType(payload),
-            ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+            ...summarizeOutgoingAttachments(payload.attachments),
             sendResult: result,
           },
         })
@@ -1473,7 +1255,7 @@ export function createRouter() {
             subject: payload.subject,
             fromName: payload.fromName ?? null,
             bodyType: getAgentSendBodyType(payload),
-            ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+            ...summarizeOutgoingAttachments(payload.attachments),
           },
         })
         throw error
@@ -1484,13 +1266,13 @@ export function createRouter() {
     const accountResolution = await resolveAgentAccountForActionLocal(ctx, agent, input.accountId, 'canSend')
     const payload = normalizeAgentExecutableSendPayload({ ...input, accountId: accountResolution.accountId })
     await assertWritableAccount(accountResolution.accountId)
-    const uploadedAttachmentIds = normalizeAttachmentIdsLocal(body.draftAttachmentIds ?? [])
+    const uploadedAttachmentIds = normalizeAttachmentIds(body.draftAttachmentIds ?? [])
     if (uploadedAttachmentIds.length) {
       payload.attachments = [
         ...await getOutgoingAttachmentsByIdsLocal(payload.accountId, uploadedAttachmentIds),
         ...payload.attachments,
       ]
-      assertOutgoingAttachmentLimitsLocal(payload.attachments)
+      assertOutgoingAttachmentLimits(payload.attachments)
     }
 
     const settings = await getSystemSettingsLocal()
@@ -1521,7 +1303,7 @@ export function createRouter() {
           fromName: payload.fromName ?? null,
           bodyType: getAgentSendBodyType(payload),
           newRecipientDomains,
-          ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+          ...summarizeOutgoingAttachments(payload.attachments),
         },
       })
       ctx.body = { ok: false, requiresConfirmation: true, operation: serializeAgentOperation(operation), accountResolution }
@@ -1541,7 +1323,7 @@ export function createRouter() {
           subject: payload.subject,
           fromName: payload.fromName ?? null,
           bodyType: getAgentSendBodyType(payload),
-          ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+          ...summarizeOutgoingAttachments(payload.attachments),
           sendResult: result,
         },
       })
@@ -1563,7 +1345,7 @@ export function createRouter() {
           subject: payload.subject,
           fromName: payload.fromName ?? null,
           bodyType: getAgentSendBodyType(payload),
-          ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+          ...summarizeOutgoingAttachments(payload.attachments),
         },
       })
       throw error
@@ -1611,7 +1393,7 @@ export function createRouter() {
             subject: payload.subject,
             fromName: payload.fromName ?? null,
             bodyType: getAgentSendBodyType(payload),
-            ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+            ...summarizeOutgoingAttachments(payload.attachments),
             sendResult: result,
           },
         })
@@ -1639,7 +1421,7 @@ export function createRouter() {
             subject: payload.subject,
             fromName: payload.fromName ?? null,
             bodyType: getAgentSendBodyType(payload),
-            ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+            ...summarizeOutgoingAttachments(payload.attachments),
           },
         })
         throw error
@@ -1658,13 +1440,13 @@ export function createRouter() {
       inReplyTo: source.messageId,
       references,
     })
-    const uploadedAttachmentIds = normalizeAttachmentIdsLocal(body.draftAttachmentIds ?? [])
+    const uploadedAttachmentIds = normalizeAttachmentIds(body.draftAttachmentIds ?? [])
     if (uploadedAttachmentIds.length) {
       payload.attachments = [
         ...await getOutgoingAttachmentsByIdsLocal(payload.accountId, uploadedAttachmentIds),
         ...payload.attachments,
       ]
-      assertOutgoingAttachmentLimitsLocal(payload.attachments)
+      assertOutgoingAttachmentLimits(payload.attachments)
     }
 
     const settings = await getSystemSettingsLocal()
@@ -1698,7 +1480,7 @@ export function createRouter() {
           fromName: payload.fromName ?? null,
           bodyType: getAgentSendBodyType(payload),
           newRecipientDomains,
-          ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+          ...summarizeOutgoingAttachments(payload.attachments),
         },
       })
       ctx.body = { ok: false, requiresConfirmation: true, operation: serializeAgentOperation(operation), accountResolution }
@@ -1720,7 +1502,7 @@ export function createRouter() {
           subject: payload.subject,
           fromName: payload.fromName ?? null,
           bodyType: getAgentSendBodyType(payload),
-          ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+          ...summarizeOutgoingAttachments(payload.attachments),
           sendResult: result,
         },
       })
@@ -1746,7 +1528,7 @@ export function createRouter() {
           subject: payload.subject,
           fromName: payload.fromName ?? null,
           bodyType: getAgentSendBodyType(payload),
-          ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+          ...summarizeOutgoingAttachments(payload.attachments),
         },
       })
       throw error
@@ -1960,360 +1742,11 @@ export function createRouter() {
 
   registerSyncRoutes(router)
 
-  router.post('/api/send', async (ctx) => {
-    const body = asRecord(ctx.request.body)
-    const message = normalizeSendPayload(body)
-    const user = await requireAccountPermission(ctx, message.accountId, 'canSend')
+  registerComposeSend(router)
 
-    try {
-      const uploadedAttachmentIds = normalizeAttachmentIdsLocal(body.draftAttachmentIds ?? [])
-      const uploadedAttachments = await getOutgoingAttachmentsByIdsLocal(message.accountId, uploadedAttachmentIds)
-      const outgoingMessage = {
-        ...message,
-        attachments: [
-          ...message.attachments,
-          ...uploadedAttachments,
-        ],
-      }
-      assertOutgoingAttachmentLimitsLocal(outgoingMessage.attachments)
+  registerComposeSent(router)
 
-      const scheduledAtRaw = typeof body.scheduledAt === 'string' && body.scheduledAt.trim() ? new Date(body.scheduledAt) : null
-      const scheduledAt = scheduledAtRaw && Number.isFinite(scheduledAtRaw.getTime()) && scheduledAtRaw.getTime() > Date.now() + 10_000
-        ? scheduledAtRaw
-        : null
-      if (body.scheduledAt != null && !scheduledAt) {
-        throw createHttpError(400, '定时时间无效或已过期，请重新选择发送时间', 'SCHEDULE_INVALID')
-      }
-      const followUpAtRaw = typeof body.followUpAt === 'string' && body.followUpAt.trim() ? new Date(body.followUpAt) : null
-      const followUpAt = followUpAtRaw && Number.isFinite(followUpAtRaw.getTime()) ? followUpAtRaw : null
-
-      if (scheduledAt) {
-        // 附件与定时记录必须同一次写入：草稿随后会被删除，分开写一旦中途失败附件就丢了。
-        const attachmentRecords = await prepareSentAttachmentRecords(message.accountId, outgoingMessage.attachments)
-        const scheduled = await prisma.sentMessage.create({
-          data: {
-            accountId: message.accountId,
-            to: message.to ?? '',
-            cc: message.cc || null,
-            bcc: message.bcc || null,
-            subject: message.subject,
-            bodyText: message.bodyText || null,
-            bodyHtml: message.bodyHtml || null,
-            status: 'scheduled',
-            scheduledAt,
-            scheduledByUserId: user.id,
-            senderUserId: user.id,
-            inReplyTo: message.inReplyTo,
-            referencesJson: JSON.stringify(message.references ?? []),
-            followUpDelayMs: followUpAt ? Math.max(0, followUpAt.getTime() - Date.now()) : null,
-            ...(attachmentRecords.length ? { attachments: { create: attachmentRecords } } : {}),
-          },
-        })
-        await writeAuditLog(ctx, {
-          actorType: 'user',
-          actorId: user.id,
-          actorEmail: user.email,
-          action: 'mail.send.scheduled',
-          targetType: 'sentMessage',
-          targetId: scheduled.id,
-          accountId: message.accountId,
-          metadata: {
-            to: message.to,
-            cc: message.cc,
-            bcc: message.bcc,
-            subject: message.subject,
-            scheduledAt: scheduledAt.toISOString(),
-            ...summarizeOutgoingAttachmentsLocal(outgoingMessage.attachments),
-          },
-        })
-        ctx.body = { ok: true, scheduled: true, sentMessage: scheduled }
-        return
-      }
-
-      const result = await runSendBridge({ ...outgoingMessage, senderUserId: user.id, followUpDelayMs: followUpAt ? Math.max(0, followUpAt.getTime() - Date.now()) : undefined })
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorId: user.id,
-        actorEmail: user.email,
-        action: 'mail.send.success',
-        accountId: message.accountId,
-        targetType: 'sentMessage',
-        targetId: typeof result === 'object' && result && 'messageId' in result && typeof result.messageId === 'string'
-          ? result.messageId
-          : null,
-        metadata: {
-          to: message.to,
-          cc: message.cc,
-          bcc: message.bcc,
-          subject: message.subject,
-          ...summarizeOutgoingAttachmentsLocal(outgoingMessage.attachments),
-        },
-      })
-      ctx.body = result
-    } catch (error) {
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorId: user.id,
-        actorEmail: user.email,
-        action: 'mail.send.failure',
-        accountId: message.accountId,
-        status: 'failure',
-        errorSummary: error instanceof Error ? error.message : '发信失败',
-        metadata: {
-          to: message.to,
-          subject: message.subject,
-          attachmentCount: message.attachments.length,
-        },
-      })
-      throw error
-    }
-  })
-
-  router.get('/api/sent', async (ctx) => {
-    const user = await requireUser(ctx)
-    const query = normalizeSentMessageFilters(ctx.query)
-    const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canSend')
-
-    if (query.accountId) {
-      await requireAccountPermission(ctx, query.accountId, 'canSend')
-    } else if (authorizedAccountIds && !authorizedAccountIds.length) {
-      ctx.body = { messages: [] }
-      return
-    }
-
-    const messages = await prisma.sentMessage.findMany({
-      where: buildSentMessageWhere(query, authorizedAccountIds),
-      orderBy: { sentAt: 'desc' },
-      take: query.take,
-      include: sentMessageInclude,
-    })
-
-    ctx.body = {
-      messages: await serializeSentMessages(messages),
-    }
-  })
-
-  router.post('/api/sent/:id/retry', async (ctx) => {
-    const id = String(ctx.params.id || '')
-    if (!id) {
-      throw createHttpError(400, '已发送邮件 ID 不能为空', 'SENT_MESSAGE_ID_REQUIRED')
-    }
-
-    const message = await prisma.sentMessage.findUnique({
-      where: { id },
-      select: { accountId: true },
-    })
-    if (!message) {
-      throw createHttpError(404, '已发送邮件不存在', 'SENT_MESSAGE_NOT_FOUND')
-    }
-    const user = await requireAccountPermission(ctx, message.accountId, 'canSend')
-
-    try {
-      const result = await runRetrySentBridge(id)
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorId: user.id,
-        actorEmail: user.email,
-        action: 'mail.retry.success',
-        targetType: 'sentMessage',
-        targetId: id,
-        accountId: message.accountId,
-      })
-      const updatedMessage = await prisma.sentMessage.findUniqueOrThrow({
-        where: { id },
-        include: sentMessageInclude,
-      })
-      ctx.body = {
-        message: await serializeSentMessage(updatedMessage),
-        result,
-      }
-    } catch (error) {
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorId: user.id,
-        actorEmail: user.email,
-        action: 'mail.retry.failure',
-        targetType: 'sentMessage',
-        targetId: id,
-        accountId: message.accountId,
-        status: 'failure',
-        errorSummary: error instanceof Error ? error.message : '重试发送失败',
-      })
-      throw error
-    }
-  })
-
-  router.get('/api/drafts', async (ctx) => {
-    const user = await requireUser(ctx)
-    const query = normalizeMessageListQuery(ctx.query)
-    const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canSend')
-
-    if (query.accountId) {
-      await requireAccountPermission(ctx, query.accountId, 'canSend')
-    } else if (authorizedAccountIds && !authorizedAccountIds.length) {
-      ctx.body = { drafts: [] }
-      return
-    }
-
-    const drafts = await prisma.draftMessage.findMany({
-      where: query.accountId ? { accountId: query.accountId } : authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {},
-      orderBy: { updatedAt: 'desc' },
-      take: query.take,
-      include: {
-        attachments: true,
-        account: {
-          select: {
-            id: true,
-            email: true,
-            provider: true,
-            displayName: true,
-          },
-        },
-      },
-    })
-
-    ctx.body = {
-      drafts: drafts.map((draft) => ({
-        ...draft,
-        attachments: draft.attachments.map((attachment) => mapAttachmentRecord(attachment)),
-      })),
-    }
-  })
-
-  router.post('/api/drafts', async (ctx) => {
-    const body = asRecord(ctx.request.body)
-    const payload = normalizeDraftCreatePayload(body)
-    await requireAccountPermission(ctx, payload.accountId, 'canSend')
-    await assertWritableAccount(payload.accountId)
-
-    const draft = await prisma.draftMessage.create({
-      data: payload,
-      include: {
-        attachments: true,
-        account: {
-          select: {
-            id: true,
-            email: true,
-            provider: true,
-            displayName: true,
-          },
-        },
-      },
-    })
-    await syncDraftAttachmentsLocal(draft.id, draft.accountId, body)
-    const updatedDraft = await prisma.draftMessage.findUniqueOrThrow({
-      where: { id: draft.id },
-      include: {
-        attachments: true,
-        account: {
-          select: {
-            id: true,
-            email: true,
-            provider: true,
-            displayName: true,
-          },
-        },
-      },
-    })
-
-    ctx.body = {
-      draft: {
-        ...updatedDraft,
-        attachments: updatedDraft.attachments.map((attachment) => mapAttachmentRecord(attachment)),
-      },
-    }
-  })
-
-  router.patch('/api/drafts/:id', async (ctx) => {
-    const id = String(ctx.params.id || '')
-    if (!id) {
-      throw createHttpError(400, '草稿 ID 不能为空', 'DRAFT_ID_REQUIRED')
-    }
-
-    const existing = await prisma.draftMessage.findUnique({
-      where: { id },
-      select: { accountId: true },
-    })
-    if (!existing) {
-      throw createHttpError(404, '草稿不存在', 'DRAFT_NOT_FOUND')
-    }
-
-    await requireAccountPermission(ctx, existing.accountId, 'canSend')
-    const body = asRecord(ctx.request.body)
-    const payload = normalizeDraftPatchPayload(body)
-    if (payload.accountId) {
-      await requireAccountPermission(ctx, payload.accountId, 'canSend')
-      await assertWritableAccount(payload.accountId)
-    }
-
-    const draft = await prisma.draftMessage.update({
-      where: { id },
-      data: payload,
-      include: {
-        attachments: true,
-        account: {
-          select: {
-            id: true,
-            email: true,
-            provider: true,
-            displayName: true,
-          },
-        },
-      },
-    }).catch((error) => {
-      if (isPrismaNotFound(error)) {
-        throw createHttpError(404, '草稿不存在', 'DRAFT_NOT_FOUND')
-      }
-      throw error
-    })
-    await syncDraftAttachmentsLocal(draft.id, draft.accountId, body)
-    const updatedDraft = await prisma.draftMessage.findUniqueOrThrow({
-      where: { id: draft.id },
-      include: {
-        attachments: true,
-        account: {
-          select: {
-            id: true,
-            email: true,
-            provider: true,
-            displayName: true,
-          },
-        },
-      },
-    })
-
-    ctx.body = {
-      draft: {
-        ...updatedDraft,
-        attachments: updatedDraft.attachments.map((attachment) => mapAttachmentRecord(attachment)),
-      },
-    }
-  })
-
-  router.delete('/api/drafts/:id', async (ctx) => {
-    const id = String(ctx.params.id || '')
-    if (!id) {
-      throw createHttpError(400, '草稿 ID 不能为空', 'DRAFT_ID_REQUIRED')
-    }
-
-    const draft = await prisma.draftMessage.findUnique({
-      where: { id },
-      select: { accountId: true },
-    })
-    if (!draft) {
-      throw createHttpError(404, '草稿不存在', 'DRAFT_NOT_FOUND')
-    }
-    await requireAccountPermission(ctx, draft.accountId, 'canSend')
-
-    await prisma.draftMessage.delete({ where: { id } }).catch((error) => {
-      if (isPrismaNotFound(error)) {
-        throw createHttpError(404, '草稿不存在', 'DRAFT_NOT_FOUND')
-      }
-      throw error
-    })
-
-    ctx.body = { ok: true }
-  })
+  registerComposeDrafts(router)
 
   registerContactsRoutes(router)
 
@@ -2325,515 +1758,29 @@ export function createRouter() {
 
   registerEmailsImages(router)
 
-  router.post('/api/attachments', async (ctx, next) => {
-    await requireUser(ctx)
-    await next()
-  }, upload.single('file'), async (ctx) => {
-    const file = (ctx as Koa.Context & { file?: UploadedFile }).file
-    const body = asOptionalRecord(ctx.request.body)
-    const accountId = normalizeOptionalId(body.accountId, 'accountId') ?? ''
-    if (!accountId) {
-      throw createHttpError(400, '发件邮箱不能为空', 'ACCOUNT_ID_REQUIRED')
-    }
-    if (!file?.buffer?.length) {
-      throw createHttpError(400, '请选择要上传的附件', 'ATTACHMENT_UPLOAD_REQUIRED')
-    }
-
-    const user = await requireAccountPermission(ctx, accountId, 'canSend')
-    try {
-      await assertWritableAccount(accountId)
-      const attachment = await createUploadedDraftAttachmentLocal(accountId, {
-        filename: file.originalname || 'attachment',
-        contentType: file.mimetype || 'application/octet-stream',
-        size: file.buffer.length,
-        contentBase64: file.buffer.toString('base64'),
-      })
-
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorId: user.id,
-        actorEmail: user.email,
-        action: 'attachment.upload',
-        targetType: 'mailAttachment',
-        targetId: attachment.id,
-        accountId,
-        metadata: {
-          filename: attachment.filename,
-          contentType: attachment.contentType,
-          size: attachment.size,
-        },
-      })
-
-      ctx.body = { attachment: mapAttachmentRecord(attachment as unknown as Record<string, unknown>) }
-    } catch (error) {
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorId: user.id,
-        actorEmail: user.email,
-        action: 'attachment.upload',
-        accountId,
-        status: 'failure',
-        errorSummary: getUnknownErrorMessage(error),
-        metadata: {
-          filename: file.originalname || null,
-          contentType: file.mimetype || null,
-          size: file.buffer.length,
-        },
-      })
-      throw error
-    }
-  })
-
-  router.post('/api/attachments/:id/scan', async (ctx) => {
-    const id = String(ctx.params.id || '')
-    if (!id) {
-      throw createHttpError(400, '附件 ID 不能为空', 'ATTACHMENT_ID_REQUIRED')
-    }
-
-    const attachment = await prisma.mailAttachment.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        accountId: true,
-        emailId: true,
-        sentMessageId: true,
-        draftMessageId: true,
-        filename: true,
-        contentType: true,
-        size: true,
-        content: true,
-        contentPath: true,
-      },
-    })
-    if (!attachment) {
-      throw createHttpError(404, '附件不存在', 'ATTACHMENT_NOT_FOUND')
-    }
-
-    const user = await requireAccountPermission(ctx, attachment.accountId, attachment.emailId ? 'canRead' : 'canSend')
-    try {
-      const content = await readStoredAttachmentContent(attachment)
-      const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, content)
-      const preview = inspectAttachmentPreviewLocal(attachment.filename, attachment.contentType, content)
-      const updated = await prisma.mailAttachment.update({
-        where: { id },
-        data: { ...scan, ...preview },
-      })
-
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorId: user.id,
-        actorEmail: user.email,
-        action: 'attachment.scan',
-        targetType: 'mailAttachment',
-        targetId: attachment.id,
-        accountId: attachment.accountId,
-        metadata: {
-          emailId: attachment.emailId,
-          sentMessageId: attachment.sentMessageId,
-          draftMessageId: attachment.draftMessageId,
-          filename: attachment.filename,
-          size: attachment.size,
-          scanStatus: updated.scanStatus,
-          scanVerdict: updated.scanVerdict,
-        },
-      })
-
-      ctx.body = {
-        attachment: {
-          id: updated.id,
-          scanStatus: updated.scanStatus,
-          scanVerdict: updated.scanVerdict,
-          scanDetail: updated.scanDetail,
-          scannedAt: updated.scannedAt,
-        },
-      }
-    } catch (error) {
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorId: user.id,
-        actorEmail: user.email,
-        action: 'attachment.scan',
-        targetType: 'mailAttachment',
-        targetId: attachment.id,
-        accountId: attachment.accountId,
-        status: 'failure',
-        errorSummary: getUnknownErrorMessage(error),
-        metadata: {
-          filename: attachment.filename,
-          size: attachment.size,
-        },
-      })
-      throw error
-    }
-  })
+  registerAttachmentsUpload(router)
 
   registerRulesRollup(router)
 
   registerEmailsSnooze(router)
 
-  router.post('/api/follow-ups/:id/dismiss', async (ctx) => {
-    const user = await requireUser(ctx)
-    const id = String(ctx.params.id || '')
-    const sent = await prisma.sentMessage.findUnique({ where: { id }, select: { id: true, accountId: true } })
-    if (!sent) throw createHttpError(404, '发信记录不存在', 'SENT_MESSAGE_NOT_FOUND')
-    await requireAccountPermission(ctx, sent.accountId, 'canWrite')
-    await prisma.sentMessage.update({ where: { id }, data: { followUpStatus: 'dismissed' } })
-    await writeAuditLog(ctx, {
-      actorType: 'user',
-      actorId: user.id,
-      actorEmail: user.email,
-      action: 'followup.dismiss',
-      targetType: 'sentMessage',
-      targetId: id,
-    })
-    ctx.body = { ok: true }
-  })
+  registerComposeFollowUps(router)
 
   registerContactsPolicy(router)
 
   registerTasksRoutes(router)
 
-  router.get('/api/attachments/export-invoices', async (ctx) => {
-    const user = await requireUser(ctx)
-    const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canRead')
-    if (authorizedAccountIds && !authorizedAccountIds.length) {
-      throw createHttpError(404, '没有可导出的发票附件', 'INVOICE_EXPORT_EMPTY')
-    }
-    const rows = await prisma.mailAttachment.findMany({
-      where: {
-        emailId: { not: null },
-        email: { isDeleted: false },
-        ...(authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {}),
-      },
-      orderBy: [{ createdAt: 'desc' }],
-      take: 200,
-      include: { email: { select: { subject: true } } },
-    })
-    const invoiceRows = rows.filter((row) => isInvoiceAttachment(row.filename, row.email?.subject || '')).slice(0, 50)
-    if (!invoiceRows.length) {
-      throw createHttpError(404, '未找到发票或账单类附件', 'INVOICE_EXPORT_EMPTY')
-    }
-    const usedNames = new Set<string>()
-    const entries: StoredZipEntry[] = []
-    for (const row of invoiceRows) {
-      const content = await readStoredAttachmentContent(row)
-      if (!content) continue
-      entries.push({
-        name: uniqueZipEntryName(row.filename, usedNames),
-        content,
-      })
-    }
-    if (!entries.length) {
-      throw createHttpError(404, '发票附件内容暂不可用', 'INVOICE_EXPORT_EMPTY')
-    }
-    const zipBuffer = buildStoredZip(entries)
-    ctx.set('Content-Type', 'application/zip')
-    ctx.set('Content-Disposition', 'attachment; filename="koi-invoices.zip"')
-    ctx.body = zipBuffer
-  })
+  registerAttachmentsInvoices(router)
 
   registerTasksToday(router)
 
   registerContactsHub(router)
 
-  router.get('/api/attachments', async (ctx) => {
-    const user = await requireUser(ctx)
-    const authorizedAccountIds = await getAuthorizedAccountIds(user, 'canRead')
-    if (authorizedAccountIds && !authorizedAccountIds.length) {
-      ctx.body = { attachments: [], total: 0, hasMore: false, nextOffset: 0 }
-      return
-    }
-
-    const q = typeof ctx.query.q === 'string' ? ctx.query.q.trim().toLowerCase() : ''
-    const category = typeof ctx.query.category === 'string' ? ctx.query.category.trim().toLowerCase() : 'all'
-    const accountId = typeof ctx.query.accountId === 'string' && ctx.query.accountId !== 'all' ? ctx.query.accountId.trim() : ''
-    const sort = ctx.query.sort === 'asc' ? 'asc' : 'desc'
-    const limit = Math.min(100, Math.max(1, Number(ctx.query.limit) || 50))
-    const offset = Math.max(0, Number(ctx.query.offset) || 0)
-
-    if (accountId) {
-      await requireAccountPermission(ctx, accountId, 'canRead')
-    }
-
-    // 搜索、排序、分类都下推到 SQL；只有发票识别依赖 JS 逻辑，需要回退到内存过滤。
-    const needsJsCategoryFilter = category === 'invoice'
-    const where = {
-      AND: [
-        { emailId: { not: null } },
-        {
-          OR: [
-            { disposition: null },
-            { disposition: { not: 'inline' } },
-            { contentId: null },
-          ],
-        },
-        { email: { isDeleted: false } },
-        ...(accountId
-          ? [{ accountId }]
-          : authorizedAccountIds
-            ? [{ accountId: { in: authorizedAccountIds } }]
-            : []),
-        ...(category && category !== 'all' && !needsJsCategoryFilter
-          ? [attachmentCategoryWhere(category)]
-          : []),
-        ...(q
-          ? [{
-              OR: [
-                { filename: { contains: q } },
-                { email: { subject: { contains: q } } },
-                { email: { fromName: { contains: q } } },
-                { email: { fromAddress: { contains: q } } },
-              ],
-            }]
-          : []),
-      ],
-    }
-    const orderBy = [{ email: { date: sort } }, { createdAt: sort }] as const
-    const select = {
-      id: true,
-      accountId: true,
-      emailId: true,
-      source: true,
-      filename: true,
-      contentType: true,
-      size: true,
-      scanStatus: true,
-      scanVerdict: true,
-      pdfPageCount: true,
-      previewStatus: true,
-      createdAt: true,
-      email: {
-        select: {
-          id: true,
-          subject: true,
-          fromName: true,
-          fromAddress: true,
-          date: true,
-        },
-      },
-      account: {
-        select: {
-          id: true,
-          email: true,
-          alias: true,
-          color: true,
-          provider: true,
-          host: true,
-        },
-      },
-    }
-
-    if (!needsJsCategoryFilter) {
-      const [total, rows] = await Promise.all([
-        prisma.mailAttachment.count({ where }),
-        prisma.mailAttachment.findMany({ where, orderBy: [...orderBy], skip: offset, take: limit, select }),
-      ])
-      const page = rows.map((row) => ({
-        ...row,
-        category: classifyAttachmentCategory(row.contentType, row.filename),
-      }))
-      const nextOffset = offset + page.length
-      ctx.body = { attachments: page, total, hasMore: nextOffset < total, nextOffset }
-      return
-    }
-
-    const rows = await prisma.mailAttachment.findMany({ where, orderBy: [...orderBy], select })
-
-    const filtered = rows
-      .map((row) => ({
-        ...row,
-        category: classifyAttachmentCategory(row.contentType, row.filename),
-      }))
-      .filter((row) => {
-        if (category === 'invoice') {
-          return isInvoiceAttachment(row.filename, row.email?.subject || '')
-        }
-        return row.category === category
-      })
-
-    const total = filtered.length
-    const page = filtered.slice(offset, offset + limit)
-    const nextOffset = offset + page.length
-    ctx.body = {
-      attachments: page,
-      total,
-      hasMore: nextOffset < total,
-      nextOffset,
-    }
-  })
+  registerAttachmentsList(router)
 
   registerEmailsLabels(router)
 
-  router.get('/api/attachments/:id', async (ctx) => {
-    const id = String(ctx.params.id || '')
-    if (!id) {
-      throw createHttpError(400, '附件 ID 不能为空', 'ATTACHMENT_ID_REQUIRED')
-    }
-
-    const attachment = await prisma.mailAttachment.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        accountId: true,
-        emailId: true,
-        sentMessageId: true,
-        draftMessageId: true,
-        filename: true,
-        contentType: true,
-        size: true,
-        content: true,
-        contentPath: true,
-        scanStatus: true,
-        scanVerdict: true,
-        scanDetail: true,
-        pdfPageCount: true,
-        previewStatus: true,
-        previewError: true,
-      },
-    })
-
-    if (!attachment) {
-      throw createHttpError(404, '附件不存在', 'ATTACHMENT_NOT_FOUND')
-    }
-
-    const user = await requireAccountPermission(ctx, attachment.accountId, attachment.emailId ? 'canRead' : 'canSend')
-
-    try {
-      const content = await readStoredAttachmentContent(attachment)
-      if (!content) {
-        throw createHttpError(404, '附件内容不可下载', 'ATTACHMENT_CONTENT_UNAVAILABLE')
-      }
-      assertAttachmentDownloadAllowed(attachment)
-      if (attachment.size > MAX_ATTACHMENT_DOWNLOAD_BYTES) {
-        throw createHttpError(413, `附件超过系统下载上限 ${formatBytes(MAX_ATTACHMENT_DOWNLOAD_BYTES)}`, 'ATTACHMENT_DOWNLOAD_TOO_LARGE', {
-          maxBytes: MAX_ATTACHMENT_DOWNLOAD_BYTES,
-        })
-      }
-
-      const contentType = attachment.contentType || 'application/octet-stream'
-      const wantsPreview = ctx.query.preview === '1' || ctx.query.preview === 'true'
-      ctx.set('content-type', contentType)
-      ctx.set('content-length', String(content.length))
-      ctx.set('content-disposition', wantsPreview && isPreviewSafeContentType(contentType)
-        ? buildInlineContentDisposition(attachment.filename)
-        : buildContentDisposition(attachment.filename))
-      ctx.set('x-content-type-options', 'nosniff')
-      ctx.set('x-koi-untrusted-content', 'true')
-      ctx.set('x-koi-safety-note', encodeURIComponent('附件内容来自邮件外部输入，请仅在确认来源可信后打开。'))
-      ctx.set('x-koi-attachment-preview', wantsPreview && isPreviewSafeContentType(contentType) ? 'safe-inline' : 'download')
-
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorId: user.id,
-        actorEmail: user.email,
-        action: 'attachment.download',
-        targetType: 'mailAttachment',
-        targetId: attachment.id,
-        accountId: attachment.accountId,
-        metadata: buildAttachmentAuditMetadata(attachment),
-      })
-
-      ctx.body = content
-    } catch (error) {
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorId: user.id,
-        actorEmail: user.email,
-        action: 'attachment.download',
-        targetType: 'mailAttachment',
-        targetId: attachment.id,
-        accountId: attachment.accountId,
-        status: 'failure',
-        errorSummary: error instanceof Error ? error.message : '附件下载失败',
-        metadata: buildAttachmentAuditMetadata(attachment),
-      })
-      throw error
-    }
-  })
-
-  router.get('/api/emails/:id/attachments/download-all', async (ctx) => {
-    const id = String(ctx.params.id || '')
-    if (!id) {
-      throw createHttpError(400, '邮件 ID 不能为空', 'EMAIL_ID_REQUIRED')
-    }
-
-    const email = await prisma.email.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        accountId: true,
-        subject: true,
-        attachments: {
-          select: {
-            id: true,
-            filename: true,
-            contentType: true,
-            size: true,
-            // 不选 content：BLOB 由打包流程按 id 懒加载，避免整批读进内存。
-            contentPath: true,
-            scanStatus: true,
-            scanVerdict: true,
-            scanDetail: true,
-          },
-          orderBy: { createdAt: 'asc' },
-        },
-      },
-    })
-
-    if (!email) {
-      throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
-    }
-
-    const user = await requireAccountPermission(ctx, email.accountId, 'canRead')
-
-    try {
-      const packaged = await buildDownloadAllAttachmentsPackage(email.attachments, MAX_ATTACHMENT_DOWNLOAD_BYTES)
-      const zip = buildStoredZip(packaged.entries)
-      const filename = `attachments-${email.id}.zip`
-
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorId: user.id,
-        actorEmail: user.email,
-        action: packaged.skipped.length ? 'attachment.download_all.partial' : 'attachment.download_all',
-        targetType: 'email',
-        targetId: email.id,
-        accountId: email.accountId,
-        metadata: {
-          subject: email.subject,
-          packagedCount: packaged.packaged.length,
-          skippedCount: packaged.skipped.length,
-          packaged: packaged.packaged,
-          skipped: packaged.skipped,
-        },
-      })
-
-      ctx.set('content-type', 'application/zip')
-      ctx.set('content-length', String(zip.length))
-      ctx.set('content-disposition', buildContentDisposition(filename))
-      ctx.set('x-content-type-options', 'nosniff')
-      ctx.set('x-koi-untrusted-content', 'true')
-      ctx.set('x-koi-safety-note', encodeURIComponent('附件内容来自邮件外部输入，请仅在确认来源可信后打开。'))
-      ctx.body = zip
-    } catch (error) {
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorId: user.id,
-        actorEmail: user.email,
-        action: 'attachment.download_all',
-        targetType: 'email',
-        targetId: email.id,
-        accountId: email.accountId,
-        status: 'failure',
-        errorSummary: error instanceof Error ? error.message : '附件打包下载失败',
-        metadata: {
-          subject: email.subject,
-          attachmentCount: email.attachments.length,
-        },
-      })
-      throw error
-    }
-  })
+  registerAttachmentsDownload(router)
 
   registerEmailsList(router)
 
@@ -2866,16 +1813,6 @@ export function createRouter() {
   return router
 }
 
-const MAX_ATTACHMENT_COUNT = 20
-
-const MAX_TOTAL_ATTACHMENT_BYTES = 200 * 1024 * 1024
-
-const MAX_DOWNLOAD_ALL_TOTAL_BYTES = 200 * 1024 * 1024
-
-const MAX_ATTACHMENT_FILENAME_LENGTH = 255
-
-const MAX_ATTACHMENT_CONTENT_TYPE_LENGTH = 120
-
 const AGENT_DEVICE_CODE_BYTES = 32
 
 const AGENT_USER_CODE_LENGTH = 8
@@ -2901,70 +1838,6 @@ const FORWARD_SIGNATURE_TOLERANCE_MS = 5 * 60 * 1000
 const agentDevicePollBuckets = new Map<string, { count: number, resetAt: number }>()
 
 const agentRateLimitBuckets = new Map<string, { count: number, resetAt: number }>()
-
-function classifyAttachmentCategory(contentType: string, filename: string): 'pdf' | 'image' | 'doc' | 'archive' | 'other' {
-  const mime = (contentType || '').toLowerCase()
-  const ext = (filename || '').toLowerCase()
-  if (mime === 'application/pdf' || ext.endsWith('.pdf')) return 'pdf'
-  if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp|heic|ico)$/i.test(ext)) return 'image'
-  if (
-    mime.includes('zip') || mime.includes('tar') || mime.includes('gzip') || mime.includes('rar') || mime.includes('7z')
-    || /\.(zip|rar|7z|tar|gz|bz2|xz)$/i.test(ext)
-  ) return 'archive'
-  if (
-    mime.includes('word') || mime.includes('excel') || mime.includes('spreadsheet') || mime.includes('powerpoint') || mime.includes('presentation')
-    || mime.startsWith('text/') || mime === 'application/rtf' || mime === 'application/json'
-    || /\.(docx?|xlsx?|pptx?|csv|txt|md|rtf|pages|numbers|key)$/i.test(ext)
-  ) return 'doc'
-  return 'other'
-}
-
-// 与 classifyAttachmentCategory 等价的 SQL 谓词。分类器按 pdf→image→archive→doc 优先级
-// 短路，所以每一类都必须排除更高优先级的匹配，否则同一附件会被重复计入多个分类。
-function attachmentCategoryPredicates() {
-  const endsWithAny = (extensions: string[]) => extensions.map((extension) => ({ filename: { endsWith: extension } }))
-  const containsAny = (needles: string[]) => needles.map((needle) => ({ contentType: { contains: needle } }))
-  const pdf = { OR: [{ contentType: 'application/pdf' }, { filename: { endsWith: '.pdf' } }] }
-  const image = { OR: [{ contentType: { startsWith: 'image/' } }, ...endsWithAny(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.heic', '.ico'])] }
-  const archive = { OR: [...containsAny(['zip', 'tar', 'gzip', 'rar', '7z']), ...endsWithAny(['.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz'])] }
-  const doc = {
-    OR: [
-      ...containsAny(['word', 'excel', 'spreadsheet', 'powerpoint', 'presentation']),
-      { contentType: { startsWith: 'text/' } },
-      { contentType: 'application/rtf' },
-      { contentType: 'application/json' },
-      ...endsWithAny(['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.csv', '.txt', '.md', '.rtf', '.pages', '.numbers', '.key']),
-    ],
-  }
-  return { pdf, image, archive, doc }
-}
-
-function attachmentCategoryWhere(category: string) {
-  const { pdf, image, archive, doc } = attachmentCategoryPredicates()
-  if (category === 'pdf') return pdf
-  if (category === 'image') return { AND: [image, { NOT: pdf }] }
-  if (category === 'archive') return { AND: [archive, { NOT: pdf }, { NOT: image }] }
-  if (category === 'doc') return { AND: [doc, { NOT: pdf }, { NOT: image }, { NOT: archive }] }
-  return { NOT: { OR: [pdf, image, archive, doc] } }
-}
-
-async function listRetryJobsLocal(options: { status?: string | null, type?: string | null, accountId?: string | null, limit?: number }) {
-  const limit = Math.min(Math.max(options.limit ?? 100, 1), 200)
-  const jobs = await prisma.retryJob.findMany({
-    where: {
-      ...(options.status && options.status !== 'all' ? { status: options.status } : {}),
-      ...(options.type ? { type: { contains: options.type } } : {}),
-      ...(options.accountId ? { accountId: options.accountId } : {}),
-    },
-    orderBy: [{ status: 'asc' }, { nextRunAt: 'asc' }, { createdAt: 'desc' }],
-    take: limit,
-  })
-  return jobs.map((job) => ({
-    ...job,
-    payload: parseJsonObject(job.payloadJson),
-    summary: parseJsonObject(job.summaryJson),
-  }))
-}
 
 function adminAgentInclude(user: AuthUser) {
   return {
@@ -4089,7 +2962,7 @@ async function mcpCreateDraft(ctx: Koa.Context, agent: AgentIdentity, args: Reco
     include: { attachments: true },
   })
   await replaceDraftAttachmentsLocal(draft.id, draft.accountId, attachments)
-  const uploadedAttachmentIds = normalizeAttachmentIdsLocal(args.draftAttachmentIds ?? [])
+  const uploadedAttachmentIds = normalizeAttachmentIds(args.draftAttachmentIds ?? [])
   if (uploadedAttachmentIds.length) {
     await attachDraftAttachmentIdsLocal(draft.id, draft.accountId, uploadedAttachmentIds)
   }
@@ -4156,7 +3029,7 @@ async function mcpSendMessage(ctx: Koa.Context, agent: AgentIdentity, args: Reco
         fromName: payload.fromName ?? null,
         bodyType: getAgentSendBodyType(payload),
         newRecipientDomains,
-        ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+        ...summarizeOutgoingAttachments(payload.attachments),
       },
     })
     return { ...buildMcpConfirmationRequiredResponse(ctx, serializeAgentOperation(operation)), accountResolution }
@@ -4235,7 +3108,7 @@ async function mcpReplyMessage(ctx: Koa.Context, agent: AgentIdentity, args: Rec
         fromName: payload.fromName ?? null,
         bodyType: getAgentSendBodyType(payload),
         newRecipientDomains,
-        ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+        ...summarizeOutgoingAttachments(payload.attachments),
       },
     })
     return { ...buildMcpConfirmationRequiredResponse(ctx, serializeAgentOperation(operation)), accountResolution }
@@ -4360,13 +3233,13 @@ async function requireAgentEmailPermissionForAgent(ctx: Koa.Context, agent: Agen
 }
 
 async function mergeMcpUploadedAttachments(payload: ReturnType<typeof normalizeAgentExecutableSendPayload>, args: Record<string, unknown>) {
-  const uploadedAttachmentIds = normalizeAttachmentIdsLocal(args.draftAttachmentIds ?? [])
+  const uploadedAttachmentIds = normalizeAttachmentIds(args.draftAttachmentIds ?? [])
   if (!uploadedAttachmentIds.length) return
   payload.attachments = [
     ...await getOutgoingAttachmentsByIdsLocal(payload.accountId, uploadedAttachmentIds),
     ...payload.attachments,
   ]
-  assertOutgoingAttachmentLimitsLocal(payload.attachments)
+  assertOutgoingAttachmentLimits(payload.attachments)
 }
 
 async function executeConfirmedMcpSend(
@@ -4392,7 +3265,7 @@ async function executeConfirmedMcpSend(
         subject: payload.subject,
         fromName: payload.fromName ?? null,
         bodyType: getAgentSendBodyType(payload),
-        ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+        ...summarizeOutgoingAttachments(payload.attachments),
         ...extraMetadata,
         sendResult: result,
       },
@@ -4425,7 +3298,7 @@ async function executeUnconfirmedMcpSend(
         subject: payload.subject,
         fromName: payload.fromName ?? null,
         bodyType: getAgentSendBodyType(payload),
-        ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+        ...summarizeOutgoingAttachments(payload.attachments),
         ...extraMetadata,
         sendResult: result,
       },
@@ -4450,7 +3323,7 @@ async function executeUnconfirmedMcpSend(
         subject: payload.subject,
         fromName: payload.fromName ?? null,
         bodyType: getAgentSendBodyType(payload),
-        ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+        ...summarizeOutgoingAttachments(payload.attachments),
         ...extraMetadata,
       },
     })
@@ -4638,27 +3511,6 @@ function normalizeAgentExecutableSendPayload(input: unknown) {
   }
 }
 
-function normalizeMessageIdHeaderLocal(value: unknown, field: string) {
-  if (value == null || value === '') return undefined
-  if (typeof value !== 'string') throw createHttpError(400, `${field} 必须是字符串`, 'FIELD_INVALID', { field })
-  const normalized = value.trim()
-  if (!normalized) return undefined
-  if (normalized.length > 998 || /[\r\n\u0000-\u001f\u007f]/.test(normalized)) {
-    throw createHttpError(400, `${field} 包含非法控制字符`, 'FIELD_INVALID', { field })
-  }
-  return normalized
-}
-
-function normalizeMessageReferencesLocal(value: unknown) {
-  if (value == null || value === '') return undefined
-  const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/\s+/) : null
-  if (!items) throw createHttpError(400, 'references 必须是数组或字符串', 'FIELD_INVALID', { field: 'references' })
-  const normalized = items
-    .map((item) => normalizeMessageIdHeaderLocal(item, 'references'))
-    .filter((item): item is string => Boolean(item))
-  return normalized.length ? normalized.slice(-20) : undefined
-}
-
 function normalizeAgentEmailUpdatePayload(input: unknown) {
   const body = asRecord(input)
   const payload: {
@@ -4713,173 +3565,6 @@ function normalizeAgentLabels(value: unknown) {
     }
     return normalized
   })
-}
-
-function normalizeAttachmentIdsLocal(ids: unknown) {
-  if (!Array.isArray(ids)) {
-    throw createHttpError(400, '附件 ID 必须是数组', 'ATTACHMENT_IDS_INVALID')
-  }
-  if (ids.length > MAX_ATTACHMENT_COUNT) {
-    throw createHttpError(400, `附件数量不能超过 ${MAX_ATTACHMENT_COUNT} 个`, 'ATTACHMENTS_TOO_MANY', { max: MAX_ATTACHMENT_COUNT })
-  }
-  return [...new Set(ids.map((id) => typeof id === 'string' ? id.trim() : '').filter(Boolean))]
-}
-
-async function replaceDraftAttachmentsLocal(draftMessageId: string, accountId: string, attachments: OutgoingAttachment[]) {
-  await prisma.mailAttachment.deleteMany({ where: { draftMessageId } })
-  for (const attachment of attachments) {
-    const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content)
-    const preview = inspectAttachmentPreviewLocal(attachment.filename, attachment.contentType, attachment.content)
-    await prisma.mailAttachment.create({
-      data: {
-        accountId,
-        draftMessageId,
-        source: 'draft',
-        filename: attachment.filename,
-        contentType: attachment.contentType,
-        size: attachment.size,
-        content: new Uint8Array(attachment.content),
-        contentHash: getAttachmentContentHashLocal(attachment.content),
-        ...scan,
-        ...preview,
-      },
-    })
-  }
-}
-
-async function syncDraftAttachmentsLocal(draftMessageId: string, accountId: string, body: Record<string, unknown>) {
-  const hasAttachmentPayload = typeof body.attachments !== 'undefined' || typeof body.draftAttachmentIds !== 'undefined'
-  if (!hasAttachmentPayload) return
-
-  const uploadedAttachmentIds = normalizeAttachmentIdsLocal(body.draftAttachmentIds ?? [])
-  const inlineAttachments = normalizeOutgoingAttachmentsLocal(body.attachments)
-  const uploadedAttachments = await getOutgoingAttachmentsByIdsLocal(accountId, uploadedAttachmentIds)
-  assertOutgoingAttachmentLimitsLocal([...uploadedAttachments, ...inlineAttachments])
-
-  await prisma.mailAttachment.deleteMany({
-    where: {
-      draftMessageId,
-      ...(uploadedAttachmentIds.length ? { id: { notIn: uploadedAttachmentIds } } : {}),
-    },
-  })
-
-  if (uploadedAttachmentIds.length) {
-    await attachDraftAttachmentIdsLocal(draftMessageId, accountId, uploadedAttachmentIds)
-  }
-
-  for (const attachment of inlineAttachments) {
-    const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content)
-    const preview = inspectAttachmentPreviewLocal(attachment.filename, attachment.contentType, attachment.content)
-    await prisma.mailAttachment.create({
-      data: {
-        accountId,
-        draftMessageId,
-        source: 'draft',
-        filename: attachment.filename,
-        contentType: attachment.contentType,
-        size: attachment.size,
-        content: new Uint8Array(attachment.content),
-        contentHash: getAttachmentContentHashLocal(attachment.content),
-        ...scan,
-        ...preview,
-      },
-    })
-  }
-}
-
-async function attachDraftAttachmentIdsLocal(draftMessageId: string, accountId: string, ids: string[]) {
-  const normalizedIds = normalizeAttachmentIdsLocal(ids)
-  if (!normalizedIds.length) return []
-  const records = await prisma.mailAttachment.findMany({
-    where: {
-      id: { in: normalizedIds },
-      accountId,
-      source: 'draft',
-      OR: [{ draftMessageId }, { draftMessageId: null }],
-    },
-  })
-  const found = new Set(records.map((record) => record.id))
-  const missing = normalizedIds.filter((id) => !found.has(id))
-  if (missing.length) {
-    throw createHttpError(400, '附件不存在、无权使用或不属于当前发件邮箱', 'ATTACHMENT_REFERENCE_INVALID', { ids: missing })
-  }
-  await prisma.mailAttachment.updateMany({
-    where: { id: { in: normalizedIds }, accountId, source: 'draft' },
-    data: { draftMessageId },
-  })
-  return records
-}
-
-async function getOutgoingAttachmentsByIdsLocal(accountId: string, ids: string[]) {
-  const normalizedIds = normalizeAttachmentIdsLocal(ids)
-  if (!normalizedIds.length) return []
-  const records = await prisma.mailAttachment.findMany({
-    where: { id: { in: normalizedIds }, accountId, source: 'draft' },
-    select: {
-      id: true,
-      filename: true,
-      contentType: true,
-      size: true,
-      content: true,
-      scanStatus: true,
-      scanVerdict: true,
-      scanDetail: true,
-    },
-  })
-  const found = new Set(records.map((record) => record.id))
-  const missing = normalizedIds.filter((id) => !found.has(id))
-  if (missing.length) {
-    throw createHttpError(400, '附件不存在、无权使用或不属于当前发件邮箱', 'ATTACHMENT_REFERENCE_INVALID', { ids: missing })
-  }
-  const attachments = records.map((record) => {
-    assertAttachmentDownloadAllowed({
-      filename: record.filename,
-      scanStatus: record.scanStatus,
-      scanVerdict: record.scanVerdict,
-      scanDetail: record.scanDetail,
-    })
-    if (!record.content) {
-      throw createHttpError(400, '部分附件内容不可用', 'ATTACHMENT_CONTENT_UNAVAILABLE')
-    }
-    const content = Buffer.from(record.content)
-    return {
-      filename: record.filename,
-      contentType: record.contentType,
-      size: record.size,
-      contentBase64: content.toString('base64'),
-      content,
-    }
-  })
-  assertOutgoingAttachmentLimitsLocal(attachments)
-  return attachments
-}
-
-function assertOutgoingAttachmentLimitsLocal(attachments: OutgoingAttachment[]) {
-  if (attachments.length > MAX_ATTACHMENT_COUNT) {
-    throw createHttpError(400, `附件数量不能超过 ${MAX_ATTACHMENT_COUNT} 个`, 'ATTACHMENTS_TOO_MANY', { max: MAX_ATTACHMENT_COUNT })
-  }
-  let total = 0
-  for (const attachment of attachments) {
-    if (attachment.size > MAX_ATTACHMENT_BYTES) {
-      throw createHttpError(400, `附件 ${attachment.filename} 超过 ${formatBytes(MAX_ATTACHMENT_BYTES)} 限制`, 'ATTACHMENT_TOO_LARGE', { filename: attachment.filename, maxBytes: MAX_ATTACHMENT_BYTES })
-    }
-    total += attachment.size
-  }
-  if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
-    throw createHttpError(400, `附件总大小不能超过 ${formatBytes(MAX_TOTAL_ATTACHMENT_BYTES)}`, 'ATTACHMENTS_TOTAL_TOO_LARGE', { maxBytes: MAX_TOTAL_ATTACHMENT_BYTES })
-  }
-}
-
-function summarizeOutgoingAttachmentsLocal(attachments: OutgoingAttachment[]) {
-  return {
-    attachmentCount: attachments.length,
-    attachmentTotalBytes: attachments.reduce((total, attachment) => total + attachment.size, 0),
-    attachments: attachments.map((attachment) => ({
-      filename: attachment.filename,
-      contentType: attachment.contentType,
-      size: attachment.size,
-    })),
-  }
 }
 
 async function assertConfirmedAgentAttachmentDownloadLocal(operationId: string | null | undefined, agent: AgentIdentity, attachment: {
@@ -5217,7 +3902,7 @@ function buildAgentSendSummary(agentName: string, payload: ReturnType<typeof nor
     fromName: payload.fromName ?? null,
     bodyPreview: (payload.bodyText ?? payload.bodyHtml ?? '').slice(0, 500),
     bodyType: getAgentSendBodyType(payload),
-    ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+    ...summarizeOutgoingAttachments(payload.attachments),
     risks: [
       'Agent 发信会代表该邮箱对外发送邮件，请确认收件人、主题和正文。',
       ...(newRecipientDomains.length ? [`首次向新域名发信：${newRecipientDomains.join('、')}`] : []),
@@ -5240,7 +3925,7 @@ function buildAgentReplySummary(agentName: string, source: { id: string, fromAdd
     fromName: payload.fromName ?? null,
     bodyPreview: (payload.bodyText ?? payload.bodyHtml ?? '').slice(0, 500),
     bodyType: getAgentSendBodyType(payload),
-    ...summarizeOutgoingAttachmentsLocal(payload.attachments),
+    ...summarizeOutgoingAttachments(payload.attachments),
     risks: [
       'Agent 回复会代表该邮箱对外发送邮件，请确认上下文、收件人和正文。',
       ...(newRecipientDomains.length ? [`首次向新域名发信：${newRecipientDomains.join('、')}`] : []),
@@ -5888,163 +4573,6 @@ function confirmAgentOperationAuditAction(actor: AuthUser, type: string) {
   return agentOperationAuditPrefix(actor, 'confirmAttachmentDownload')
 }
 
-function assertAttachmentDownloadAllowed(attachment: {
-  filename: string
-  scanStatus: string
-  scanVerdict: string | null
-  scanDetail: string | null
-}) {
-  if (attachment.scanStatus !== 'clean') {
-    throw createHttpError(400, `附件 ${attachment.filename} 未通过安全扫描`, attachment.scanStatus === 'infected' ? 'ATTACHMENT_SECURITY_BLOCKED' : 'ATTACHMENT_SCAN_INCOMPLETE', {
-      filename: attachment.filename,
-      scanVerdict: attachment.scanVerdict,
-      scanDetail: attachment.scanDetail,
-    })
-  }
-}
-
-function buildAttachmentAuditMetadata(attachment: {
-  emailId: string | null
-  sentMessageId: string | null
-  draftMessageId: string | null
-  filename: string
-  size: number
-  scanStatus: string
-  scanVerdict: string | null
-}) {
-  return {
-    emailId: attachment.emailId,
-    sentMessageId: attachment.sentMessageId,
-    draftMessageId: attachment.draftMessageId,
-    filename: attachment.filename,
-    size: attachment.size,
-    scanStatus: attachment.scanStatus,
-    scanVerdict: attachment.scanVerdict,
-  }
-}
-
-async function buildDownloadAllAttachmentsPackage(attachments: Array<{
-  id: string
-  filename: string
-  size: number
-  contentPath: string | null
-  scanStatus: string | null
-  scanDetail: string | null
-}>, maxBytes: number) {
-  const usedNames = new Set<string>()
-  const entries: StoredZipEntry[] = []
-  const packaged: Array<{ id: string, filename: string, zipName: string, size: number, scanStatus: string | null }> = []
-  const skipped: Array<{ id: string, filename: string, reason: string, size: number, scanStatus: string | null }> = []
-
-  // 先按元数据筛选再读内容，避免把会被跳过的大附件整份读进内存；
-  // 累计总量设帽，防止 50 个接近上限的附件把打包过程放大到数 GB。
-  let remainingTotalBytes = MAX_DOWNLOAD_ALL_TOTAL_BYTES
-  for (const attachment of attachments) {
-    const reason = getDownloadAllSkipReason(attachment, maxBytes, remainingTotalBytes)
-    if (reason) {
-      skipped.push({
-        id: attachment.id,
-        filename: attachment.filename,
-        reason,
-        size: attachment.size,
-        scanStatus: attachment.scanStatus,
-      })
-      continue
-    }
-
-    const content = await readAttachmentContentById(attachment.id)
-    if (!content) {
-      skipped.push({
-        id: attachment.id,
-        filename: attachment.filename,
-        reason: '附件内容不可用',
-        size: attachment.size,
-        scanStatus: attachment.scanStatus,
-      })
-      continue
-    }
-    remainingTotalBytes -= content.length
-
-    const zipName = uniqueZipEntryName(attachment.filename, usedNames)
-    entries.push({
-      name: zipName,
-      content,
-    })
-    packaged.push({
-      id: attachment.id,
-      filename: attachment.filename,
-      zipName,
-      size: attachment.size,
-      scanStatus: attachment.scanStatus,
-    })
-  }
-
-  const manifest = {
-    generatedAt: new Date().toISOString(),
-    packagedCount: packaged.length,
-    skippedCount: skipped.length,
-    packaged,
-    skipped,
-  }
-  entries.push({
-    name: uniqueZipEntryName('manifest.json', usedNames),
-    content: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'),
-  })
-
-  return { entries, packaged, skipped }
-}
-
-function getDownloadAllSkipReason(attachment: {
-  contentPath?: string | null
-  size: number
-  scanStatus: string | null
-  scanDetail: string | null
-}, maxBytes: number, remainingTotalBytes = Number.POSITIVE_INFINITY) {
-  // 内容是否存在由懒加载阶段判定，这里只看元数据，避免为了判断而先读 BLOB。
-  if (attachment.scanStatus === 'infected') return attachment.scanDetail || '安全扫描发现风险'
-  if (attachment.scanStatus !== 'clean') return '安全扫描尚未完成'
-  if (attachment.size > maxBytes) return `超过系统下载上限 ${formatBytes(maxBytes)}`
-  if (attachment.size > remainingTotalBytes) return `超过打包总量上限 ${formatBytes(MAX_DOWNLOAD_ALL_TOTAL_BYTES)}`
-  return ''
-}
-
-type OutgoingAttachmentInput = {
-  filename: string
-  contentType: string
-  size: number
-  contentBase64: string
-}
-
-type OutgoingAttachment = OutgoingAttachmentInput & {
-  content: Buffer
-}
-
-type AttachmentScanResult = {
-  scanStatus: 'clean' | 'infected' | 'skipped'
-  scanVerdict: string
-  scanDetail: string | null
-  scannedAt: Date
-}
-
-type AttachmentPreviewMetadata = {
-  pdfPageCount: number | null
-  previewStatus: 'ready' | 'error' | 'unavailable' | null
-  previewError: string | null
-}
-
-type ClamAvConfig = {
-  host: string
-  port: number
-  timeoutMs: number
-  failClosed: boolean
-}
-
-type UploadedFile = {
-  originalname: string
-  mimetype: string
-  buffer: Buffer
-}
-
 type AgentIdentity = {
   createdByUserId: string | null
   id: string
@@ -6056,492 +4584,6 @@ type AgentIdentity = {
 }
 
 type AgentPermissionName = 'canRead' | 'canWrite' | 'canSend' | 'canDelete' | 'canDownloadAttachments'
-
-async function createUploadedDraftAttachmentLocal(accountId: string, input: OutgoingAttachmentInput) {
-  const [attachment] = normalizeOutgoingAttachmentsLocal([input])
-  const contentHash = getAttachmentContentHashLocal(attachment.content)
-  const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content)
-  const preview = inspectAttachmentPreviewLocal(attachment.filename, attachment.contentType, attachment.content)
-
-  const existing = await prisma.mailAttachment.findFirst({
-    where: {
-      accountId,
-      source: 'draft',
-      draftMessageId: null,
-      contentHash,
-      size: attachment.size,
-      content: { not: null },
-    },
-    orderBy: { createdAt: 'desc' },
-  })
-
-  if (existing) {
-    return await prisma.mailAttachment.update({
-      where: { id: existing.id },
-      data: {
-        filename: attachment.filename,
-        contentType: attachment.contentType,
-        ...scan,
-        ...preview,
-      },
-    })
-  }
-
-  return await prisma.mailAttachment.create({
-    data: {
-      accountId,
-      source: 'draft',
-      filename: attachment.filename,
-      contentType: attachment.contentType,
-      size: attachment.size,
-      content: new Uint8Array(attachment.content),
-      contentHash,
-      ...scan,
-      ...preview,
-    },
-  })
-}
-
-function normalizeOutgoingAttachmentsLocal(value: unknown): OutgoingAttachment[] {
-  if (value == null) return []
-  if (!Array.isArray(value)) {
-    throw createHttpError(400, '附件必须是数组', 'ATTACHMENTS_INVALID')
-  }
-  if (value.length > MAX_ATTACHMENT_COUNT) {
-    throw createHttpError(400, `附件数量不能超过 ${MAX_ATTACHMENT_COUNT} 个`, 'ATTACHMENTS_TOO_MANY', { max: MAX_ATTACHMENT_COUNT })
-  }
-
-  let total = 0
-  return value.map((item, index) => {
-    if (!item || typeof item !== 'object') {
-      throw createHttpError(400, `附件 ${index + 1} 格式不正确`, 'ATTACHMENT_INVALID', { index })
-    }
-
-    const record = item as Record<string, unknown>
-    const filename = normalizeAttachmentFilename(record.filename)
-    const contentType = normalizeAttachmentContentType(record.contentType)
-    const contentBase64 = normalizeAttachmentBase64(record.contentBase64)
-    const content = Buffer.from(contentBase64, 'base64')
-    const declaredSize = typeof record.size === 'number' && Number.isFinite(record.size)
-      ? Math.trunc(record.size)
-      : content.length
-
-    if (content.length <= 0) {
-      throw createHttpError(400, `附件 ${filename} 为空`, 'ATTACHMENT_EMPTY', { filename })
-    }
-    if (declaredSize !== content.length) {
-      throw createHttpError(400, `附件 ${filename} 大小不一致`, 'ATTACHMENT_SIZE_MISMATCH', { filename })
-    }
-    if (content.length > MAX_ATTACHMENT_BYTES) {
-      throw createHttpError(400, `附件 ${filename} 超过 ${formatBytes(MAX_ATTACHMENT_BYTES)} 限制`, 'ATTACHMENT_TOO_LARGE', { filename, maxBytes: MAX_ATTACHMENT_BYTES })
-    }
-
-    total += content.length
-    if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
-      throw createHttpError(400, `附件总大小不能超过 ${formatBytes(MAX_TOTAL_ATTACHMENT_BYTES)}`, 'ATTACHMENTS_TOTAL_TOO_LARGE', { maxBytes: MAX_TOTAL_ATTACHMENT_BYTES })
-    }
-
-    return {
-      filename,
-      contentType,
-      size: content.length,
-      contentBase64,
-      content,
-    }
-  })
-}
-
-async function scanAttachmentContentLocal(filename: string, contentType: string, content: Buffer | null): Promise<AttachmentScanResult> {
-  const localScan = scanAttachmentWithLocalPolicy(filename, contentType, content)
-  if (localScan.scanStatus !== 'clean') return localScan
-
-  const clamAvConfig = getClamAvConfig(process.env)
-  if (!clamAvConfig || !content) return localScan
-
-  try {
-    return await scanAttachmentWithClamAv(content, clamAvConfig)
-  } catch (error) {
-    return {
-      scanStatus: clamAvConfig.failClosed ? 'infected' : 'skipped',
-      scanVerdict: 'external_scan_failed',
-      scanDetail: `ClamAV 扫描失败：${getUnknownErrorMessage(error)}`,
-      scannedAt: new Date(),
-    }
-  }
-}
-
-function scanAttachmentWithLocalPolicy(filename: string, contentType: string, content: Buffer | null): AttachmentScanResult {
-  const scannedAt = new Date()
-  if (!content) {
-    return {
-      scanStatus: 'skipped',
-      scanVerdict: 'content_unavailable',
-      scanDetail: '附件内容未保存，无法扫描',
-      scannedAt,
-    }
-  }
-
-  const extension = getAttachmentFileExtension(filename)
-  const normalizedContentType = contentType.toLowerCase()
-  const blockedExecutableExtensions = new Set(['com', 'cpl', 'dll', 'exe', 'hta', 'jse', 'lnk', 'msi', 'pif', 'scr', 'vbs', 'wsf'])
-  if (
-    blockedExecutableExtensions.has(extension)
-    || normalizedContentType.startsWith('application/x-msdownload')
-    || normalizedContentType.startsWith('application/x-msdos-program')
-  ) {
-    return {
-      scanStatus: 'infected',
-      scanVerdict: 'blocked_file_type',
-      scanDetail: '附件属于高危可执行程序，已被安全策略拦截',
-      scannedAt,
-    }
-  }
-
-  if (content.includes(Buffer.from('EICAR-STANDARD-ANTIVIRUS-TEST-FILE'))) {
-    return {
-      scanStatus: 'infected',
-      scanVerdict: 'eicar_test_signature',
-      scanDetail: '检测到 EICAR 测试病毒签名',
-      scannedAt,
-    }
-  }
-
-  return {
-    scanStatus: 'clean',
-    scanVerdict: 'local_policy_clean',
-    scanDetail: null,
-    scannedAt,
-  }
-}
-
-function inspectAttachmentPreviewLocal(filename: string, contentType: string, content: Buffer | null): AttachmentPreviewMetadata {
-  if (!isPdfAttachmentLocal(filename, contentType)) {
-    return { pdfPageCount: null, previewStatus: null, previewError: null }
-  }
-  if (!content) {
-    return { pdfPageCount: null, previewStatus: 'unavailable', previewError: 'PDF 内容未保存，无法预览' }
-  }
-  const pageCount = extractPdfPageCountLocal(content)
-  if (pageCount > 0) {
-    return { pdfPageCount: pageCount, previewStatus: 'ready', previewError: null }
-  }
-  return { pdfPageCount: null, previewStatus: 'error', previewError: '无法解析 PDF 页数，仍可下载原文件' }
-}
-
-function isPdfAttachmentLocal(filename: string, contentType: string) {
-  return contentType.toLowerCase().split(';')[0].trim() === 'application/pdf'
-    || filename.toLowerCase().endsWith('.pdf')
-}
-
-function extractPdfPageCountLocal(content: Buffer) {
-  const head = content.subarray(0, Math.min(content.length, 1024)).toString('latin1')
-  if (!head.includes('%PDF-')) return 0
-
-  const text = content.toString('latin1')
-  const pageRefs = new Set<string>()
-  const objectPattern = /(\d+)\s+\d+\s+obj\b([\s\S]*?)endobj/g
-  let match: RegExpExecArray | null
-  while ((match = objectPattern.exec(text))) {
-    const objectBody = match[2]
-    if (/\/Type\s*\/Page\b/.test(objectBody) && !/\/Type\s*\/Pages\b/.test(objectBody)) {
-      pageRefs.add(match[1])
-    }
-  }
-  if (pageRefs.size) return pageRefs.size
-
-  const directMatches = text.match(/\/Type\s*\/Page\b(?!s)/g)
-  return directMatches?.length ?? 0
-}
-
-function getClamAvConfig(env: NodeJS.ProcessEnv): ClamAvConfig | null {
-  const scanner = env.KOI_ATTACHMENT_SCANNER?.trim().toLowerCase()
-  if (scanner && scanner !== 'clamav') return null
-
-  const host = env.KOI_CLAMAV_HOST?.trim() || (scanner === 'clamav' ? '127.0.0.1' : '')
-  if (!host) return null
-
-  const port = Number(env.KOI_CLAMAV_PORT ?? 3310)
-  const timeoutMs = Number(env.KOI_CLAMAV_TIMEOUT_MS ?? 10_000)
-  if (!Number.isFinite(port) || port <= 0 || port > 65_535) {
-    throw createHttpError(500, 'KOI_CLAMAV_PORT 必须是 1 到 65535 之间的数字', 'CLAMAV_CONFIG_INVALID')
-  }
-  if (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120_000) {
-    throw createHttpError(500, 'KOI_CLAMAV_TIMEOUT_MS 必须在 1000 到 120000 之间', 'CLAMAV_CONFIG_INVALID')
-  }
-
-  return {
-    host,
-    port,
-    timeoutMs,
-    failClosed: env.KOI_CLAMAV_FAIL_CLOSED !== 'false',
-  }
-}
-
-async function buildAttachmentScannerStatusLocal() {
-  const configuredScanner = process.env.KOI_ATTACHMENT_SCANNER?.trim().toLowerCase() || ''
-  let config: ClamAvConfig | null = null
-  try {
-    config = getClamAvConfig(process.env)
-  } catch (error) {
-    return {
-      provider: configuredScanner || 'clamav',
-      configured: true,
-      reachable: false,
-      failClosed: process.env.KOI_CLAMAV_FAIL_CLOSED !== 'false',
-      detail: getUnknownErrorMessage(error),
-    }
-  }
-
-  if (!config) {
-    return {
-      provider: configuredScanner && configuredScanner !== 'clamav' ? configuredScanner : 'local_policy',
-      configured: false,
-      reachable: null,
-      failClosed: false,
-      detail: '未配置外部附件扫描器，仅使用本地附件类型策略。',
-    }
-  }
-
-  const reachable = await canConnectToTcp(config.host, config.port, Math.min(config.timeoutMs, 1000))
-  return {
-    provider: 'clamav',
-    configured: true,
-    reachable: reachable.ok,
-    host: config.host,
-    port: config.port,
-    timeoutMs: config.timeoutMs,
-    failClosed: config.failClosed,
-    detail: reachable.ok ? 'ClamAV TCP 端口可连接。' : reachable.error,
-  }
-}
-
-function canConnectToTcp(host: string, port: number, timeoutMs: number): Promise<{ ok: true } | { ok: false, error: string }> {
-  return new Promise((resolve) => {
-    const socket = createConnection({ host, port })
-    const timer = setTimeout(() => {
-      socket.destroy()
-      resolve({ ok: false, error: '连接超时' })
-    }, timeoutMs)
-    socket.once('connect', () => {
-      clearTimeout(timer)
-      socket.destroy()
-      resolve({ ok: true })
-    })
-    socket.once('error', (error) => {
-      clearTimeout(timer)
-      resolve({ ok: false, error: error.message })
-    })
-  })
-}
-
-function normalizeAdminAttachmentRescanPayload(body: Record<string, unknown>) {
-  const ids = Array.isArray(body.ids)
-    ? body.ids.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map((item) => item.trim()).slice(0, 100)
-    : []
-  const allowedStatuses = new Set(['pending', 'skipped', 'infected', 'clean'])
-  const statuses = Array.isArray(body.statuses)
-    ? body.statuses.filter((item): item is string => typeof item === 'string' && allowedStatuses.has(item)).slice(0, 4)
-    : []
-  const limitValue = Number(body.limit)
-  const limit = Number.isFinite(limitValue) ? Math.min(Math.max(Math.trunc(limitValue), 1), 200) : 50
-
-  if (!ids.length && !statuses.length) {
-    return { ids, statuses: ['pending', 'skipped'], limit }
-  }
-
-  return { ids, statuses, limit }
-}
-
-async function runAdminAttachmentRescanLocal(input: { ids: string[], statuses: string[], limit: number }) {
-  const attachments = await prisma.mailAttachment.findMany({
-    where: {
-      account: { ownerUserId: null },
-      ...(input.ids.length ? { id: { in: input.ids } } : {}),
-      ...(!input.ids.length && input.statuses.length ? { scanStatus: { in: input.statuses } } : {}),
-    },
-    orderBy: { createdAt: 'desc' },
-    take: input.ids.length ? input.ids.length : input.limit,
-    select: {
-      id: true,
-      filename: true,
-      contentType: true,
-      content: true,
-      contentPath: true,
-      scanStatus: true,
-    },
-  })
-  const found = new Set(attachments.map((attachment) => attachment.id))
-  const results: Array<Record<string, unknown>> = []
-  let scanned = 0
-  let failed = 0
-  let skipped = 0
-
-  for (const missingId of input.ids.filter((id) => !found.has(id))) {
-    skipped += 1
-    results.push({ id: missingId, status: 'skipped', error: '附件不存在' })
-  }
-
-  for (const attachment of attachments) {
-    try {
-      const content = await readStoredAttachmentContent(attachment)
-      const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, content)
-      const preview = inspectAttachmentPreviewLocal(attachment.filename, attachment.contentType, content)
-      const updated = await prisma.mailAttachment.update({
-        where: { id: attachment.id },
-        data: { ...scan, ...preview },
-      })
-      scanned += 1
-      results.push({
-        id: attachment.id,
-        filename: attachment.filename,
-        previousScanStatus: attachment.scanStatus,
-        scanStatus: updated.scanStatus,
-        scanVerdict: updated.scanVerdict,
-        scanDetail: updated.scanDetail,
-        scannedAt: updated.scannedAt,
-      })
-    } catch (error) {
-      failed += 1
-      results.push({
-        id: attachment.id,
-        filename: attachment.filename,
-        status: 'failed',
-        error: getUnknownErrorMessage(error),
-      })
-    }
-  }
-
-  return {
-    scanned,
-    failed,
-    skipped,
-    matched: attachments.length,
-    results,
-  }
-}
-
-function scanAttachmentWithClamAv(content: Buffer, config: ClamAvConfig): Promise<AttachmentScanResult> {
-  return new Promise((resolve, reject) => {
-    const socket = createConnection({ host: config.host, port: config.port })
-    const timer = setTimeout(() => {
-      socket.destroy()
-      reject(new Error('ClamAV 扫描超时'))
-    }, config.timeoutMs)
-    const chunks: Buffer[] = []
-
-    socket.on('connect', () => {
-      socket.write('zINSTREAM\0')
-      socket.write(uint32be(content.length))
-      socket.write(content)
-      socket.write(uint32be(0))
-    })
-    socket.on('data', (chunk) => {
-      chunks.push(Buffer.from(chunk))
-    })
-    socket.on('error', (error) => {
-      clearTimeout(timer)
-      reject(error)
-    })
-    socket.on('end', () => {
-      clearTimeout(timer)
-      const response = Buffer.concat(chunks).toString('utf8').replace(/\0+$/, '').trim()
-      if (!response) {
-        reject(new Error('ClamAV 返回空响应'))
-        return
-      }
-      if (/\bOK$/i.test(response)) {
-        resolve({
-          scanStatus: 'clean',
-          scanVerdict: 'clamav_clean',
-          scanDetail: response,
-          scannedAt: new Date(),
-        })
-        return
-      }
-
-      const foundMatch = /:\s*(.+)\s+FOUND$/i.exec(response)
-      if (foundMatch) {
-        resolve({
-          scanStatus: 'infected',
-          scanVerdict: 'clamav_infected',
-          scanDetail: foundMatch[1] || response,
-          scannedAt: new Date(),
-        })
-        return
-      }
-
-      reject(new Error(`ClamAV 返回无法识别：${response}`))
-    })
-  })
-}
-
-async function runAttachmentRetentionCleanupLocal(options: { dryRun?: boolean }) {
-  return runAttachmentRetentionCleanup({ ...options, settings: await getSystemSettings() })
-}
-
-function buildAttachmentCleanupReportLocal(result: Awaited<ReturnType<typeof runAttachmentRetentionCleanupLocal>>) {
-  const generatedAt = new Date().toISOString()
-  return {
-    filename: `attachment-cleanup-${result.dryRun ? 'preview' : 'execution'}-${generatedAt.slice(0, 10)}.json`,
-    generatedAt,
-    dryRun: result.dryRun,
-    summary: {
-      orphanDraftAttachments: result.orphanDraftAttachments.count,
-      oversizedIncomingContent: result.oversizedIncomingContent.count,
-      totalBytesFreed: result.totalBytesFreed,
-    },
-    result,
-  }
-}
-
-function normalizeAttachmentFilename(value: unknown) {
-  const normalized = typeof value === 'string' && value.trim()
-    ? value.trim().replace(/[\\/\u0000-\u001f\u007f]/g, '_')
-    : 'attachment'
-
-  return normalized.slice(0, MAX_ATTACHMENT_FILENAME_LENGTH)
-}
-
-function normalizeAttachmentContentType(value: unknown) {
-  const normalized = typeof value === 'string' && value.trim()
-    ? value.trim().toLowerCase()
-    : 'application/octet-stream'
-
-  if (!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(normalized)) {
-    return 'application/octet-stream'
-  }
-
-  return normalized.slice(0, MAX_ATTACHMENT_CONTENT_TYPE_LENGTH)
-}
-
-function normalizeAttachmentBase64(value: unknown) {
-  if (typeof value !== 'string' || !value.trim()) {
-    throw createHttpError(400, '附件内容不能为空', 'ATTACHMENT_CONTENT_REQUIRED')
-  }
-
-  const normalized = value.trim()
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(normalized) || normalized.length % 4 !== 0) {
-    throw createHttpError(400, '附件内容不是有效的 base64', 'ATTACHMENT_CONTENT_INVALID')
-  }
-
-  return normalized
-}
-
-function getAttachmentFileExtension(filename: string) {
-  const lastSegment = filename.toLowerCase().split(/[\\/]/).pop() ?? ''
-  const dotIndex = lastSegment.lastIndexOf('.')
-  return dotIndex >= 0 ? lastSegment.slice(dotIndex + 1) : ''
-}
-
-function uint32be(value: number) {
-  const buffer = Buffer.alloc(4)
-  buffer.writeUInt32BE(value)
-  return buffer
-}
-
-function getAttachmentContentHashLocal(content: Buffer) {
-  return createHash('sha256').update(content).digest('hex')
-}
 
 function getRawRequestBody(ctx: Koa.Context) {
   const rawBody = (ctx.request as Koa.Request & { rawBody?: unknown }).rawBody
@@ -6658,187 +4700,4 @@ function buildForwardedMessageFailureMetadata(payload: ReturnType<typeof normali
     originalRecipient: payload.originalRecipient,
     messageId: payload.messageId,
   }
-}
-
-function buildContentDisposition(filename: string) {
-  const safeAscii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
-  return `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
-}
-
-function buildInlineContentDisposition(filename: string) {
-  const safeAscii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
-  return `inline; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
-}
-
-function isPreviewSafeContentType(value: string) {
-  return [
-    'application/pdf',
-    'image/gif',
-    'image/jpeg',
-    'image/png',
-    'image/webp',
-    'text/csv',
-    'text/plain',
-  ].includes(value.toLowerCase())
-}
-
-async function assertWritableAccount(accountId: string) {
-  const account = await prisma.account.findUnique({
-    where: { id: accountId },
-    select: {
-      id: true,
-      status: true,
-    },
-  })
-
-  if (!account) {
-    throw createHttpError(404, '邮箱账号不存在', 'ACCOUNT_NOT_FOUND')
-  }
-  if (account.status === 'disabled') {
-    throw createHttpError(400, '邮箱账号已停用', 'ACCOUNT_DISABLED')
-  }
-}
-
-function normalizeDraftCreatePayload(input: unknown) {
-  const body = asRecord(input)
-  return {
-    ...normalizeDraftFields(body),
-    accountId: normalizeRequiredString(body.accountId, 'accountId', 80),
-  }
-}
-
-function normalizeDraftPatchPayload(input: unknown) {
-  const body = asRecord(input)
-  const data: {
-    accountId?: string
-    to?: string | null
-    cc?: string | null
-    bcc?: string | null
-    subject?: string | null
-    bodyText?: string | null
-    bodyHtml?: string | null
-  } = {}
-
-  if (typeof body.accountId !== 'undefined') data.accountId = normalizeRequiredString(body.accountId, 'accountId', 80)
-  if (typeof body.to !== 'undefined') data.to = normalizeAddressList(body.to, 'to', false)
-  if (typeof body.cc !== 'undefined') data.cc = normalizeAddressList(body.cc, 'cc', false)
-  if (typeof body.bcc !== 'undefined') data.bcc = normalizeAddressList(body.bcc, 'bcc', false)
-  if (typeof body.subject !== 'undefined') data.subject = normalizeHeaderString(body.subject, 'subject', 255)
-  if (typeof body.bodyText !== 'undefined') data.bodyText = normalizeOptionalMessageString(body.bodyText, 'bodyText', 100_000)
-  if (typeof body.bodyHtml !== 'undefined') data.bodyHtml = sanitizeDraftHtml(normalizeOptionalMessageString(body.bodyHtml, 'bodyHtml', 250_000))
-
-  return data
-}
-
-function normalizeDraftFields(body: Record<string, unknown>) {
-  return {
-    to: normalizeAddressList(body.to, 'to', false),
-    cc: normalizeAddressList(body.cc, 'cc', false),
-    bcc: normalizeAddressList(body.bcc, 'bcc', false),
-    subject: normalizeHeaderString(body.subject, 'subject', 255),
-    bodyText: normalizeOptionalMessageString(body.bodyText, 'bodyText', 100_000),
-    // 草稿可由 Agent API 写入，且前端预览直接渲染 HTML，必须与收件邮件同样消毒。
-    bodyHtml: sanitizeDraftHtml(normalizeOptionalMessageString(body.bodyHtml, 'bodyHtml', 250_000)),
-  }
-}
-
-function sanitizeDraftHtml(value: string | null) {
-  return value ? sanitizeEmailHtml(value) || null : null
-}
-
-function normalizeSendPayload(input: unknown) {
-  const body = asRecord(input)
-  const accountId = normalizeRequiredString(body.accountId, 'accountId', 80)
-  const to = normalizeAddressList(body.to, 'to', true)
-  const cc = normalizeAddressList(body.cc, 'cc', false)
-  const bcc = normalizeAddressList(body.bcc, 'bcc', false)
-  const subject = normalizeHeaderString(body.subject, 'subject', 255)
-  const bodyText = normalizeOptionalMessageString(body.bodyText, 'bodyText', 100_000)
-  const bodyHtml = normalizeOptionalMessageString(body.bodyHtml, 'bodyHtml', 250_000)
-  const attachments = normalizeOutgoingAttachmentsLocal(body.attachments)
-
-  if (!subject) {
-    throw createHttpError(400, '邮件主题不能为空', 'MESSAGE_SUBJECT_REQUIRED')
-  }
-  if (!bodyText && !bodyHtml && !attachments.length && !normalizeAttachmentIdsLocal(body.draftAttachmentIds ?? []).length) {
-    throw createHttpError(400, '邮件正文或附件不能为空', 'MESSAGE_BODY_REQUIRED')
-  }
-
-  return {
-    accountId,
-    to,
-    ...(cc ? { cc } : {}),
-    ...(bcc ? { bcc } : {}),
-    subject,
-    ...(bodyText ? { bodyText } : {}),
-    ...(bodyHtml ? { bodyHtml } : {}),
-    attachments,
-    ...(typeof body.inReplyTo !== 'undefined' ? { inReplyTo: normalizeMessageIdHeaderLocal(body.inReplyTo, 'inReplyTo') } : {}),
-    ...(typeof body.references !== 'undefined' ? { references: normalizeMessageReferencesLocal(body.references) } : {}),
-  }
-}
-
-function normalizeHeaderString(value: unknown, field: string, maxLength: number) {
-  const normalized = normalizeOptionalMessageString(value, field, maxLength)
-  if (normalized && /[\u0000-\u001f\u007f]/.test(normalized)) {
-    throw createHttpError(400, `${field} 包含非法控制字符`, 'FIELD_INVALID', { field })
-  }
-
-  return normalized
-}
-
-function normalizeOptionalMessageString(value: unknown, field: string, maxLength: number) {
-  if (value == null) {
-    return null
-  }
-  if (typeof value !== 'string') {
-    throw createHttpError(400, `${field} 必须是字符串`, 'FIELD_INVALID', { field })
-  }
-
-  const normalized = value.trim()
-  if (!normalized) {
-    return null
-  }
-  if (normalized.length > maxLength) {
-    throw createHttpError(400, `${field} 不能超过 ${maxLength} 个字符`, 'FIELD_INVALID', { field, maxLength })
-  }
-
-  return normalized
-}
-
-function normalizeAddressList(value: unknown, field: string, required: boolean) {
-  if (value == null || value === '') {
-    if (required) {
-      throw createHttpError(400, `${field} 不能为空`, 'MESSAGE_RECIPIENT_REQUIRED', { field })
-    }
-    return null
-  }
-  if (typeof value !== 'string') {
-    throw createHttpError(400, `${field} 必须是字符串`, 'FIELD_INVALID', { field })
-  }
-
-  const parts = value.split(/[;,]/).map((part) => part.trim()).filter(Boolean)
-  if (!parts.length) {
-    if (required) {
-      throw createHttpError(400, `${field} 不能为空`, 'MESSAGE_RECIPIENT_REQUIRED', { field })
-    }
-    return null
-  }
-
-  const invalid = parts.find((part) => !isValidMailbox(part))
-  if (invalid) {
-    throw createHttpError(400, `${field} 包含无效邮箱地址：${invalid}`, 'MESSAGE_RECIPIENT_INVALID', { field, value: invalid })
-  }
-  const unsafe = parts.find((part) => /[\u0000-\u001f\u007f]/.test(part))
-  if (unsafe) {
-    throw createHttpError(400, `${field} 包含非法控制字符`, 'FIELD_INVALID', { field })
-  }
-
-  return parts.join(', ')
-}
-
-function isValidMailbox(value: string) {
-  const angleMatch = value.match(/<([^<>]+)>$/)
-  const address = angleMatch?.[1] ?? value
-  return /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(address.trim())
 }

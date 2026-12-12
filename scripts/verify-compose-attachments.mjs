@@ -9,9 +9,9 @@ const editor = readFileSync('apps/web/src/components/compose/RichTextEditor.vue'
 const attachments = readFileSync('server/utils/attachments.ts', 'utf8')
 const types = readFileSync('apps/web/src/types/mail.ts', 'utf8')
 
-assertIncludes(api, 'const MAX_ATTACHMENT_COUNT = 20', 'api attachment count limit')
-assertIncludes(api, 'const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024', 'api per-file limit')
-assertIncludes(api, 'const MAX_TOTAL_ATTACHMENT_BYTES = 200 * 1024 * 1024', 'api total limit')
+assertIncludes(api, 'value.length > MAX_ATTACHMENT_COUNT', 'api attachment count limit')
+assertIncludes(api, 'fileSize: MAX_ATTACHMENT_BYTES', 'api per-file limit')
+assertIncludes(api, 'total > MAX_TOTAL_ATTACHMENT_BYTES', 'api total limit')
 assertIncludes(attachments, 'export const MAX_ATTACHMENT_COUNT = 20', 'shared attachment count limit')
 assertIncludes(attachments, 'export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024', 'shared per-file limit')
 assertIncludes(attachments, 'export const MAX_TOTAL_ATTACHMENT_BYTES = 200 * 1024 * 1024', 'shared total limit')

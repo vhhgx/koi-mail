@@ -1,7 +1,6 @@
 import multer from '@koa/multer'
-import { MAX_ATTACHMENT_BYTES } from '../modules/attachments/limits.js'
+import { MAX_ATTACHMENT_BYTES, isBlockedAttachmentType } from '../../../../server/utils/attachments.js'
 import { createHttpError } from '../shared/errors.js'
-import { isBlockedAttachmentType } from '../../../../server/utils/attachments.js'
 
 export const upload = multer({
   storage: multer.memoryStorage(),
