@@ -9,6 +9,9 @@ datasource db {
 
 model Account {
   id          String  @id @default(cuid())
+  // NULL denotes an instance-managed account. Preserve an owner tombstone on user deletion.
+  ownerUserId String?
+  adminVisible Boolean @default(false)
   displayName String?
   alias       String?
   color       String?
@@ -65,6 +68,7 @@ model Account {
   assignedMailRules MailRule[]         @relation("MailRuleAssignToAgent")
   notificationRules NotificationRule[]
 
+  @@index([ownerUserId, adminVisible])
   @@index([isAgentDedicated])
   @@index([defaultAgentAppId])
 }
@@ -578,6 +582,8 @@ model Email {
   inReplyTo      String?
   referencesJson String  @default("[]")
   uid            Int
+  uidValidity    String @default("")
+  remoteFolder   String?
   folder         String  @default("inbox")
 
   subject     String
@@ -627,7 +633,7 @@ model Email {
   mailTasks        MailTask[]
   mailEvents       MailEvent[]
 
-  @@unique([accountId, folder, uid])
+  @@unique([accountId, remoteFolder, uidValidity, uid])
   @@index([accountId, date(sort: Desc)])
   @@index([accountId, folder, isDeleted, date(sort: Desc)])
   @@index([isNew, date(sort: Desc)])
@@ -699,6 +705,12 @@ model SentMessage {
   sentAt         DateTime  @default(now())
   scheduledAt    DateTime?
   scheduledByUserId String?
+  senderUserId String?
+  senderAgentAppId String?
+  deliveryStartedAt DateTime?
+  inReplyTo String?
+  referencesJson String @default("[]")
+  followUpDelayMs Float?
   followUpAt     DateTime?
   followUpStatus String?   // pending, replied, dismissed
 
@@ -708,6 +720,7 @@ model SentMessage {
   attempts    SentMessageAttempt[]
 
   @@index([accountId, sentAt(sort: Desc)])
+  @@index([status, scheduledAt])
   @@index([messageId])
 }
 
