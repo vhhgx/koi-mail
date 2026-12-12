@@ -614,6 +614,14 @@ async function storeAttachmentContent(accountId: string, content: Buffer) {
   return relativePath
 }
 
+export async function deleteAttachmentFile(contentPath: string) {
+  try {
+    await unlink(resolveAttachmentStoragePath(contentPath))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+}
+
 async function removeStoredAttachmentContent(contentPath: string | null | undefined) {
   if (!contentPath) return
   await unlink(resolveAttachmentStoragePath(contentPath)).catch(() => undefined)

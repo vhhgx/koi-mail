@@ -2003,7 +2003,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
                 </div>
                 <div class="text-[11px] text-muted-foreground">
                   {{ formatAttachmentSize(attachment.size) }}
-                  <span v-if="attachmentPreviewLabel(attachment)"> · {{ attachmentPreviewLabel(attachment) }}</span>
+                  <span v-if="attachmentPreviewLabel(attachment)" :title="attachment.previewError || undefined"> · {{ attachmentPreviewLabel(attachment) }}</span>
                 </div>
               </div>
               <div v-if="attachment.id && attachment.downloadable" class="ml-1 flex shrink-0 items-center gap-0.5">

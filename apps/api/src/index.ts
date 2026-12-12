@@ -59,6 +59,7 @@ import {
 import { getMailSchedulerState, startMailScheduler, stopMailScheduler } from '../../../server/utils/mail-scheduler.js'
 import { subscribeMailEvents } from '../../../server/utils/mail-events.js'
 import { assertMailboxAccess, getAuthorizedAccountIds, mailboxScope } from '../../../server/utils/auth.js'
+import { runAttachmentRetentionCleanup } from '../../../server/utils/attachment-retention.js'
 import { getSystemSettings, refreshSystemSettingsCache } from '../../../server/utils/system-settings.js'
 import { findNewRecipientDomains } from '../../../server/utils/recipient-risk.js'
 import { getRemoteImageCacheState, recordRemoteImageFailure, storeRemoteImageSuccess } from '../../../server/utils/remote-image-cache.js'
@@ -13069,18 +13070,7 @@ function scanAttachmentWithClamAv(content: Buffer, config: ClamAvConfig): Promis
 }
 
 async function runAttachmentRetentionCleanupLocal(options: { dryRun?: boolean }) {
-  const settings = await getSystemSettingsLocal()
-  const now = new Date()
-  const dryRun = options.dryRun === true
-  const orphanDraftAttachments = await cleanupOrphanDraftAttachmentsLocal(settings, now, dryRun)
-  const oversizedIncomingContent = await cleanupOversizedIncomingContentLocal(settings, now, dryRun)
-
-  return {
-    dryRun,
-    orphanDraftAttachments,
-    oversizedIncomingContent,
-    totalBytesFreed: dryRun ? 0 : orphanDraftAttachments.bytes + oversizedIncomingContent.bytes,
-  }
+  return runAttachmentRetentionCleanup({ ...options, settings: await getSystemSettings() })
 }
 
 function buildAttachmentCleanupReportLocal(result: Awaited<ReturnType<typeof runAttachmentRetentionCleanupLocal>>) {
@@ -13095,66 +13085,6 @@ function buildAttachmentCleanupReportLocal(result: Awaited<ReturnType<typeof run
       totalBytesFreed: result.totalBytesFreed,
     },
     result,
-  }
-}
-
-async function cleanupOrphanDraftAttachmentsLocal(settings: ReturnType<typeof normalizeSystemSettings>, now: Date, dryRun: boolean) {
-  if (settings.orphanDraftAttachmentTtlDays <= 0) return disabledAttachmentCleanupSection()
-
-  const cutoff = daysAgo(now, settings.orphanDraftAttachmentTtlDays)
-  const where = {
-    source: 'draft',
-    draftMessageId: null,
-    createdAt: { lt: cutoff },
-  }
-  const [count, bytesAggregate] = await Promise.all([
-    prisma.mailAttachment.count({ where }),
-    prisma.mailAttachment.aggregate({
-      where: { ...where, content: { not: null } },
-      _sum: { size: true },
-    }),
-  ])
-  const bytes = bytesAggregate._sum.size ?? 0
-
-  if (!dryRun && count > 0) {
-    await prisma.mailAttachment.deleteMany({ where })
-  }
-
-  return { enabled: true, cutoff, count, bytes }
-}
-
-async function cleanupOversizedIncomingContentLocal(settings: ReturnType<typeof normalizeSystemSettings>, now: Date, dryRun: boolean) {
-  if (settings.oversizedAttachmentContentTtlDays <= 0) return disabledAttachmentCleanupSection()
-
-  const cutoff = daysAgo(now, settings.oversizedAttachmentContentTtlDays)
-  const where = {
-    source: 'incoming',
-    content: { not: null },
-    size: { gt: settings.maxAttachmentDownloadBytes },
-    createdAt: { lt: cutoff },
-  }
-  const [count, bytesAggregate] = await Promise.all([
-    prisma.mailAttachment.count({ where }),
-    prisma.mailAttachment.aggregate({ where, _sum: { size: true } }),
-  ])
-  const bytes = bytesAggregate._sum.size ?? 0
-
-  if (!dryRun && count > 0) {
-    await prisma.mailAttachment.updateMany({
-      where,
-      data: { content: null },
-    })
-  }
-
-  return { enabled: true, cutoff, count, bytes }
-}
-
-function disabledAttachmentCleanupSection() {
-  return {
-    enabled: false,
-    cutoff: null,
-    count: 0,
-    bytes: 0,
   }
 }
 

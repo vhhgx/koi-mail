@@ -1,5 +1,6 @@
-import { prisma } from './prisma'
-import { getCachedSystemSettings, type SystemSettings } from './system-settings'
+import { prisma } from './prisma.js'
+import { getCachedSystemSettings, type SystemSettings } from './system-settings.js'
+import { deleteAttachmentFile } from './attachments.js'
 
 type CleanupOptions = {
   dryRun?: boolean
@@ -72,21 +73,33 @@ async function cleanupOversizedIncomingContent(settings: SystemSettings, now: Da
   const cutoff = daysAgo(now, settings.oversizedAttachmentContentTtlDays)
   const where = {
     source: 'incoming',
-    content: { not: null },
+    OR: [{ content: { not: null } }, { contentPath: { not: null } }],
     size: { gt: settings.maxAttachmentDownloadBytes },
     createdAt: { lt: cutoff },
   }
-  const [count, bytesAggregate] = await Promise.all([
-    prisma.mailAttachment.count({ where }),
-    prisma.mailAttachment.aggregate({ where, _sum: { size: true } }),
-  ])
-  const bytes = bytesAggregate._sum.size ?? 0
-
-  if (!dryRun && count > 0) {
-    await prisma.mailAttachment.updateMany({
-      where,
-      data: { content: null },
+  let count = 0
+  let bytes = 0
+  let cursor = ''
+  for (;;) {
+    const page = await prisma.mailAttachment.findMany({
+      where: { ...where, id: { gt: cursor } }, orderBy: { id: 'asc' }, take: 100,
+      select: { id: true, contentPath: true, size: true },
     })
+    if (!page.length) break
+    for (const item of page) {
+      cursor = item.id
+      if (!dryRun) {
+        // On an IO failure retain the path for the next cleanup run.
+        if (item.contentPath) await deleteAttachmentFile(item.contentPath)
+        const changed = await prisma.mailAttachment.updateMany({
+          where: { ...where, id: item.id, contentPath: item.contentPath },
+          data: { content: null, contentPath: null },
+        })
+        if (!changed.count) continue
+      }
+      count++
+      bytes += item.size
+    }
   }
 
   return { enabled: true, cutoff, count, bytes }

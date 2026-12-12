@@ -1081,7 +1081,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             <span class="text-muted-foreground">{{ compose.attachments.length }} 个</span>
             <span v-if="!compose.attachments.length" class="hidden text-[11px] font-normal text-muted-foreground/80 sm:inline">· 支持直接拖拽文件到页面任意位置</span>
           </div>
-          <label class="inline-flex h-7 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted">
+          <label title="最多 20 个，单个不超过 100MB，总大小不超过 200MB" class="inline-flex h-7 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted">
             添加附件
             <input class="hidden" type="file" multiple @change="event => {
               const input = event.target as HTMLInputElement
@@ -1379,7 +1379,7 @@ async function runAiAttachmentCheck(attachment: ComposeState['attachments'][numb
             <Button variant="outline" class="h-10 rounded-xl px-3 text-xs sm:h-9 sm:px-4" :disabled="props.isSavingDraft || !composeAccountId" @click="emit('saveDraft')">
               {{ props.isSavingDraft ? '保存中' : compose.draftId ? '更新草稿' : '保存草稿' }}
             </Button>
-            <Button class="h-10 rounded-xl px-4 text-[13px] font-medium sm:h-9 sm:px-5" :disabled="!canSubmit" @click="sendButtonClick">
+            <Button class="h-10 rounded-xl px-4 text-[13px] font-medium sm:h-9 sm:px-5" :title="blockingAttachmentReason || undefined" :disabled="!canSubmit" @click="sendButtonClick">
               <Clock v-if="scheduleEnabled" class="h-4 w-4" />
               <Send v-else class="h-4 w-4" />
               <span>{{ props.isSending ? '发送中' : scheduleEnabled ? '定时发送' : '发送邮件' }}</span>

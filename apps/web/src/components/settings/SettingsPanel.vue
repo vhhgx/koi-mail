@@ -1688,6 +1688,11 @@ function goBackToMailbox() {
                   </div>
                 </div>
 
+                <div v-if="attachmentSummaryData.bySource.length" class="flex flex-wrap gap-2 px-4 py-2 text-xs text-muted-foreground">
+                  <span v-for="item in attachmentSummaryData.bySource" :key="item.source" class="rounded-lg bg-muted px-2 py-1">
+                    {{ attachmentSourceLabel(item.source) }} · {{ item.count }} 个 · {{ formatAttachmentSize(item.bytes) }}
+                  </span>
+                </div>
                 <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                   <span class="text-xs text-muted-foreground">清理过期孤儿草稿附件与超限旧附件</span>
                   <div class="flex flex-wrap items-center gap-2">
