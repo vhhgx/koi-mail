@@ -22,6 +22,7 @@
 </p>
 
 <p>
+  <a href="#-界面预览">界面预览</a> ·
   <a href="#-核心特性">核心特性</a> ·
   <a href="#️-系统架构">系统架构</a> ·
   <a href="#-快速开始">快速开始</a> ·
@@ -30,6 +31,10 @@
   <a href="ROADMAP.md">路线图</a> ·
   <a href="AUDIT.md">安全审计</a>
 </p>
+
+<br />
+
+<img src="docs/screenshots/inbox-bilingual.png" alt="Koi Mail 主界面：多邮箱聚合、自动折叠收纳与段落式双语对照翻译" width="100%" />
 
 </div>
 
@@ -46,6 +51,49 @@
 | **外文邮件阅读割裂、来回切翻译软件** | **段落式双语对照翻译**保留 HTML 原排版、译文持久化落库，支持会话自动翻译与**中文搜索直接命中外文译文** |
 | **AI Agent 接管邮箱风险高** | 内置 `/api/mcp` 与零依赖 `koi-agent` CLI，提供浏览器设备码授权、邮箱级最小权限控制与写操作人工确认队列 |
 | **Web 邮箱移动端体验差** | 原生感移动端适配、下拉刷新、手势返回历史栈、字体强缓存与 **PWA 安装到桌面/主屏幕** |
+
+---
+
+## 📸 界面预览
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/today-briefing.png" alt="今日工作台与 AI 工作回顾简报" width="100%" />
+      <br />
+      <sub><strong>「此刻」工作台 &amp; 持久化 AI 工作简报</strong></sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/ai-summary.png" alt="可拖拽 AI 邮件总结悬浮卡片" width="100%" />
+      <br />
+      <sub><strong>可拖拽 AI 邮件总结悬浮卡片</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/presend-guard.png" alt="发前 AI 润色与防泄密/漏附件检查" width="100%" />
+      <br />
+      <sub><strong>发前安全审核（Pre-send Guard）与润色</strong></sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/scheduled-send.png" alt="自定义定时发送与未回复跟进提醒" width="100%" />
+      <br />
+      <sub><strong>自定义定时发信 &amp; 未回复跟进提醒</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/attachments-center.png" alt="全部附件中心与发票自动归类打包" width="100%" />
+      <br />
+      <sub><strong>全部附件中心 &amp; 发票自动识别打包</strong></sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/mcp-agent-auth.png" alt="Agent 与 MCP 浏览器设备码最小权限授权" width="100%" />
+      <br />
+      <sub><strong>Agent / MCP 浏览器设备码最小权限授权</strong></sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
