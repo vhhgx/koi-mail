@@ -40,5 +40,7 @@ password-hash-backup.txt
 .zephyr/
 .claude/
 
-# Private planning docs (local only)
+# Private planning & audit docs (local only)
 ROADMAP.md
+AUDIT.md
+AUDIT-*.md
