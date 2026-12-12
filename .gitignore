@@ -39,3 +39,6 @@ password-hash-backup.txt
 # Local AI / workspace metadata
 .zephyr/
 .claude/
+
+# Private planning docs (local only)
+ROADMAP.md

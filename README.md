@@ -28,7 +28,6 @@
   <a href="#-快速开始">快速开始</a> ·
   <a href="#-mcpcli-与自定义打包">MCP &amp; CLI</a> ·
   <a href="#️-安全基线与生产部署">安全与部署</a> ·
-  <a href="ROADMAP.md">路线图</a> ·
   <a href="AUDIT.md">安全审计</a>
 </p>
 
@@ -475,7 +474,6 @@ koi-mail/
 ├── deploy/nginx/            # Nginx 反向代理配置示例
 ├── tests/                   # Vitest 单元与安全回归测试
 ├── scripts/                 # 开发启动、生产入口、转发网关与端到端验收脚本
-├── ROADMAP.md               # 产品规划与功能清单
 ├── AUDIT.md                 # 安全与工程审计记录
 ├── Dockerfile               # 多阶段生产构建镜像
 └── docker-compose.yml       # Docker Compose 编排文件
