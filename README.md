@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="apps/web/public/icon.svg" alt="Koi Mail Logo" width="84" height="84" />
+<img src="docs/assets/koi-icon.png" alt="Koi Mail Logo" width="116" />
 
 <h1>Koi Mail</h1>
 
