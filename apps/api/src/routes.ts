@@ -62,6 +62,14 @@ import {
   isPrismaNotFound,
 } from './shared/errors.js'
 import {
+  destroySession,
+  getCurrentSession,
+  getCurrentUser,
+  requireAdmin,
+  requireUser,
+  type AuthUser,
+} from './shared/session.js'
+import {
   getRemoteImageCacheState,
   recordRemoteImageFailure,
   storeRemoteImageSuccess,
@@ -78,27 +86,32 @@ import {
 } from '../../../server/utils/attachments.js'
 import { MAX_ATTACHMENT_BYTES } from './modules/attachments/limits.js'
 import { Prisma } from '@prisma/client'
-import { SESSION_COOKIE } from './shared/session.js'
-import { assertLoginAllowedForRequest, recordLoginAttemptForRequest } from '../../../server/utils/login-rate-limit.js'
 import { assertMailboxAccess, getAuthorizedAccountIds, mailboxScope } from '../../../server/utils/auth.js'
+import { buildAuditActionFilter, visibleAuditScope } from './shared/audit-scope.js'
 import { buildStoredZip, type StoredZipEntry, uniqueZipEntryName } from '../../../server/utils/zip.js'
 import { clearAccountSyncRuns, getAccountSyncRun, listSyncRuns } from '../../../server/utils/sync-registry.js'
 import { createConnection } from 'node:net'
-import { createHash, createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { deserializeCidImages, normalizeCid } from '../../../server/utils/email-images.js'
 import { encryptSecret, isMailSecretConfigured } from '../../../server/utils/crypto.js'
 import { fetchRemoteImage } from './remote-image-fetch.js'
 import { findNewRecipientDomains } from '../../../server/utils/recipient-risk.js'
+import { getKoaRequestOrigin } from './shared/origin.js'
 import { getMailSchedulerState, startMailScheduler } from '../../../server/utils/mail-scheduler.js'
 import { getOAuthRedirectUri, providerDefaults } from '../../../server/utils/providers.js'
-import { getSystemSettings, refreshSystemSettingsCache } from '../../../server/utils/system-settings.js'
+import { getSystemSettings } from '../../../server/utils/system-settings.js'
+import { getSystemSettingsDefaultsLocal, getSystemSettingsLocal, updateSystemSettingsLocal } from './shared/settings.js'
+import { hashPassword } from './modules/auth/password.js'
 import { isSecureRequest } from './middleware/security.js'
 import { listIdleWatchers, startIdleWatcher, stopIdleWatcher } from '../../../server/utils/idle-watchers.js'
 import { markEmailsReadRemoteBatch, syncRemoteEmailState } from '../../../server/utils/real-mail.js'
 import { normalizeEmailListQuery } from '../../../server/utils/email-list-validation.js'
 import { normalizeMailHost } from '../../../server/utils/mail-host.js'
-import { port } from './config.js'
+import { normalizePassword, normalizeUsername } from './modules/auth/validation.js'
 import { prisma } from '../../../server/utils/prisma.js'
+import { registerAuthRoutes } from './modules/auth/routes.js'
+import { registerHealthRoutes } from './modules/health/routes.js'
+import { requireAccountPermission, requireEmailPermission } from './shared/permissions.js'
 import { runAccountOpsBridge } from './bridges/accounts.js'
 import { runAttachmentRetentionCleanup } from '../../../server/utils/attachment-retention.js'
 import { runRetryBridge } from './bridges/retry.js'
@@ -115,170 +128,9 @@ import { writeAuditLog } from './shared/audit.js'
 export function createRouter() {
   const router = new Router()
 
-  router.get('/api/health', async (ctx) => {
-    await prisma.$queryRaw`SELECT 1`
-    ctx.body = {
-      ok: true,
-      service: 'koi-mail-api',
-      runtime: 'koa',
-    }
-  })
+  registerHealthRoutes(router)
 
-  router.get('/api/auth/me', async (ctx) => {
-    const user = await getCurrentUser(ctx)
-    ctx.body = {
-      user: user ? serializeUser(user) : null,
-      setupRequired: !(await hasAdminUser()),
-    }
-  })
-
-  router.post('/api/auth/login', async (ctx) => {
-    const payload = normalizeLoginPayload(ctx.request.body)
-    const loginRequest = { email: payload.email, ip: getRequestIp(ctx) }
-    try {
-      await assertLoginAllowedForRequest(loginRequest)
-    } catch (error) {
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorEmail: payload.email,
-        action: 'auth.login.locked',
-        status: 'failure',
-        errorSummary: '登录尝试过多',
-      })
-      throw error
-    }
-    const user = await prisma.user.findUnique({ where: { email: payload.email } })
-
-    const isValidLogin = user && user.status === 'active' && await verifyPassword(payload.password, user.passwordHash)
-    if (!isValidLogin) {
-      await recordLoginAttemptForRequest(loginRequest, 'failure', !user ? 'invalid-credentials' : 'invalid-password-or-status')
-      await writeAuditLog(ctx, {
-        actorType: 'user',
-        actorEmail: payload.email,
-        action: 'auth.login.failure',
-        targetType: 'user',
-        targetId: user?.id ?? null,
-        status: 'failure',
-        errorSummary: '邮箱或密码不正确',
-      })
-      ctx.throw(401, 'Email or password is incorrect')
-      return
-    }
-
-    const session = await createSession(ctx, user.id)
-    await recordLoginAttemptForRequest(loginRequest, 'success')
-    await writeAuditLog(ctx, {
-      actorType: 'user',
-      actorId: user.id,
-      actorEmail: user.email,
-      action: 'auth.login.success',
-      targetType: 'user',
-      targetId: user.id,
-      metadata: { sessionId: session.id },
-    })
-
-    ctx.body = {
-      user: serializeUser(user),
-    }
-  })
-
-  router.post('/api/auth/logout', async (ctx) => {
-    const user = await getCurrentUser(ctx)
-    await destroySession(ctx)
-    await writeAuditLog(ctx, {
-      actorType: 'user',
-      actorId: user?.id ?? null,
-      actorEmail: user?.email ?? null,
-      action: 'auth.logout',
-      targetType: 'user',
-      targetId: user?.id ?? null,
-    })
-    ctx.body = { ok: true }
-  })
-
-  router.post('/api/auth/change-password', async (ctx) => {
-    const user = await requireUser(ctx)
-    const body = asRecord(ctx.request.body)
-    const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : ''
-    if (!currentPassword) {
-      throw createHttpError(400, '请输入当前密码', 'AUTH_CURRENT_PASSWORD_REQUIRED')
-    }
-
-    const dbUser = await prisma.user.findUnique({
-      where: { id: user.id },
-      select: { id: true, email: true, displayName: true, passwordHash: true },
-    })
-    if (!dbUser) {
-      throw createHttpError(404, '用户不存在', 'USER_NOT_FOUND')
-    }
-
-    const valid = await verifyPassword(currentPassword, dbUser.passwordHash)
-    if (!valid) {
-      throw createHttpError(400, '当前密码不正确', 'AUTH_CURRENT_PASSWORD_INVALID')
-    }
-
-    const newPassword = normalizePassword(body.newPassword, {
-      username: dbUser.email,
-      displayName: dbUser.displayName,
-    })
-    const passwordHash = await hashPassword(newPassword)
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash },
-    })
-
-    // 改密必须踢掉其它会话，否则被盗会话在改密后仍能继续用到过期为止。
-    const currentSession = await getCurrentSession(ctx)
-    await prisma.session.deleteMany({
-      where: {
-        userId: user.id,
-        ...(currentSession ? { id: { not: currentSession.id } } : {}),
-      },
-    })
-
-    await writeAuditLog(ctx, {
-      actorType: 'user',
-      actorId: user.id,
-      actorEmail: user.email,
-      action: 'auth.change_password',
-      targetType: 'user',
-      targetId: user.id,
-    })
-
-    ctx.body = { ok: true }
-  })
-
-  router.post('/api/setup', async (ctx) => {
-    if (await hasAdminUser()) {
-      ctx.throw(403, 'Setup is already complete')
-    }
-
-    const payload = normalizeSetupPayload(ctx.request.body)
-    const user = await prisma.user.create({
-      data: {
-        email: payload.email,
-        displayName: payload.displayName,
-        passwordHash: await hashPassword(payload.password),
-        role: 'admin',
-        status: 'active',
-      },
-    })
-
-    await createSession(ctx, user.id)
-    await writeAuditLog(ctx, {
-      actorType: 'user',
-      actorId: user.id,
-      actorEmail: user.email,
-      action: 'setup.admin_created',
-      targetType: 'user',
-      targetId: user.id,
-    })
-
-    ctx.body = {
-      user: serializeUser(user),
-    }
-  })
+  registerAuthRoutes(router)
 
   router.post('/api/agent-auth/device/start', async (ctx) => {
     assertAgentDeviceStartRateLimitLocal(getRequestIp(ctx))
@@ -7504,10 +7356,6 @@ export function createRouter() {
   return router
 }
 
-const SESSION_TTL_DAYS = 7
-
-const MIN_PASSWORD_LENGTH = 12
-
 const ALLOWED_ACCOUNT_PROVIDERS = new Set(['custom', 'gmail', 'outlook'])
 
 const ALLOWED_ACCOUNT_STATUSES = new Set(['demo', 'connected', 'error', 'disabled'])
@@ -7549,15 +7397,6 @@ const FORWARD_SIGNATURE_TOLERANCE_MS = 5 * 60 * 1000
 const ALLOWED_BATCH_EMAIL_ACTIONS = new Set(['mark-read', 'mark-unread', 'flag', 'unflag', 'archive', 'delete'])
 
 const TICKET_STATUSES = new Set(['open', 'in_progress', 'waiting', 'closed'])
-
-function scrypt(password: string, salt: string, keylen: number, options: { N: number, r: number, p: number, maxmem: number }) {
-  return new Promise<Buffer>((resolve, reject) => {
-    scryptCallback(password, salt, keylen, options, (error, derivedKey) => {
-      if (error) reject(error)
-      else resolve(derivedKey)
-    })
-  })
-}
 
 const agentDevicePollBuckets = new Map<string, { count: number, resetAt: number }>()
 
@@ -7851,177 +7690,6 @@ async function findAssignmentSourceLocal(email: { assignmentSourceEmailId: strin
   }
 }
 
-type AuthUser = {
-  id: string
-  email: string
-  displayName: string | null
-  role: string
-  status: string
-}
-
-async function getCurrentUser(ctx: Koa.Context): Promise<AuthUser | null> {
-  const token = ctx.cookies.get(SESSION_COOKIE)
-  if (!token) {
-    return null
-  }
-
-  const session = await prisma.session.findUnique({
-    where: { tokenHash: hashSessionToken(token) },
-    include: {
-      user: {
-        select: {
-          id: true,
-          email: true,
-          displayName: true,
-          role: true,
-          status: true,
-        },
-      },
-    },
-  })
-
-  if (!session || session.revokedAt || session.expiresAt <= new Date() || session.user.status !== 'active') {
-    ctx.cookies.set(SESSION_COOKIE, '', { path: '/', maxAge: 0 })
-    return null
-  }
-
-  const now = new Date()
-  if (!session.lastSeenAt || now.getTime() - session.lastSeenAt.getTime() > 5 * 60 * 1000) {
-    await prisma.session.update({
-      where: { id: session.id },
-      data: { lastSeenAt: now },
-    }).catch(() => undefined)
-  }
-
-  return session.user
-}
-
-async function requireUser(ctx: Koa.Context) {
-  const user = await getCurrentUser(ctx)
-  if (!user) {
-    ctx.throw(401, '请先登录')
-    return null as never
-  }
-
-  return user
-}
-
-async function requireAdmin(ctx: Koa.Context) {
-  const user = await requireUser(ctx)
-  if (user.role !== 'admin') {
-    ctx.throw(403, '需要管理员权限')
-    return null as never
-  }
-
-  return user
-}
-
-async function getCurrentSession(ctx: Koa.Context) {
-  const token = ctx.cookies.get(SESSION_COOKIE)
-  if (!token) return null
-  return await prisma.session.findUnique({
-    where: { tokenHash: hashSessionToken(token) },
-    select: { id: true, userId: true, revokedAt: true, expiresAt: true },
-  })
-}
-
-async function requireAccountPermission(ctx: Koa.Context, accountId: string, permission: 'canRead' | 'canWrite' | 'canSend' = 'canRead') {
-  const user = await requireUser(ctx)
-  await assertMailboxAccess(user, accountId, permission)
-  return user
-}
-
-async function requireEmailPermission(ctx: Koa.Context, emailId: string, permission: 'canRead' | 'canWrite' | 'canSend' = 'canRead') {
-  const email = await prisma.email.findUnique({
-    where: { id: emailId },
-    select: { accountId: true },
-  })
-
-  if (!email) {
-    throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
-  }
-
-  const user = await requireAccountPermission(ctx, email.accountId, permission)
-  return { user, accountId: email.accountId }
-}
-
-async function createSession(ctx: Koa.Context, userId: string) {
-  const token = randomBytes(32).toString('base64url')
-  const tokenHash = hashSessionToken(token)
-  const expiresAt = new Date(Date.now() + SESSION_TTL_DAYS * 24 * 60 * 60 * 1000)
-
-  const session = await prisma.session.create({
-    data: {
-      userId,
-      tokenHash,
-      expiresAt,
-      ip: getRequestIp(ctx),
-      userAgent: ctx.get('user-agent') || null,
-      lastSeenAt: new Date(),
-    },
-  })
-
-  ctx.cookies.set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: isSecureRequest(ctx),
-    path: '/',
-    expires: expiresAt,
-  })
-
-  return session
-}
-
-async function destroySession(ctx: Koa.Context) {
-  const token = ctx.cookies.get(SESSION_COOKIE)
-  if (token) {
-    await prisma.session.deleteMany({ where: { tokenHash: hashSessionToken(token) } })
-  }
-
-  ctx.cookies.set(SESSION_COOKIE, '', { path: '/', maxAge: 0 })
-}
-
-async function hasAdminUser() {
-  return await prisma.user.count({ where: { role: 'admin' } }) > 0
-}
-
-// OWASP 建议 scrypt N=2^17；旧哈希是 3 段格式（Node 默认 N=2^14），验证时按段数回退。
-const SCRYPT_COST = 2 ** 17
-
-const SCRYPT_OPTIONS = { N: SCRYPT_COST, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }
-
-async function hashPassword(password: string) {
-  const salt = randomBytes(16).toString('base64url')
-  const derived = await scrypt(password, salt, 64, SCRYPT_OPTIONS) as Buffer
-  return `scrypt$${SCRYPT_COST}$${salt}$${derived.toString('base64url')}`
-}
-
-async function verifyPassword(password: string, hash: string) {
-  const parts = hash.split('$')
-  if (parts[0] !== 'scrypt') return false
-
-  const cost = parts.length === 4 ? Number(parts[1]) : 2 ** 14
-  const salt = parts.length === 4 ? parts[2] : parts[1]
-  const stored = parts.length === 4 ? parts[3] : parts[2]
-  if (!salt || !stored || !Number.isFinite(cost) || cost < 2 || cost > 2 ** 20) return false
-
-  const derived = await scrypt(password, salt, 64, {
-    N: cost, r: 8, p: 1, maxmem: 256 * 1024 * 1024,
-  }) as Buffer
-  const storedBuffer = Buffer.from(stored, 'base64url')
-  return storedBuffer.length === derived.length && timingSafeEqual(storedBuffer, derived)
-}
-
-function serializeUser(user: AuthUser) {
-  return {
-    id: user.id,
-    email: user.email,
-    displayName: user.displayName,
-    role: user.role,
-    status: user.status,
-  }
-}
-
 function serializeAccount(account: {
   id: string
   email: string
@@ -8216,19 +7884,6 @@ function redirectOAuthResult(ctx: Koa.Context, provider: OAuthProvider, status: 
   url.searchParams.set('provider', provider)
   url.searchParams.set('message', message)
   ctx.redirect(`${url.pathname}${url.search}`)
-}
-
-function getKoaRequestOrigin(ctx: Koa.Context) {
-  const configured = process.env.APP_BASE_URL?.trim()
-  if (configured) {
-    try {
-      return new URL(configured).origin
-    } catch {
-      // Diagnostics will surface an invalid deployment URL elsewhere.
-    }
-  }
-  const host = ctx.get('host') || `127.0.0.1:${port}`
-  return `${ctx.protocol || 'http'}://${host}`
 }
 
 function parseReconnectContext(value?: string) {
@@ -8474,88 +8129,6 @@ function buildAccountDiagnostics(ctx: Koa.Context, account: any) {
   }
 }
 
-const DEFAULT_SYSTEM_SETTINGS = {
-  syncIntervalMs: readEnvInt('MAIL_SYNC_INTERVAL_MS', 5 * 60 * 1000, 30_000, 24 * 60 * 60 * 1000),
-  sessionTtlDays: 7,
-  remoteImageDefaultPolicy: 'block',
-  allowUserSend: true,
-  allowAgentAutoExecute: false,
-  maxBodyTextChars: 200_000,
-  maxBodyHtmlChars: 500_000,
-  largeAttachmentConfirmBytes: 10 * 1024 * 1024,
-  maxAttachmentDownloadBytes: 100 * 1024 * 1024,
-  orphanDraftAttachmentTtlDays: 7,
-  oversizedAttachmentContentTtlDays: 30,
-  agentRateLimitPerMinute: 60,
-}
-
-async function getSystemSettingsLocal() {
-  const rows = await prisma.systemSetting.findMany()
-  return normalizeSystemSettings(Object.fromEntries(rows.map((row) => [row.key, row.value])))
-}
-
-async function updateSystemSettingsLocal(input: unknown) {
-  const body = asRecord(input)
-  const fallback = await getSystemSettingsLocal()
-  const settings = normalizeSystemSettings(body, fallback)
-  const serialized = Object.fromEntries(Object.entries(settings).map(([key, value]) => [key, String(value)]))
-  await prisma.$transaction(Object.entries(serialized).map(([key, value]) => prisma.systemSetting.upsert({
-    where: { key },
-    create: { key, value },
-    update: { value },
-  })))
-  await refreshSystemSettingsCache()
-  startMailScheduler()
-  return settings
-}
-
-function getSystemSettingsDefaultsLocal() {
-  return DEFAULT_SYSTEM_SETTINGS
-}
-
-function normalizeSystemSettings(input: Record<string, unknown>, fallback = DEFAULT_SYSTEM_SETTINGS) {
-  return {
-    syncIntervalMs: normalizeSettingsInt(input.syncIntervalMs, fallback.syncIntervalMs, 30_000, 24 * 60 * 60 * 1000, '同步间隔'),
-    sessionTtlDays: normalizeSettingsInt(input.sessionTtlDays, fallback.sessionTtlDays, 1, 90, '会话有效期'),
-    remoteImageDefaultPolicy: input.remoteImageDefaultPolicy === 'allow' ? 'allow' : input.remoteImageDefaultPolicy === 'block' ? 'block' : fallback.remoteImageDefaultPolicy,
-    allowUserSend: normalizeSettingsBoolean(input.allowUserSend, fallback.allowUserSend),
-    allowAgentAutoExecute: normalizeSettingsBoolean(input.allowAgentAutoExecute, fallback.allowAgentAutoExecute),
-    maxBodyTextChars: normalizeSettingsInt(input.maxBodyTextChars, fallback.maxBodyTextChars, 10_000, 2_000_000, '纯文本正文保存上限'),
-    maxBodyHtmlChars: normalizeSettingsInt(input.maxBodyHtmlChars, fallback.maxBodyHtmlChars, 10_000, 5_000_000, 'HTML 正文保存上限'),
-    largeAttachmentConfirmBytes: normalizeSettingsInt(input.largeAttachmentConfirmBytes, fallback.largeAttachmentConfirmBytes, 1_000_000, 100 * 1024 * 1024, '大附件确认阈值'),
-    maxAttachmentDownloadBytes: normalizeSettingsInt(input.maxAttachmentDownloadBytes, fallback.maxAttachmentDownloadBytes, 1_000_000, 200 * 1024 * 1024, '附件下载上限'),
-    orphanDraftAttachmentTtlDays: normalizeSettingsInt(input.orphanDraftAttachmentTtlDays, fallback.orphanDraftAttachmentTtlDays, 0, 3650, '未绑定草稿附件保留天数'),
-    oversizedAttachmentContentTtlDays: normalizeSettingsInt(input.oversizedAttachmentContentTtlDays, fallback.oversizedAttachmentContentTtlDays, 0, 3650, '超下载上限附件内容保留天数'),
-    agentRateLimitPerMinute: normalizeSettingsInt(input.agentRateLimitPerMinute, fallback.agentRateLimitPerMinute, 1, 600, 'Agent API 速率限制'),
-  }
-}
-
-function normalizeSettingsInt(value: unknown, fallback: number, min: number, max: number, label: string) {
-  const raw = typeof value === 'string' && value.trim() ? Number(value) : value
-  if (raw == null || raw === '') return fallback
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
-    throw createHttpError(400, `${label}必须是数字`, 'SYSTEM_SETTING_INVALID')
-  }
-  const normalized = Math.trunc(raw)
-  if (normalized < min || normalized > max) {
-    throw createHttpError(400, `${label}必须在 ${min} 到 ${max} 之间`, 'SYSTEM_SETTING_INVALID')
-  }
-  return normalized
-}
-
-function normalizeSettingsBoolean(value: unknown, fallback: boolean) {
-  if (typeof value === 'boolean') return value
-  if (value === 'true') return true
-  if (value === 'false') return false
-  return fallback
-}
-
-function readEnvInt(key: string, fallback: number, min: number, max: number) {
-  const value = Number(process.env[key])
-  if (!Number.isFinite(value)) return fallback
-  return Math.min(Math.max(Math.trunc(value), min), max)
-}
-
 async function listRetryJobsLocal(options: { status?: string | null, type?: string | null, accountId?: string | null, limit?: number }) {
   const limit = Math.min(Math.max(options.limit ?? 100, 1), 200)
   const jobs = await prisma.retryJob.findMany({
@@ -8672,36 +8245,6 @@ function mapAccountHealthStatus(issues: string[], lastLogStatus?: string | null)
   }
   if (issues.length || lastLogStatus === 'error') return 'warning'
   return 'healthy'
-}
-
-async function visibleAuditScope(ctx: Koa.Context): Promise<Prisma.AuditLogWhereInput> {
-  const user = await requireUser(ctx)
-  return { OR: [
-    { accountId: { in: await getAuthorizedAccountIds(user) } },
-    { accountId: null, OR: [{ actorId: user.id }, { actorType: 'system' }, { action: { startsWith: 'admin.' } }] },
-  ] }
-}
-
-function buildAuditActionFilter(action: string | null, category: string | null) {
-  if (action) return { action: { contains: action } }
-  if (category === 'attachment_downloads') {
-    return {
-      action: {
-        in: [
-          'attachment.download',
-          'attachment.download_all',
-          'attachment.download_all.partial',
-          'agent.attachment.download',
-          'mcp.download_attachment',
-          'agent.attachment.download.pending',
-          'mcp.attachment.download.pending',
-        ],
-      },
-    }
-  }
-  if (category === 'agent_actions') return { actorType: 'agent' }
-  if (category === 'failures') return { status: 'failure' }
-  return {}
 }
 
 function isLocalDemoAccount(account: { status: string, password: string | null }) {
@@ -14197,90 +13740,4 @@ function isValidMailbox(value: string) {
   const angleMatch = value.match(/<([^<>]+)>$/)
   const address = angleMatch?.[1] ?? value
   return /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(address.trim())
-}
-
-function hashSessionToken(token: string) {
-  return createHash('sha256').update(token).digest('hex')
-}
-
-function normalizeLoginPayload(input: unknown) {
-  const body = asRecord(input)
-  return {
-    email: normalizeUsername(body.email),
-    password: normalizePassword(body.password, 1),
-  }
-}
-
-function normalizeSetupPayload(input: unknown) {
-  const body = asRecord(input)
-  const email = normalizeUsername(body.email)
-  const displayName = normalizeOptionalString(body.displayName, '显示名称')
-  return {
-    email,
-    displayName,
-    password: normalizePassword(body.password, { username: email, displayName }),
-  }
-}
-
-function normalizeUsername(value: unknown) {
-  if (typeof value !== 'string') {
-    throw createHttpError(400, '用户名不能为空', 'USERNAME_REQUIRED')
-  }
-
-  const username = value.trim().toLowerCase()
-  const maxLength = username.includes('@') ? 254 : 64
-  if (!username || username.length > maxLength || /[\s\u0000-\u001f\u007f]/u.test(username)) {
-    throw createHttpError(400, '用户名格式不正确，请使用不含空格的普通字符串', 'USERNAME_INVALID')
-  }
-
-  return username
-}
-
-function normalizePassword(value: unknown, context: { username?: string, displayName?: string | null } | number) {
-  if (typeof value !== 'string') {
-    throw createHttpError(400, '用户密码不能为空', 'USER_PASSWORD_REQUIRED')
-  }
-
-  const minLength = typeof context === 'number' ? context : MIN_PASSWORD_LENGTH
-  if (value.length < minLength) {
-    throw createHttpError(400, `用户密码至少需要 ${minLength} 位`, 'USER_PASSWORD_TOO_SHORT')
-  }
-
-  if (value.length > 256) {
-    throw createHttpError(400, '用户密码不能超过 256 位', 'USER_PASSWORD_TOO_LONG')
-  }
-
-  if (typeof context !== 'number') {
-    assertStrongPassword(value, context)
-  }
-
-  return value
-}
-
-function assertStrongPassword(password: string, context: { username?: string, displayName?: string | null }) {
-  const checks = [
-    /[a-z]/.test(password),
-    /[A-Z]/.test(password),
-    /\d/.test(password),
-    /[^A-Za-z0-9]/.test(password),
-  ]
-  if (checks.filter(Boolean).length < 3) {
-    throw createHttpError(400, '用户密码必须至少包含大写字母、小写字母、数字、符号中的 3 类', 'USER_PASSWORD_WEAK')
-  }
-
-  const lowerPassword = password.toLowerCase()
-  const weakValues = [
-    'password',
-    'admin',
-    'qwerty',
-    '123456',
-    context.username?.split('@')[0],
-    context.displayName,
-  ]
-    .filter((value): value is string => typeof value === 'string' && value.trim().length >= 4)
-    .map((value) => value.trim().toLowerCase())
-
-  if (weakValues.some((value) => lowerPassword.includes(value))) {
-    throw createHttpError(400, '用户密码不能包含常见弱口令、用户名或显示名称', 'USER_PASSWORD_CONTAINS_WEAK_WORD')
-  }
 }

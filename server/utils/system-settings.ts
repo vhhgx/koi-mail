@@ -58,8 +58,8 @@ export async function getSystemSettings() {
   return normalizeSettings(Object.fromEntries(values))
 }
 
-export async function updateSystemSettings(input: Record<string, unknown>) {
-  const settings = normalizeSettings(input, getCachedSystemSettings())
+export async function updateSystemSettings(input: Record<string, unknown>, fallback = getCachedSystemSettings()) {
+  const settings = normalizeSettings(input, fallback)
   const serialized = serializeSettings(settings)
 
   await prisma.$transaction(
