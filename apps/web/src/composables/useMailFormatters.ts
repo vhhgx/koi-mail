@@ -205,6 +205,11 @@ export function formatSentStatus(status?: string | null) {
     sent: '已发送',
     failed: '发送失败',
     pending: '待发送',
+    scheduled: '已排期',
+    error: '发送失败',
+    sending: '发送中',
+    appending: '正在保存副本',
+    unknown: '投递结果待核实，请勿重复发送',
     'sent-local': '本地已保存',
   }
 

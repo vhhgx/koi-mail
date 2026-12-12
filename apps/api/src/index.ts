@@ -72,7 +72,7 @@ import { startDatabaseMaintenance, stopDatabaseMaintenance } from '../../../serv
 import { hasDueRetryJobs } from '../../../server/utils/retry-queue.js'
 import { isBlockedAttachmentType, prepareSentAttachmentRecords, readAttachmentContentById, readStoredAttachmentContent, removeStoredAttachmentContents } from '../../../server/utils/attachments.js'
 import { normalizeMailHost } from '../../../server/utils/mail-host.js'
-import { markEmailsReadRemoteBatch, syncRemoteEmailState } from '../../../server/utils/real-mail.js'
+import { markEmailsReadRemoteBatch, recoverInterruptedDeliveries, syncRemoteEmailState } from '../../../server/utils/real-mail.js'
 import { shouldAutoLoadRemoteImages } from '../../../server/utils/remote-image-preferences.js'
 import { deserializeCidImages, normalizeCid } from '../../../server/utils/email-images.js'
 import { fetchRemoteImage } from './remote-image-fetch.js'
@@ -2789,7 +2789,7 @@ router.post('/api/agent/send', async (ctx) => {
     const payload = confirmed.payload
     await assertWritableAccount(payload.accountId)
     try {
-      const result = await runSendBridge(payload)
+      const result = await runSendBridge({ ...payload, senderUserId: agent.createdByUserId, senderAgentAppId: agent.id })
       await markAgentOperationExecutedLocal(operationId)
       await auditAgentSuccessLocal(ctx, agent, {
         action: 'agent.send.success',
@@ -2884,7 +2884,7 @@ router.post('/api/agent/send', async (ctx) => {
   }
 
   try {
-    const result = await runSendBridge(payload)
+    const result = await runSendBridge({ ...payload, senderUserId: agent.createdByUserId, senderAgentAppId: agent.id })
     await auditAgentSuccessLocal(ctx, agent, {
       action: 'agent.send.success',
       targetType: 'sentMessage',
@@ -2951,7 +2951,7 @@ router.post('/api/agent/messages/:id/reply', async (ctx) => {
     const payload = confirmed.payload
     await assertWritableAccount(payload.accountId)
     try {
-      const result = await runSendBridge(payload)
+      const result = await runSendBridge({ ...payload, senderUserId: agent.createdByUserId, senderAgentAppId: agent.id })
       await markAgentOperationExecutedLocal(operationId)
       await auditAgentSuccessLocal(ctx, agent, {
         action: 'agent.reply.success',
@@ -3061,7 +3061,7 @@ router.post('/api/agent/messages/:id/reply', async (ctx) => {
   }
 
   try {
-    const result = await runSendBridge(payload)
+    const result = await runSendBridge({ ...payload, senderUserId: agent.createdByUserId, senderAgentAppId: agent.id })
     await auditAgentSuccessLocal(ctx, agent, {
       action: 'agent.reply.success',
       targetType: 'email',
@@ -3412,6 +3412,9 @@ router.post('/api/send', async (ctx) => {
     const scheduledAt = scheduledAtRaw && Number.isFinite(scheduledAtRaw.getTime()) && scheduledAtRaw.getTime() > Date.now() + 10_000
       ? scheduledAtRaw
       : null
+    if (body.scheduledAt != null && !scheduledAt) {
+      throw createHttpError(400, '定时时间无效或已过期，请重新选择发送时间', 'SCHEDULE_INVALID')
+    }
     const followUpAtRaw = typeof body.followUpAt === 'string' && body.followUpAt.trim() ? new Date(body.followUpAt) : null
     const followUpAt = followUpAtRaw && Number.isFinite(followUpAtRaw.getTime()) ? followUpAtRaw : null
 
@@ -3430,8 +3433,10 @@ router.post('/api/send', async (ctx) => {
           status: 'scheduled',
           scheduledAt,
           scheduledByUserId: user.id,
-          followUpAt,
-          followUpStatus: followUpAt ? 'pending' : null,
+          senderUserId: user.id,
+          inReplyTo: message.inReplyTo,
+          referencesJson: JSON.stringify(message.references ?? []),
+          followUpDelayMs: followUpAt ? Math.max(0, followUpAt.getTime() - Date.now()) : null,
           ...(attachmentRecords.length ? { attachments: { create: attachmentRecords } } : {}),
         },
       })
@@ -3456,25 +3461,13 @@ router.post('/api/send', async (ctx) => {
       return
     }
 
-    const result = await runSendBridge(outgoingMessage)
-    if (followUpAt) {
-      // 用发信返回的记录 id 精确关联，避免按主题+收件人模糊匹配到另一封同主题邮件。
-      const sentMessageId = typeof result === 'object' && result && 'sentMessageId' in result
-        && typeof result.sentMessageId === 'string'
-        ? result.sentMessageId
-        : null
-      if (sentMessageId) {
-        await prisma.sentMessage.update({
-          where: { id: sentMessageId },
-          data: { followUpAt, followUpStatus: 'pending' },
-        }).catch(() => undefined)
-      }
-    }
+    const result = await runSendBridge({ ...outgoingMessage, senderUserId: user.id, followUpDelayMs: followUpAt ? Math.max(0, followUpAt.getTime() - Date.now()) : undefined })
     await writeAuditLog(ctx, {
       actorType: 'user',
       actorId: user.id,
       actorEmail: user.email,
       action: 'mail.send.success',
+      accountId: message.accountId,
       targetType: 'sentMessage',
       targetId: typeof result === 'object' && result && 'messageId' in result && typeof result.messageId === 'string'
         ? result.messageId
@@ -5320,6 +5313,7 @@ router.get('/api/today', async (ctx) => {
     prisma.sentMessage.findMany({
       where: {
         ...accountFilter,
+        status: { in: ['sent', 'sent-local'] },
         followUpStatus: 'pending',
         followUpAt: { lte: now },
       },
@@ -7961,6 +7955,7 @@ const scheduledSendTimer = setInterval(async () => {
   if (scheduledSendRunning) return
   scheduledSendRunning = true
   try {
+    await recoverInterruptedDeliveries()
     const due = await prisma.sentMessage.findMany({
       where: { status: 'scheduled', scheduledAt: { lte: new Date() } },
       take: 10,
@@ -7969,14 +7964,14 @@ const scheduledSendTimer = setInterval(async () => {
     for (const item of due) {
       try {
         // 排期与发送之间权限可能被撤销，到点必须重验发件权限。
+        if (!item.scheduledByUserId) throw new Error('缺少原发件人，定时邮件未发送')
         if (item.scheduledByUserId) {
           const actor = await prisma.user.findUnique({
             where: { id: item.scheduledByUserId },
             select: { id: true, email: true, displayName: true, role: true, status: true },
           })
           const allowed = actor && actor.status === 'active'
-            ? actor.role === 'admin'
-              || (await getAuthorizedAccountIds(actor, 'canSend') ?? []).includes(item.accountId)
+            ? (await getAuthorizedAccountIds(actor, 'canSend')).includes(item.accountId)
             : false
           if (!allowed) {
             await prisma.sentMessage.updateMany({
@@ -7988,7 +7983,7 @@ const scheduledSendTimer = setInterval(async () => {
         }
         // 复用已落库的定时记录与附件；sendMail 内部负责状态、尝试记录与失败重试队列，
         // 这里不再另建记录，避免已发送列表出现重复项。
-        await runRetrySentBridge(item.id)
+        await runRetrySentBridge(item.id, true)
       } catch (err) {
         // 只在仍为 scheduled 时落 failed，避免覆盖 sendMail 已写入的 error 状态。
         await prisma.sentMessage.updateMany({
@@ -10440,7 +10435,7 @@ async function executeConfirmedMcpSend(
 ) {
   await assertWritableAccount(payload.accountId)
   try {
-    const result = await runSendBridge(payload)
+    const result = await runSendBridge({ ...payload, senderUserId: agent.createdByUserId, senderAgentAppId: agent.id })
     await markAgentOperationExecutedLocal(operationId)
     await auditAgentSuccessLocal(ctx, agent, {
       action: type === 'reply_message' ? 'mcp.reply_message.success' : 'mcp.send_message.success',
@@ -10474,7 +10469,7 @@ async function executeUnconfirmedMcpSend(
   extraMetadata: Record<string, unknown>,
 ) {
   try {
-    const result = await runSendBridge(payload)
+    const result = await runSendBridge({ ...payload, senderUserId: agent.createdByUserId, senderAgentAppId: agent.id })
     await auditAgentSuccessLocal(ctx, agent, {
       action: type === 'reply_message' ? 'mcp.reply_message.success' : 'mcp.send_message.success',
       targetType: type === 'reply_message' ? 'email' : 'sentMessage',
@@ -13671,8 +13666,8 @@ async function runSendBridge(payload: unknown) {
   return await runBridgeWithJsonInput('scripts/koa-send-mail-bridge.ts', payload)
 }
 
-async function runRetrySentBridge(id: string) {
-  return await runBridgeWithJsonInput('scripts/koa-retry-sent-bridge.ts', { id })
+async function runRetrySentBridge(id: string, scheduled = false) {
+  return await runBridgeWithJsonInput('scripts/koa-retry-sent-bridge.ts', { id, scheduled })
 }
 
 async function runRulesBridge(userId: string) {

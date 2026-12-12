@@ -40,7 +40,11 @@ export type SentMessageAttemptInput = {
 }
 
 export const sentMessageInclude = {
-  attachments: true,
+  attachments: { select: {
+    id: true, filename: true, contentType: true, size: true, contentHash: true, contentPath: true,
+    scanStatus: true, scanVerdict: true, scanDetail: true, pdfPageCount: true, previewStatus: true, previewError: true,
+  } },
+  _count: { select: { attempts: { where: { mode: { in: ['retry-send', 'retry-append'] as string[] } } } } },
   account: {
     select: {
       id: true,
@@ -59,7 +63,8 @@ type SentMessageWithRelations = {
   id: string
   status: string
   sentAt: Date
-  attachments: MailAttachment[]
+  attachments: Pick<MailAttachment, keyof typeof sentMessageInclude.attachments.select>[]
+  _count: { attempts: number }
   attempts: SentMessageAttempt[]
 }
 
@@ -120,15 +125,10 @@ export async function serializeSentMessage<T extends SentMessageWithRelations>(m
     ? await getRetryJobForSentMessage(message.id)
     : retryJob
   const attachmentMetadata = sentAttachmentRecordsToMetadata(message.attachments)
-  const retryCount = await prisma.sentMessageAttempt.count({
-    where: {
-      sentMessageId: message.id,
-      mode: { in: ['retry-send', 'retry-append'] },
-    },
-  })
-
+  const { _count, ...fields } = message
+  const retryCount = _count.attempts
   return {
-    ...message,
+    ...fields,
     attachments: attachmentMetadata,
     attachmentCount: attachmentMetadata.length,
     pdfCount: attachmentMetadata.filter((attachment: AttachmentMetadata) => isPdfAttachment(attachment.filename, attachment.contentType)).length,
@@ -218,7 +218,7 @@ function normalizeOptionalString(value: unknown) {
 function normalizeSentStatus(value: unknown) {
   if (typeof value !== 'string' || !value.trim()) return 'all'
   const normalized = value.trim()
-  return ['all', 'sent', 'sent-local', 'error'].includes(normalized) ? normalized : 'all'
+  return ['all', 'sent', 'sent-local', 'error', 'scheduled', 'failed', 'sending', 'appending', 'unknown'].includes(normalized) ? normalized : 'all'
 }
 
 function normalizeOptionalBoolean(value: unknown) {
@@ -247,14 +247,14 @@ function isPdfAttachment(filename: string, contentType: string) {
   return contentType.toLowerCase() === 'application/pdf' || filename.toLowerCase().endsWith('.pdf')
 }
 
-function sentAttachmentRecordsToMetadata(records: MailAttachment[]): AttachmentMetadata[] {
+function sentAttachmentRecordsToMetadata(records: SentMessageWithRelations['attachments']): AttachmentMetadata[] {
   return records.map((record) => ({
     id: record.id,
     filename: record.filename,
     contentType: record.contentType,
     size: record.size,
-    downloadable: Boolean(record.content) && record.size <= SENT_ATTACHMENT_DOWNLOAD_LIMIT && record.scanStatus !== 'infected',
-    downloadUnavailableReason: getSentAttachmentUnavailableReason(Boolean(record.content), record.size, record.scanStatus),
+    downloadable: Boolean(record.contentHash || record.contentPath) && record.size <= SENT_ATTACHMENT_DOWNLOAD_LIMIT && record.scanStatus === 'clean',
+    downloadUnavailableReason: getSentAttachmentUnavailableReason(Boolean(record.contentHash || record.contentPath), record.size, record.scanStatus),
     scanStatus: record.scanStatus,
     scanVerdict: record.scanVerdict,
     scanDetail: record.scanDetail,

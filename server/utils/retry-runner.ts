@@ -1,5 +1,5 @@
 import { auditFailure, auditSuccess, errorSummary } from './audit'
-import { prisma } from './prisma'
+import { prisma } from './prisma.js'
 import { RETRY_LOCK_STALE_MS, markRetryJobFailure, markRetryJobRunning, markRetryJobSuccess, parseRetryPayload } from './retry-queue'
 import { retrySentMessage, syncAccount, syncRemoteEmailState } from './real-mail'
 
@@ -55,7 +55,9 @@ async function executeRetryJob(
 ) {
   if (type === 'mail.send' || type === 'mail.appendSent') {
     if (!targetId) throw new Error('Retry job is missing sent message id')
-    return await retrySentMessage(targetId)
+    const result = await retrySentMessage(targetId, { jobType: type })
+    if (!result.ok) throw new Error(result.remoteAppend.error || '保存发送副本失败')
+    return result
   }
 
   if (type === 'mail.remoteState') {

@@ -33,6 +33,7 @@ const booleanFilterOptions = [
 ] as const
 
 function sentStatusClass(status: string) {
+  if (['scheduled', 'sending', 'appending'].includes(status)) return 'bg-primary/10 text-primary'
   if (status === 'sent') return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
   if (status === 'sent-local') return 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
   return 'bg-destructive/10 text-destructive'
@@ -115,7 +116,7 @@ function attemptLabel(attempt: NonNullable<SentMessageItem['attempts']>[number])
           </Badge>
         </div>
         <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <span>{{ formatEmailDate(message.sentAt) }}</span>
+          <span>{{ formatEmailDate(message.status === 'scheduled' && message.scheduledAt ? message.scheduledAt : message.sentAt) }}</span>
           <span v-if="message.retryCount">重试 {{ message.retryCount }} 次</span>
           <span v-if="message.nextRetryAt">下次 {{ formatEmailDate(message.nextRetryAt) }}</span>
           <span v-if="typeof message.attachmentCount === 'number'">附件 {{ message.attachmentCount }}</span>
@@ -173,7 +174,7 @@ function attemptLabel(attempt: NonNullable<SentMessageItem['attempts']>[number])
             </div>
           </div>
         </div>
-        <div v-if="message.status !== 'sent'" class="mt-2 flex flex-wrap gap-2">
+        <div v-if="message.status === 'error' || message.status === 'sent-local'" class="mt-2 flex flex-wrap gap-2">
           <Button variant="outline" class="h-8 rounded-xl text-xs" :disabled="props.retryingSentMessageId === message.id" @click="emit('retry', message)">
             <RotateCcw v-if="message.status === 'sent-local'" class="h-3.5 w-3.5" />
             <Send v-else class="h-3.5 w-3.5" />

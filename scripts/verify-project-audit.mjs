@@ -54,7 +54,7 @@ assert(/router\.delete\('\/api\/accounts\/:id'[\s\S]{0,400}requireAdmin\(ctx\)/.
 assert(/if \(scheduledAt\)[\s\S]{0,1400}prepareSentAttachmentRecords/.test(api), 'scheduled send must build attachment records')
 assert(/if \(scheduledAt\)[\s\S]{0,1600}attachments: \{ create: attachmentRecords \}/.test(api), 'scheduled send must write attachments atomically')
 assert(/if \(scheduledAt\)[\s\S]{0,1600}scheduledByUserId: user\.id/.test(api), 'scheduled send must record the scheduling actor')
-assert(api.includes('runRetrySentBridge(item.id)'), 'scheduled timer must reuse the stored record')
+assert(api.includes('runRetrySentBridge(item.id, true)'), 'scheduled timer must reuse the stored record')
 assert(/getAuthorizedAccountIds\(actor, 'canSend'\)/.test(api), 'scheduled timer must recheck send permission')
 assert(/where: \{ id: item\.id, status: 'scheduled' \}/.test(api), 'timer failure must not overwrite sendMail status')
 

@@ -13,10 +13,11 @@ import {
   attachmentRecordsToOutgoing,
   prepareIncomingAttachments,
   replaceEmailAttachments,
-  replaceSentAttachments,
+  prepareSentAttachmentRecords,
   MAX_INCOMING_MESSAGE_BYTES,
   type OutgoingAttachment,
 } from './attachments.js'
+import { assertMailboxAccess } from './auth.js'
 import { enqueueRetryJob } from './retry-queue.js'
 import { getCachedSystemSettings } from './system-settings.js'
 import { applyRulesForEmail } from './mail-rules.js'
@@ -815,6 +816,13 @@ async function syncAccountUnlocked(accountId: string, mode = 'manual', options: 
           })
           newCount += 1
         }
+        const thread = [...new Set([parsed.inReplyTo, ...normalizeMessageReferences(parsed.references)].filter((id): id is string => Boolean(id)))]
+        if (thread.length && folderPath.toUpperCase() === 'INBOX') {
+          await prisma.sentMessage.updateMany({
+            where: { accountId, followUpStatus: 'pending', status: { in: ['sent', 'sent-local', 'appending'] }, messageId: { in: thread } },
+            data: { followUpStatus: 'replied' },
+          })
+        }
       }
 
       if (!highestSeenUid && mailbox.uidNext && mailbox.uidNext > 1) {
@@ -974,19 +982,37 @@ export async function sendMail(input: {
   attachments?: OutgoingAttachment[]
   inReplyTo?: string
   references?: string[]
-}, options: {
-  sentMessageId?: string
-} = {}) {
+  senderUserId?: string
+  senderAgentAppId?: string
+  followUpDelayMs?: number
+}, options: { sentMessageId?: string, queueManaged?: boolean } = {}) {
   const accountRecord = await prisma.account.findUniqueOrThrow({ where: { id: input.accountId } })
   assertCanSendMail(accountRecord)
   const startedAt = new Date()
   let account = accountRecord
-
+  const deliveryInput = withBodyFallback(input)
+  let sentMessageId = options.sentMessageId
+  if (!sentMessageId) {
+    const attachments = await prepareSentAttachmentRecords(account.id, input.attachments ?? [])
+    const created = await prisma.sentMessage.create({
+      data: {
+        accountId: account.id, to: input.to, cc: input.cc, bcc: input.bcc,
+        subject: input.subject, bodyText: deliveryInput.bodyText, bodyHtml: deliveryInput.bodyHtml,
+        inReplyTo: input.inReplyTo, referencesJson: JSON.stringify(input.references ?? []),
+        senderUserId: input.senderUserId, followUpDelayMs: input.followUpDelayMs,
+        senderAgentAppId: input.senderAgentAppId, deliveryStartedAt: startedAt,
+        status: 'sending', attachments: { create: attachments },
+      },
+      select: { id: true },
+    })
+    sentMessageId = created.id
+  }
+  let smtpStarted = false
+  let accepted: SentMessageInfo | undefined
   try {
     const smtp = await createSmtpTransporter(accountRecord)
     account = smtp.account
     const fromName = input.fromName ?? account.displayName
-    const deliveryInput = withBodyFallback(input)
 
     const message = {
       from: fromName ? { name: fromName, address: account.email } : account.email,
@@ -1004,42 +1030,31 @@ export async function sendMail(input: {
         content: attachment.content,
       })),
     }
+    smtpStarted = true
     const info = await smtp.transporter.sendMail(message)
+    accepted = info
+    const sentAt = new Date()
+    // Once accepted, a local failure must never enqueue a new SMTP submission.
+    await prisma.sentMessage.update({
+      where: { id: sentMessageId },
+      data: {
+        messageId: info.messageId, status: 'appending', deliveryStartedAt: sentAt, sentAt, error: null,
+        ...(input.followUpDelayMs != null ? {
+          followUpAt: new Date(sentAt.getTime() + input.followUpDelayMs), followUpStatus: 'pending',
+        } : {}),
+      },
+    })
     const appendResult = await appendSentMessage(account, deliveryInput, info).catch((error) => ({
       ok: false,
       folder: undefined,
       error: error instanceof Error ? error.message : 'Failed to append sent message',
     }))
 
-    const sentData = {
-      accountId: account.id,
-      to: deliveryInput.to,
-      cc: deliveryInput.cc,
-      bcc: deliveryInput.bcc,
-      subject: deliveryInput.subject,
-      bodyText: deliveryInput.bodyText,
-      bodyHtml: deliveryInput.bodyHtml,
-      messageId: info.messageId,
-      status: appendResult.ok ? 'sent' : 'sent-local',
-      error: appendResult.ok ? null : appendResult.error,
-      sentAt: new Date(),
-    }
-
-    let sentMessageId = options.sentMessageId
-    if (options.sentMessageId) {
-      const sentMessage = await prisma.sentMessage.update({
-        where: { id: options.sentMessageId },
-        data: sentData,
-      })
-      sentMessageId = sentMessage.id
-    } else {
-      const sentMessage = await prisma.sentMessage.create({ data: sentData })
-      sentMessageId = sentMessage.id
-    }
-    if (sentMessageId) {
-      await replaceSentAttachments(sentMessageId, account.id, deliveryInput.attachments ?? [])
-    }
-    if (options.sentMessageId && sentMessageId) {
+    await prisma.sentMessage.update({
+      where: { id: sentMessageId },
+      data: { status: appendResult.ok ? 'sent' : 'sent-local', error: appendResult.error ?? null },
+    })
+    if (options.sentMessageId && !options.queueManaged) {
       await markSentRetryJobSuccess(sentMessageId, 'mail.send').catch(() => undefined)
     }
     let appendRetryJobId: string | null = null
@@ -1094,34 +1109,31 @@ export async function sendMail(input: {
     return { ok: true, messageId: info.messageId, sentMessageId, remoteAppend: appendResult }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Send failed'
-    const failedData = {
-      accountId: account.id,
-      to: input.to,
-      cc: input.cc,
-      bcc: input.bcc,
-      subject: input.subject,
-      bodyText: input.bodyText,
-      bodyHtml: input.bodyHtml,
-      messageId: null,
-      status: 'error',
-      error: message,
-      sentAt: new Date(),
+    if (accepted) {
+      console.error('[mail-send] post-delivery persistence failed', sentMessageId, message)
+      await prisma.sentMessage.updateMany({
+        where: { id: sentMessageId, status: { in: ['sending', 'appending'] } },
+        data: { status: 'sent-local', messageId: accepted.messageId, sentAt: new Date(), error: message },
+      }).catch(() => undefined)
+      const saved = await prisma.sentMessage.findUnique({ where: { id: sentMessageId } }).catch(() => null)
+      if (saved?.status === 'sent-local') {
+        await enqueueRetryJob({ type: 'mail.appendSent', dedupeKey: 'mail.appendSent:' + sentMessageId,
+          accountId: account.id, targetId: sentMessageId, targetType: 'sentMessage', lastError: message }).catch(() => undefined)
+      }
+      return { ok: true, messageId: accepted.messageId, sentMessageId,
+        remoteAppend: { ok: saved?.status === 'sent', error: 'SMTP 已接收，本地记录需要核对' } }
     }
-
-    let failedSentMessageId = options.sentMessageId
-    if (options.sentMessageId) {
-      const sentMessage = await prisma.sentMessage.update({
-        where: { id: options.sentMessageId },
-        data: failedData,
-      })
-      failedSentMessageId = sentMessage.id
-    } else {
-      const sentMessage = await prisma.sentMessage.create({ data: failedData })
-      failedSentMessageId = sentMessage.id
-    }
-    if (failedSentMessageId) {
-      await replaceSentAttachments(failedSentMessageId, account.id, input.attachments ?? [])
-      const retryJob = await enqueueRetryJob({
+    const detail = error as { code?: string, command?: string, responseCode?: number }
+    const uncertain = smtpStarted && !detail?.responseCode
+      && (detail?.command === 'DATA' || ['ETIMEDOUT', 'ECONNRESET', 'ESOCKET', 'ECONNECTION', 'EPIPE'].includes(detail?.code || ''))
+      && !['CONN', 'AUTH', 'MAIL FROM', 'RCPT TO'].includes(detail?.command || '')
+    const failedSentMessageId = sentMessageId
+    await prisma.sentMessage.update({
+      where: { id: sentMessageId },
+      data: { status: uncertain ? 'unknown' : 'error', error: message },
+    })
+    const retryJob = !uncertain && !options.queueManaged
+      ? await enqueueRetryJob({
         type: 'mail.send',
         dedupeKey: `mail.send:${failedSentMessageId}`,
         accountId: account.id,
@@ -1135,18 +1147,18 @@ export async function sendMail(input: {
         },
         lastError: message,
       }).catch(() => undefined)
-      await createSentMessageAttempt({
-        sentMessageId: failedSentMessageId,
-        accountId: account.id,
-        mode: options.sentMessageId ? 'retry-send' : 'initial-send',
-        status: 'error',
-        error: message,
-        smtpResponse: null,
-        startedAt,
-        finishedAt: new Date(),
-        retryJobId: retryJob?.id ?? null,
-      }).catch(() => undefined)
-    }
+      : null
+    await createSentMessageAttempt({
+      sentMessageId: failedSentMessageId,
+      accountId: account.id,
+      mode: options.sentMessageId ? 'retry-send' : 'initial-send',
+      status: 'error',
+      error: message,
+      smtpResponse: null,
+      startedAt,
+      finishedAt: new Date(),
+      retryJobId: retryJob?.id ?? null,
+    }).catch(() => undefined)
     await prisma.account.update({
       where: { id: account.id },
       data: { status: 'error', lastError: message },
@@ -1165,7 +1177,25 @@ export async function sendMail(input: {
   }
 }
 
-export async function retrySentMessage(sentMessageId: string) {
+// A dead worker may already have submitted DATA. Never auto-resend an abandoned claim.
+export async function recoverInterruptedDeliveries(now = new Date()) {
+  const stale = { lt: new Date(now.getTime() - 30 * 60_000) }
+  await prisma.$transaction([
+    prisma.sentMessage.updateMany({
+      where: { status: 'sending', deliveryStartedAt: stale },
+      data: { status: 'unknown', error: '投递中断，请先到原邮箱核对是否已发出' },
+    }),
+    prisma.sentMessage.updateMany({
+      where: { status: 'appending', deliveryStartedAt: stale },
+      data: { status: 'sent-local', error: '邮件已发出，请核对远端副本后再补存' },
+    }),
+  ])
+}
+
+export async function retrySentMessage(sentMessageId: string, options: {
+  jobType?: 'mail.send' | 'mail.appendSent'
+  scheduled?: boolean
+} = {}) {
   const message = await prisma.sentMessage.findUniqueOrThrow({
     where: { id: sentMessageId },
     include: { attachments: true },
@@ -1175,11 +1205,48 @@ export async function retrySentMessage(sentMessageId: string) {
     throw createApiError(400, 'SENT_MESSAGE_ALREADY_SENT', '该邮件已经发送成功')
   }
 
-  if (message.status === 'sent-local' && message.messageId) {
+  const appendOnly = message.status === 'sent-local' && Boolean(message.messageId)
+  const due = message.status === 'scheduled' && message.scheduledAt && message.scheduledAt <= new Date()
+  if ((options.scheduled ? !due : !appendOnly && message.status !== 'error')
+    || (options.jobType === 'mail.appendSent' && !appendOnly)) {
+    throw createApiError(409, 'SENT_MESSAGE_NOT_RETRYABLE', '当前状态不可重试，请刷新发送记录')
+  }
+  const account = await prisma.account.findUniqueOrThrow({ where: { id: message.accountId } })
+  const actorId = message.senderUserId ?? message.scheduledByUserId
+  if (!appendOnly) {
+    assertCanSendMail(account)
+    if (!actorId && (message.scheduledAt || (options.jobType && !message.senderAgentAppId))) throw createApiError(403, 'ACTOR_REQUIRED', '原发件人已不存在')
+    if (message.senderAgentAppId) {
+      const grant = await prisma.agentMailboxPermission.findFirst({
+        where: {
+          agentAppId: message.senderAgentAppId, accountId: account.id, canSend: true,
+          agentApp: { status: 'active', createdByUserId: actorId },
+        },
+      })
+      if (!grant || (account.ownerUserId && account.ownerUserId !== actorId)) {
+        throw createApiError(403, 'AGENT_PERMISSION_REVOKED', 'Agent 发信权限已撤销')
+      }
+    }
+    if (actorId) {
+      const actor = await prisma.user.findUnique({ where: { id: actorId } })
+      if (!actor) throw createApiError(403, 'ACTOR_REQUIRED', '原发件人已不存在')
+      await assertMailboxAccess(actor, message.accountId, 'canSend')
+    }
+  }
+  const attachments = attachmentRecordsToOutgoing(message.attachments)
+  if (attachments.length !== message.attachments.length) throw new Error('部分附件内容不可用')
+  const headers = {
+    inReplyTo: message.inReplyTo ?? undefined,
+    references: normalizeMessageReferences(JSON.parse(message.referencesJson)),
+  }
+  const claim = await prisma.sentMessage.updateMany({
+    where: { id: message.id, status: message.status,
+      ...(options.scheduled ? { scheduledAt: { lte: new Date() } } : {}) },
+    data: { status: appendOnly ? 'appending' : 'sending', deliveryStartedAt: new Date() },
+  })
+  if (claim.count !== 1) throw createApiError(409, 'SENT_MESSAGE_BUSY', '邮件已由其他任务处理')
+  if (appendOnly) {
     const startedAt = new Date()
-    const account = await prisma.account.findUniqueOrThrow({
-      where: { id: message.accountId },
-    })
     const input = {
       to: message.to,
       cc: message.cc ?? undefined,
@@ -1187,7 +1254,8 @@ export async function retrySentMessage(sentMessageId: string) {
       subject: message.subject,
       bodyText: message.bodyText ?? undefined,
       bodyHtml: message.bodyHtml ?? undefined,
-      attachments: attachmentRecordsToOutgoing(message.attachments),
+      attachments,
+      ...headers,
     }
     const appendResult = await appendSentMessage(account, input, { messageId: message.messageId } as SentMessageInfo).catch((error) => ({
       ok: false,
@@ -1202,7 +1270,7 @@ export async function retrySentMessage(sentMessageId: string) {
         error: appendResult.ok ? null : appendResult.error,
       },
     })
-    const retryJob = appendResult.ok
+    const retryJob = options.jobType ? null : appendResult.ok
       ? await markSentRetryJobSuccess(sentMessageId, 'mail.appendSent').catch(() => undefined)
       : await enqueueRetryJob({
           type: 'mail.appendSent',
@@ -1246,8 +1314,11 @@ export async function retrySentMessage(sentMessageId: string) {
     subject: message.subject,
     bodyText: message.bodyText ?? undefined,
     bodyHtml: message.bodyHtml ?? undefined,
-    attachments: attachmentRecordsToOutgoing(message.attachments),
-  }, { sentMessageId })
+    attachments,
+    ...headers,
+    senderUserId: actorId ?? undefined,
+    followUpDelayMs: message.followUpDelayMs ?? undefined,
+  }, { sentMessageId, queueManaged: Boolean(options.jobType) })
 }
 
 function assertCanSendMail(account: Account) {

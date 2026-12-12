@@ -283,6 +283,7 @@ export type SentMessageItem = {
   status: string
   error?: string | null
   sentAt: string
+  scheduledAt?: string | null
   attachmentCount?: number
   pdfCount?: number
   retryCount?: number

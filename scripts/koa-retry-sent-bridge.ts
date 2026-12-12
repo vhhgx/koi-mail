@@ -13,7 +13,7 @@ try {
     process.exit(2)
   }
 
-  console.log(JSON.stringify(await retrySentMessage(payload.id.trim())))
+  console.log(JSON.stringify(await retrySentMessage(payload.id.trim(), { scheduled: payload.scheduled === true })))
 } catch (error) {
   console.error(error instanceof Error ? error.message : error)
   process.exit(1)
