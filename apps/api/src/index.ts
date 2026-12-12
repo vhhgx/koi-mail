@@ -41,6 +41,7 @@ import {
   extractJsonFromAiText,
   fetchAvailableAiModels,
   getAiConfigPublic,
+  listSharedAiSummaries,
   getAiConfigStored,
   runAiChat,
   saveAiConfig,
@@ -6525,7 +6526,10 @@ function wrapUntrustedDocument(source: string, value: string) {
 
 router.get('/api/ai/config', async (ctx) => {
   const user = await requireUser(ctx)
-  ctx.body = { config: await getAiConfigPublic(user.id, { fallbackLegacy: user.role === 'admin' }) }
+  ctx.body = {
+    config: await getAiConfigPublic(user.id, { fallbackLegacy: user.role === 'admin' }),
+    ...(user.role === 'admin' ? { shared: await listSharedAiSummaries() } : {}),
+  }
 })
 
 router.put('/api/admin/ai/config', async (ctx) => {
@@ -6537,6 +6541,7 @@ router.put('/api/admin/ai/config', async (ctx) => {
       baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
       apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
       clearApiKey: body.clearApiKey === true,
+      adminVisible: user.role !== 'admin' && typeof body.adminVisible === 'boolean' ? body.adminVisible : undefined,
       model: typeof body.model === 'string' ? body.model : undefined,
       defaultTranslateLang: typeof body.defaultTranslateLang === 'string' ? body.defaultTranslateLang : undefined,
       defaultReplyTone: typeof body.defaultReplyTone === 'string' ? body.defaultReplyTone : undefined,
@@ -6548,7 +6553,7 @@ router.put('/api/admin/ai/config', async (ctx) => {
       actorId: user.id,
       actorEmail: user.email,
       action: 'ai.config.update',
-      metadata: { enabled: config.enabled, model: config.model, hasApiKey: config.hasApiKey },
+      metadata: { updated: true },
     })
     ctx.body = { config }
   } catch (error) {

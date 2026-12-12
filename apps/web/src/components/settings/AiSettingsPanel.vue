@@ -3,7 +3,13 @@ import { Loader2, PlugZap, RefreshCw, Sparkles } from 'lucide-vue-next'
 import { getErrorMessage } from '~/composables/useMailFormatters'
 import { showToast } from '~/composables/useToast'
 
+type AiSummary = { email: string; enabled: boolean; model: string; origin: string }
+const shared = ref<AiSummary[]>([])
+const savedBaseUrl = ref('')
+const clearApiKey = ref(false)
+
 type AiConfig = {
+  adminVisible?: boolean
   enabled: boolean
   configured: boolean
   baseUrl: string
@@ -17,6 +23,7 @@ type AiConfig = {
 }
 
 const form = reactive({
+  adminVisible: undefined as boolean | undefined,
   enabled: true,
   baseUrl: '',
   apiKey: '',
@@ -37,7 +44,10 @@ const isSaving = ref(false)
 async function loadConfig() {
   isLoading.value = true
   try {
-    const response = await $fetch<{ config: AiConfig }>('/api/ai/config')
+    const response = await $fetch<{ config: AiConfig, shared?: AiSummary[] }>('/api/ai/config')
+    shared.value = response.shared ?? []
+    form.adminVisible = response.config.adminVisible
+    savedBaseUrl.value = response.config.baseUrl
     form.enabled = response.config.enabled
     form.baseUrl = response.config.baseUrl
     form.model = response.config.model
@@ -113,6 +123,8 @@ async function saveConfig() {
     const response = await $fetch<{ config: AiConfig }>('/api/admin/ai/config', {
       method: 'PUT',
       body: {
+        adminVisible: form.adminVisible,
+        clearApiKey: clearApiKey.value,
         enabled: form.enabled,
         baseUrl: form.baseUrl.trim(),
         apiKey: form.apiKey.trim() || undefined,
@@ -126,6 +138,9 @@ async function saveConfig() {
     hasSavedApiKey.value = response.config.hasApiKey
     todayAutoCount.value = response.config.todayAutoCount ?? todayAutoCount.value
     form.apiKey = ''
+    form.adminVisible = response.config.adminVisible
+    savedBaseUrl.value = response.config.baseUrl
+    clearApiKey.value = false
     showToast('AI 助手配置已保存', { type: 'success' })
   } catch (error) {
     showToast(getErrorMessage(error), { type: 'error' })
@@ -172,6 +187,24 @@ onMounted(() => {
         </button>
       </div>
 
+      <label v-if="typeof form.adminVisible === 'boolean'" class="koi-inset-group flex cursor-pointer items-center justify-between gap-4 rounded-[13px] px-4 py-3.5">
+        <span class="grid gap-1">
+          <span class="text-[13px] font-medium">允许管理员查看 AI 配置摘要</span>
+          <span class="text-xs leading-5 text-muted-foreground">仅分享服务地址的域名和端口、模型名称及启用状态。密钥和个人背景始终保密。</span>
+        </span>
+        <input v-model="form.adminVisible" type="checkbox" role="switch" aria-label="允许管理员查看 AI 配置摘要" class="peer sr-only" />
+        <span class="inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-muted-foreground/30 peer-checked:bg-primary peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
+          <span class="size-4 rounded-full bg-white shadow-sm transition-transform" :class="form.adminVisible ? 'translate-x-[18px]' : 'translate-x-0.5'" />
+        </span>
+      </label>
+      <section v-if="shared.length" class="koi-inset-group grid gap-3 rounded-[13px] p-4">
+        <h3 class="text-[13px] font-medium">用户分享的 AI 配置摘要</h3>
+        <div v-for="item in shared" :key="item.email" class="grid gap-1 break-all border-t border-border pt-2 text-xs">
+          <span>{{ item.email }} · {{ item.enabled ? '已启用' : '已关闭' }}</span>
+          <span class="text-muted-foreground">{{ item.origin || '未设置地址' }} · {{ item.model || '未设置模型' }}</span>
+        </div>
+      </section>
+
       <!-- URL & Key & Model -->
       <div class="koi-inset-group grid gap-4 rounded-[13px] p-4">
         <label class="grid gap-1.5">
@@ -186,15 +219,20 @@ onMounted(() => {
         <label class="grid gap-1.5">
           <div class="flex items-center justify-between">
             <span class="text-xs font-medium text-foreground/85">API Key</span>
-            <span v-if="hasSavedApiKey" class="text-[11px] text-emerald-700 dark:text-emerald-300">已加密保存（留空则保持不变）</span>
+            <span v-if="hasSavedApiKey" class="text-[11px] text-emerald-700 dark:text-emerald-300">{{ savedBaseUrl === form.baseUrl.trim() ? '已加密保存，留空保留' : '地址已更换，请重新输入密钥' }}</span>
           </div>
           <Input
             v-model="form.apiKey"
+            :disabled="clearApiKey"
             type="password"
             autocomplete="new-password"
             class="h-9 rounded-[9px] bg-[var(--koi-sheet)] text-[13px]"
             :placeholder="hasSavedApiKey ? '••••••••••••••••（如需更换请重新输入）' : 'sk-...（本地 Ollama 可留空）'"
           />
+        </label>
+
+        <label v-if="hasSavedApiKey" class="flex items-center gap-2 text-xs">
+          <input v-model="clearApiKey" type="checkbox" /> 保存时移除当前密钥
         </label>
 
         <div class="grid gap-1.5">

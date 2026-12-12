@@ -16,6 +16,7 @@ export type AiConfigStored = {
 }
 
 export type AiConfigPublic = {
+  adminVisible?: boolean
   enabled: boolean
   configured: boolean
   baseUrl: string
@@ -202,8 +203,13 @@ export async function getAiConfigPublic(
     getAiConfigStored(userId, options),
     getTodayAutoAiCount(userId),
   ])
-  const configured = Boolean(cfg.baseUrl && cfg.apiKey && cfg.model)
+  const configured = Boolean(cfg.baseUrl && cfg.model)
+  const personal = userId && !options?.fallbackLegacy
+  const visibility = personal ? await prisma.systemSetting.findUnique({
+    where: { key: 'ai.user.' + userId + '.adminVisible' },
+  }) : null
   return {
+    ...(personal ? { adminVisible: visibility?.value === 'true' } : {}),
     enabled: cfg.enabled,
     configured,
     baseUrl: cfg.baseUrl,
@@ -223,6 +229,7 @@ export async function saveAiConfig(
     baseUrl?: string
     apiKey?: string
     clearApiKey?: boolean
+    adminVisible?: boolean
     model?: string
     defaultTranslateLang?: string
     defaultReplyTone?: string
@@ -262,7 +269,10 @@ export async function saveAiConfig(
     { key: keys.dailyAutoLimit, value: String(nextDailyAutoLimit) },
   ]
 
-  if (input.clearApiKey) {
+  if (userId && !options?.fallbackLegacy && typeof input.adminVisible === 'boolean') {
+    updates.push({ key: 'ai.user.' + userId + '.adminVisible', value: String(input.adminVisible) })
+  }
+  if (input.clearApiKey || (nextBaseUrl !== current.baseUrl && !input.apiKey?.trim())) {
     updates.push({ key: keys.apiKeyEncrypted, value: '' })
   } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
     const encrypted = encryptSecret(input.apiKey.trim())
@@ -283,15 +293,36 @@ export async function saveAiConfig(
     }
   }
 
-  for (const item of updates) {
-    await prisma.systemSetting.upsert({
-      where: { key: item.key },
-      create: { key: item.key, value: item.value },
-      update: { value: item.value },
-    })
-  }
+  await prisma.$transaction(updates.map(item => prisma.systemSetting.upsert({
+    where: { key: item.key }, create: item, update: { value: item.value },
+  })))
 
   return await getAiConfigPublic(userId, options)
+}
+
+// Never decrypt or serialize a user's API key to build the admin view.
+export async function listSharedAiSummaries() {
+  const grants = await prisma.systemSetting.findMany({
+    where: { key: { startsWith: 'ai.user.', endsWith: '.adminVisible' }, value: 'true' },
+    select: { key: true },
+  })
+  const ids = grants.map(row => row.key.slice('ai.user.'.length, -'.adminVisible'.length))
+  if (!ids.length) return []
+  const users = await prisma.user.findMany({
+    where: { id: { in: ids }, role: 'user', status: 'active' },
+    select: { id: true, email: true },
+  })
+  const keys = users.flatMap(({ id }) => ['enabled', 'model', 'baseUrl', 'adminVisible'].map(field => 'ai.user.' + id + '.' + field))
+  const rows = await prisma.systemSetting.findMany({ where: { key: { in: keys } } })
+  const values = new Map(rows.map(row => [row.key, row.value]))
+  return users.flatMap(user => {
+    const prefix = 'ai.user.' + user.id + '.'
+    if (values.get(prefix + 'adminVisible') !== 'true') return []
+    let origin = ''
+    try { origin = new URL(values.get(prefix + 'baseUrl') || '').origin } catch { /* no endpoint configured */ }
+    return [{ email: user.email, enabled: values.get(prefix + 'enabled') === 'true',
+      model: values.get(prefix + 'model') || '', origin }]
+  })
 }
 
 export async function fetchAvailableAiModels(
@@ -301,7 +332,7 @@ export async function fetchAvailableAiModels(
 ): Promise<string[]> {
   const stored = await getAiConfigStored(userId, options)
   const baseUrl = override?.baseUrl?.trim() ? normalizeBaseUrl(override.baseUrl) : stored.baseUrl
-  const apiKey = override?.apiKey?.trim() || stored.apiKey
+  const apiKey = override?.apiKey?.trim() || (baseUrl === stored.baseUrl ? stored.apiKey : '')
   if (!baseUrl) {
     throw new Error('请先填写 API Base URL')
   }
@@ -346,7 +377,7 @@ export async function testAiConnection(
 ): Promise<{ ok: boolean; latencyMs: number; model: string; preview: string }> {
   const stored = await getAiConfigStored(userId, options)
   const baseUrl = override.baseUrl?.trim() ? normalizeBaseUrl(override.baseUrl) : stored.baseUrl
-  const apiKey = override.apiKey?.trim() || stored.apiKey
+  const apiKey = override.apiKey?.trim() || (baseUrl === stored.baseUrl ? stored.apiKey : '')
   const model = override.model?.trim() || stored.model
   if (!baseUrl) throw new Error('请先填写 API Base URL')
   if (!model) throw new Error('请先选择或输入模型名称')
