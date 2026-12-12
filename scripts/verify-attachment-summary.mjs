@@ -13,7 +13,7 @@ assertIncludes(api, "prisma.mailAttachment.count({ where: { account, OR: [{ cont
 assertIncludes(api, "prisma.mailAttachment.count({ where: { account, contentType: 'application/pdf' } })", 'pdf attachment count')
 assertIncludes(api, "prisma.mailAttachment.count({ where: { account, scanStatus: 'infected' } })", 'infected attachment count')
 assertIncludes(api, "prisma.mailAttachment.count({ where: { account, scanStatus: 'skipped' } })", 'skipped attachment count')
-assertIncludes(api, "prisma.mailAttachment.groupBy({\n      where: { account },\n      by: ['source']", 'attachment source grouping')
+assertIncludes(api, "prisma.mailAttachment.groupBy({\n        where: { account },\n        by: ['source']", 'attachment source grouping')
 assertIncludes(api, 'prisma.mailAttachment.aggregate({ where: { account }, _sum: { size: true } })', 'attachment size aggregation')
 assertIncludes(api, "prisma.auditLog.count({ where: downloads })", 'download audit count')
 assertIncludes(api, 'recentDownloads: recentDownloads.map((log) => ({', 'recent download mapping')

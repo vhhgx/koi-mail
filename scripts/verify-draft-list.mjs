@@ -7,7 +7,7 @@ const types = readFileSync('apps/web/src/types/mail.ts', 'utf8')
 
 assertIncludes(api, "router.get('/api/drafts'", 'draft list route')
 assertIncludes(api, "orderBy: { updatedAt: 'desc' }", 'draft api updatedAt sorting')
-assertIncludes(api, 'include: {\n      attachments: true', 'draft api includes attachments')
+assertIncludes(api, 'include: {\n        attachments: true', 'draft api includes attachments')
 assertIncludes(api, 'attachments: draft.attachments.map((attachment) => mapAttachmentRecord(attachment))', 'draft api maps attachment metadata')
 
 assertIncludes(types, 'export type DraftMessageItem = {', 'draft message type')
