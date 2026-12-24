@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConnectSettingsPanel from './ConnectSettingsPanel.vue'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -133,6 +134,7 @@ type SectionId =
   | 'users'
   | 'groups'
   | 'authorizations'
+  | 'connect'
   | 'agents'
   | 'ai'
   | 'audit'
@@ -462,6 +464,7 @@ const sections = [
   { id: 'groups', group: '团队与权限', label: '用户组', description: '角色模板和继承权限', icon: ShieldCheck },
   { id: 'authorizations', group: '团队与权限', label: '授权总览', description: '按用户或邮箱查看权限', icon: ShieldCheck },
   { id: 'sessions', group: '团队与权限', label: '登录会话', description: '活跃设备与强制下线', icon: Users },
+  { id: 'connect', group: 'Agent 平台', label: '应用连接', description: 'Orbit 待办授权与密钥', icon: KeyRound },
   { id: 'agents', group: 'Agent 平台', label: 'Agent 与 MCP', description: 'API key、MCP、确认操作', icon: Bot },
   { id: 'ai', group: 'Agent 平台', label: 'AI 助手', description: 'API URL、Key 与模型选择', icon: Sparkles },
   { id: 'system', group: '系统与运维', label: '系统设置', description: '同步、安全、附件、Agent', icon: Settings },
@@ -479,6 +482,7 @@ const PERSONAL_SECTION_IDS = new Set<SectionId>([
   'templates',
   'notifications',
   'data',
+  'connect',
   'agents',
   'ai',
   'health',
@@ -1096,6 +1100,7 @@ function normalizeSectionId(value: unknown): SectionId {
     'users',
     'groups',
     'authorizations',
+    'connect',
     'agents',
     'ai',
     'audit',
@@ -1915,6 +1920,7 @@ function goBackToMailbox() {
         <UserManagementPanel v-else-if="activeSection === 'users'" />
         <UserGroupsPanel v-else-if="activeSection === 'groups'" />
         <AuthorizationsPanel v-else-if="activeSection === 'authorizations'" />
+        <ConnectSettingsPanel v-else-if="activeSection === 'connect'" />
         <AgentManagementPanel v-else-if="activeSection === 'agents'" />
         <AiSettingsPanel v-else-if="activeSection === 'ai'" />
         <AuditLogsPanel v-else-if="activeSection === 'audit'" />

@@ -1,3 +1,4 @@
+import { saveMailTasks } from '../tasks/write.js'
 import { aiScope } from './scope.js'
 import type Router from '@koa/router'
 import {
@@ -54,20 +55,7 @@ export function registerAiExtract(router: Router) {
         events?: Array<{ title?: string; startAt?: string; endAt?: string | null; location?: string | null; meetingUrl?: string | null; attendees?: string[] }>
       }>(raw)
 
-      const existingTasks = await prisma.mailTask.findMany({ where: { userId: user.id, sourceEmailId: email.id }, select: { title: true } })
-      const existingTaskTitles = new Set(existingTasks.map((t) => t.title.trim().toLowerCase()))
-      const createdTasks = []
-      for (const t of (parsed?.tasks ?? []).slice(0, 8)) {
-        const title = t?.title?.trim()
-        if (!title || existingTaskTitles.has(title.toLowerCase())) continue
-        const dueRaw = t.dueAt ? new Date(t.dueAt) : null
-        const dueAt = dueRaw && Number.isFinite(dueRaw.getTime()) ? dueRaw : null
-        const priority = t.priority === 'high' || t.priority === 'low' ? t.priority : 'normal'
-        createdTasks.push(await prisma.mailTask.create({
-          data: { userId: user.id, title: title.slice(0, 300), dueAt, priority, sourceEmailId: email.id, senderEmail: email.fromAddress },
-        }))
-        existingTaskTitles.add(title.toLowerCase())
-      }
+      const createdTasks = await saveMailTasks(user.id, email, parsed?.tasks ?? [])
 
       const existingEvents = await prisma.mailEvent.findMany({ where: { userId: user.id, sourceEmailId: email.id }, select: { title: true } })
       const existingEventTitles = new Set(existingEvents.map((e) => e.title.trim().toLowerCase()))

@@ -16,18 +16,7 @@ import {
 } from 'lucide-vue-next'
 import { formatEmailDate, getErrorMessage } from '~/composables/useMailFormatters'
 import { showToast } from '~/composables/useToast'
-
-type MailTaskItem = {
-  id: string
-  title: string
-  status: 'pending' | 'done'
-  dueAt?: string | null
-  priority: 'high' | 'normal' | 'low'
-  sourceEmailId?: string | null
-  senderEmail?: string | null
-  notes?: string | null
-  createdAt: string
-}
+import { createMailTask, deleteMailTask, updateMailTask, useTaskRefresh, type MailTaskItem } from '~/lib/mail-tasks'
 
 type MailEventItem = {
   id: string
@@ -49,6 +38,7 @@ const emit = defineEmits<{
 
 const activeTab = ref<'tasks' | 'events'>('tasks')
 const tasks = ref<MailTaskItem[]>([])
+useTaskRefresh(rows => { tasks.value = rows })
 const events = ref<MailEventItem[]>([])
 const isLoading = ref(true)
 
@@ -75,13 +65,10 @@ async function loadData() {
 async function addTask() {
   if (!newTaskTitle.value.trim()) return
   try {
-    await $fetch('/api/tasks', {
-      method: 'POST',
-      body: {
-        title: newTaskTitle.value.trim(),
-        dueAt: newTaskDue.value ? new Date(newTaskDue.value).toISOString() : undefined,
-        priority: newTaskPriority.value,
-      },
+    await createMailTask({
+      title: newTaskTitle.value.trim(),
+      dueAt: newTaskDue.value ? new Date(newTaskDue.value).toISOString() : undefined,
+      priority: newTaskPriority.value,
     })
     newTaskTitle.value = ''
     newTaskDue.value = ''
@@ -95,10 +82,7 @@ async function addTask() {
 async function toggleTask(task: MailTaskItem) {
   const nextStatus = task.status === 'done' ? 'pending' : 'done'
   try {
-    await $fetch(`/api/tasks/${task.id}`, {
-      method: 'PATCH',
-      body: { status: nextStatus },
-    })
+    await updateMailTask(task.id, { status: nextStatus })
     task.status = nextStatus
   } catch (error) {
     showToast(getErrorMessage(error), { type: 'error' })
@@ -107,7 +91,7 @@ async function toggleTask(task: MailTaskItem) {
 
 async function deleteTask(task: MailTaskItem) {
   try {
-    await $fetch(`/api/tasks/${task.id}`, { method: 'DELETE' })
+    await deleteMailTask(task.id)
     tasks.value = tasks.value.filter((item) => item.id !== task.id)
     showToast('待办已删除', { type: 'success' })
   } catch (error) {

@@ -125,6 +125,13 @@ POST /api/emails/:id/snooze
 POST /api/emails/:id/unsubscribe
 POST /api/follow-ups/:id/dismiss
 POST /api/contacts/policy-lookup
+GET /.well-known/orbit.json
+GET /api/connect/v1/me
+GET /api/connect/v1/changes
+PATCH /api/connect/v1/tasks/:id
+GET /api/connect/keys
+POST /api/connect/keys
+DELETE /api/connect/keys/:id
 GET /api/tasks-events
 POST /api/tasks
 PATCH /api/tasks/:id

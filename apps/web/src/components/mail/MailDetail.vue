@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { notifyTaskChange } from '~/lib/mail-tasks'
 import { onClickOutside } from '@vueuse/core'
 import {
   Archive,
@@ -881,7 +882,7 @@ async function downloadBlob(url: string, fallbackFilename: string) {
 // ── AI Reading Tools (Summary, Translate, Smart Reply, Attachment Q&A) ──
 const aiSummaryLoading = ref(false)
 const aiSummaryError = ref('')
-const aiSummary = ref<{ summary: string; actionItems: string[]; keyInfo: string[] } | null>(null)
+const aiSummary = ref<{ summary: string; actionItems: string[]; keyInfo: string[]; capturedCount?: number } | null>(null)
 const aiSummaryCollapsed = ref(false)
 
 const aiTranslateLoading = ref(false)
@@ -916,6 +917,7 @@ async function runExtractTasksEvents(auto = false) {
     })
     if (!res.skipped) {
       const tCount = res.tasks?.length || 0
+      if (tCount) notifyTaskChange()
       const eCount = res.events?.length || 0
       if (tCount || eCount) {
         showToast(`已提取 ${tCount} 条待办、${eCount} 条日程到「事项与日程」`, { type: 'success' })
@@ -1154,11 +1156,12 @@ async function runAiSummarize() {
   aiSummaryError.value = ''
   aiSummaryCollapsed.value = false
   try {
-    const res = await $fetch<{ result: { summary: string; actionItems: string[]; keyInfo: string[] } }>(
+    const res = await $fetch<{ result: { summary: string; actionItems: string[]; keyInfo: string[]; capturedCount?: number } }>(
       `/api/ai/email/${props.selectedEmail.id}/summarize`,
       { method: 'POST' },
     )
     aiSummary.value = res.result
+    if (res.result.capturedCount) notifyTaskChange()
   } catch (error) {
     aiSummaryError.value = getErrorMessage(error)
   } finally {
@@ -1526,7 +1529,7 @@ async function runAiAttachmentAnalyze(action: 'summary' | 'qa' | 'check') {
           <div v-else-if="aiSummary" class="mt-2.5 grid gap-2.5 text-foreground/90">
             <p class="leading-relaxed">{{ aiSummary.summary }}</p>
             <div v-if="aiSummary.actionItems.length" class="rounded-xl bg-amber-500/[0.07] p-2.5">
-              <div class="font-medium text-foreground">待办事项</div>
+              <div class="font-medium text-foreground">待办事项 <span v-if="aiSummary.capturedCount" class="text-xs text-muted-foreground">已保存 {{ aiSummary.capturedCount }} 条到邮件待办</span></div>
               <ul class="mt-1 grid gap-1 text-muted-foreground">
                 <li v-for="(item, idx) in aiSummary.actionItems" :key="idx">· {{ item }}</li>
               </ul>

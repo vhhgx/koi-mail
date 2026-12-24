@@ -1,3 +1,4 @@
+import { registerConnect } from './modules/connect/routes.js'
 import Router from '@koa/router'
 import { registerAccountsDiagnostics } from './modules/accounts/diagnostics.js'
 import { registerAccountsHealth } from './modules/accounts/health.js'
@@ -106,6 +107,7 @@ export function createRouter() {
   registerEmailsSnooze(router)
   registerComposeFollowUps(router)
   registerContactsPolicy(router)
+  registerConnect(router)
   registerTasksRoutes(router)
   registerAttachmentsInvoices(router)
   registerTasksToday(router)

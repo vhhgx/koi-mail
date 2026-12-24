@@ -1,3 +1,4 @@
+import { captureSummary } from '../tasks/write.js'
 import { aiScope } from './scope.js'
 import type Router from '@koa/router'
 import {
@@ -27,7 +28,7 @@ export function registerAiEmail(router: Router) {
       const raw = await runAiChat([
         {
           role: 'system',
-          content: `你是高效邮件总结助手。请用中文总结邮件，严格返回 JSON：{"summary":"2-3句核心摘要","actionItems":["待办1","待办2"],"keyInfo":["关键时间/金额/验证码/链接等"]}${UNTRUSTED_CONTENT_GUARD}`,
+          content: `你是高效邮件总结助手。请用中文总结邮件。只提取明确需要当前用户跟进的事项，没有任务请返回空数组。待办标题不要包含验证码、口令或令牌。截止时间只填写邮件明确提及的 ISO 日期时间，否则填 null。当前时间：${new Date().toISOString()}。严格返回 JSON：{"summary":"2-3句核心摘要","actionItems":[{"title":"待办内容","dueAt":null,"priority":"high|normal|low"}],"keyInfo":["关键时间/金额/验证码/链接等"]}${UNTRUSTED_CONTENT_GUARD}`,
         },
         {
           role: 'user',
@@ -35,7 +36,7 @@ export function registerAiEmail(router: Router) {
         },
       ], { jsonMode: true, temperature: 0.2, ...aiScope(user) })
 
-      const parsed = extractJsonFromAiText<{ summary?: string; actionItems?: string[]; keyInfo?: string[] }>(raw)
+      const parsed = extractJsonFromAiText<{ summary?: string; actionItems?: unknown[]; keyInfo?: string[] }>(raw)
       await writeAuditLog(ctx, {
         actorType: 'user',
         actorId: user.id,
@@ -44,10 +45,27 @@ export function registerAiEmail(router: Router) {
         targetType: 'email',
         targetId: email.id,
       })
+      // Keep the public summary shape compatible with clients expecting string[].
+      const suggestions = (Array.isArray(parsed?.actionItems) ? parsed.actionItems : []).flatMap(item => {
+        if (typeof item !== "string" && (!item || typeof item !== "object" || Array.isArray(item))) return []
+        const row = typeof item === 'string' ? { title: item } : asOptionalRecord(item)
+        if (typeof row.title !== 'string' || !row.title.trim()) return []
+        return [{
+          title: row.title.trim(),
+          dueAt: typeof row.dueAt === 'string' ? row.dueAt : null,
+          priority: typeof row.priority === 'string' ? row.priority : 'normal',
+        }]
+      })
+      const actionItems = suggestions.map(item => item.title)
+      // Optional capture must never turn a successful AI summary into an error.
+      const capturedCount = await captureSummary(user.id, email, suggestions).catch(() => {
+        console.warn('[connect] Failed to save summary tasks')
+        return 0
+      })
       ctx.body = {
         result: {
           summary: parsed?.summary?.trim() || raw.trim(),
-          actionItems: Array.isArray(parsed?.actionItems) ? parsed.actionItems.filter(Boolean) : [],
+          actionItems, capturedCount,
           keyInfo: Array.isArray(parsed?.keyInfo) ? parsed.keyInfo.filter(Boolean) : [],
         },
       }

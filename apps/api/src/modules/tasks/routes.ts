@@ -1,3 +1,4 @@
+import { mutateTask } from './write.js'
 import type Router from '@koa/router'
 import { asRecord, deserializeStringArray } from '../../shared/request.js'
 import { createHttpError } from '../../shared/errors.js'
@@ -33,7 +34,7 @@ export function registerTasksRoutes(router: Router) {
     const dueAtRaw = typeof body.dueAt === 'string' && body.dueAt.trim() ? new Date(body.dueAt) : null
     const dueAt = dueAtRaw && Number.isFinite(dueAtRaw.getTime()) ? dueAtRaw : null
     const priority = body.priority === 'high' || body.priority === 'low' ? body.priority : 'normal'
-    const task = await prisma.mailTask.create({
+    const task = await mutateTask(tasks => tasks.create({
       data: {
         userId: user.id,
         title: title.slice(0, 300),
@@ -43,7 +44,7 @@ export function registerTasksRoutes(router: Router) {
         senderEmail: typeof body.senderEmail === 'string' ? body.senderEmail : null,
         notes: typeof body.notes === 'string' ? body.notes.trim() || null : null,
       },
-    })
+    }))
     ctx.body = { task }
   })
 
@@ -53,7 +54,7 @@ export function registerTasksRoutes(router: Router) {
     const existing = await prisma.mailTask.findUnique({ where: { id } })
     if (!existing || existing.userId !== user.id) throw createHttpError(404, '待办不存在', 'TASK_NOT_FOUND')
     const body = asRecord(ctx.request.body)
-    const task = await prisma.mailTask.update({
+    const task = await mutateTask(tasks => tasks.update({
       where: { id },
       data: {
         ...(typeof body.title === 'string' && body.title.trim() ? { title: body.title.trim().slice(0, 300) } : {}),
@@ -62,7 +63,7 @@ export function registerTasksRoutes(router: Router) {
         ...(typeof body.dueAt !== 'undefined' ? { dueAt: typeof body.dueAt === 'string' && body.dueAt ? new Date(body.dueAt) : null } : {}),
         ...(typeof body.notes === 'string' ? { notes: body.notes.trim() || null } : {}),
       },
-    })
+    }))
     ctx.body = { task }
   })
 
@@ -71,7 +72,7 @@ export function registerTasksRoutes(router: Router) {
     const id = String(ctx.params.id || '')
     const existing = await prisma.mailTask.findUnique({ where: { id } })
     if (!existing || existing.userId !== user.id) throw createHttpError(404, '待办不存在', 'TASK_NOT_FOUND')
-    await prisma.mailTask.delete({ where: { id } })
+    await mutateTask(tasks => tasks.delete({ where: { id } }))
     ctx.body = { ok: true }
   })
 

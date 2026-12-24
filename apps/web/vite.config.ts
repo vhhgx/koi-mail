@@ -92,6 +92,7 @@ export default defineConfig({
     port: Number(process.env.VITE_PORT || 5173),
     allowedHosts: process.env.VITE_ALLOWED_HOSTS ? allowedHosts : true,
     proxy: {
+      '/.well-known/orbit.json': { target: process.env.VITE_API_TARGET || 'http://127.0.0.1:4000', changeOrigin: true },
       '/api': {
         target: process.env.VITE_API_TARGET || 'http://127.0.0.1:4000',
         changeOrigin: true,

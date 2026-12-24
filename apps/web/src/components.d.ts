@@ -30,6 +30,7 @@ declare module 'vue' {
     Button: typeof import('./components/ui/button/Button.vue')['default']
     ComposeForm: typeof import('./components/compose/ComposeForm.vue')['default']
     ConfirmDialog: typeof import('./components/ui/ConfirmDialog.vue')['default']
+    ConnectSettingsPanel: typeof import('./components/settings/ConnectSettingsPanel.vue')['default']
     ContactsCenter: typeof import('./components/mail/ContactsCenter.vue')['default']
     DataTransferPanel: typeof import('./components/settings/DataTransferPanel.vue')['default']
     DatePicker: typeof import('./components/ui/DatePicker.vue')['default']

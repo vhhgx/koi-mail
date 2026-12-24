@@ -94,6 +94,8 @@ model User {
   mailRules              MailRule[]
   notificationRules      NotificationRule[]
   mailTasks              MailTask[]
+  connectKeys            ConnectKey[]
+  connectChanges         ConnectChange[]
   mailEvents             MailEvent[]
   scheduledSentMessages  SentMessage[]      @relation("SentMessageScheduledBy")
 
@@ -840,4 +842,39 @@ model MailEvent {
 
   @@index([userId, startAt(sort: Asc)])
   @@index([userId, sourceEmailId])
+}
+
+// A deployment identity survives host name changes and key rotation.
+model ConnectInstance {
+  id         Int    @id
+  instanceId String @default(uuid())
+}
+
+model ConnectKey {
+  id          String    @id @default(cuid())
+  userId      String
+  label       String
+  tokenHash   String    @unique
+  autoCapture Boolean   @default(false)
+  allowStatus Boolean   @default(false)
+  allowEdit   Boolean   @default(false)
+  allowDelete Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  lastUsedAt  DateTime?
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// Only the latest revision per task is needed. No second copy of mail content.
+model ConnectChange {
+  revision Int    @id @default(autoincrement())
+  userId   String
+  taskId   String
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, taskId])
+  @@index([userId, revision])
 }

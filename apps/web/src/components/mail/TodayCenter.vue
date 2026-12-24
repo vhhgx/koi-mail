@@ -33,6 +33,7 @@ import {
 } from 'lucide-vue-next'
 import { formatEmailDate, getErrorMessage } from '~/composables/useMailFormatters'
 import { showToast } from '~/composables/useToast'
+import { createMailTask, deleteMailTask, updateMailTask, useTaskRefresh, type MailTaskItem } from '~/lib/mail-tasks'
 import { getAccountCardLabel, resolveAccountColor } from '~/lib/account-appearance'
 
 type TodayEmailRow = {
@@ -67,18 +68,6 @@ type VerificationCodeItem = {
   date: string
   isRead: boolean
   account: TodayEmailRow['account']
-}
-
-type MailTaskItem = {
-  id: string
-  title: string
-  status: 'pending' | 'done' | string
-  priority: 'high' | 'normal' | 'low' | string
-  dueAt?: string | null
-  sourceEmailId?: string | null
-  senderEmail?: string | null
-  notes?: string | null
-  createdAt: string
 }
 
 type MailEventItem = {
@@ -226,15 +215,12 @@ function sendBriefingAsDraft() {
 async function importChecklistItemToTasks(item: { text: string; owner?: string; due?: string }, index: number) {
   const title = item.owner ? `${item.text}（${item.owner}）` : item.text
   try {
-    const res = await $fetch<{ task: MailTaskItem }>('/api/tasks', {
-      method: 'POST',
-      body: {
-        title,
-        dueAt: item.due && Number.isFinite(new Date(item.due).getTime()) ? new Date(item.due).toISOString() : undefined,
-        notes: '来自工作台 AI 回顾',
-      },
+    const task = await createMailTask({
+      title,
+      dueAt: item.due && Number.isFinite(new Date(item.due).getTime()) ? new Date(item.due).toISOString() : undefined,
+      notes: '来自工作台 AI 回顾',
     })
-    allTasks.value = [res.task, ...allTasks.value]
+    allTasks.value = [task, ...allTasks.value]
     const next = new Set(importedChecklistIndexes.value)
     next.add(index)
     importedChecklistIndexes.value = next
@@ -260,6 +246,7 @@ const data = ref<TodayResponse>({
   stats: { newCount: 0, todayCount: 0, unreadTodayCount: 0, starredCount: 0, codeCount: 0 },
 })
 const allTasks = ref<MailTaskItem[]>([])
+useTaskRefresh(rows => { allTasks.value = rows })
 const allEvents = ref<MailEventItem[]>([])
 const isLoading = ref(true)
 const copiedEmailId = ref<string | null>(null)
@@ -381,6 +368,26 @@ const displayedTasks = computed(() => {
 
 const pendingTaskTotal = computed(() => allTasks.value.filter((t) => t.status !== 'done').length)
 
+const newTaskTitle = ref('')
+const creatingTask = ref(false)
+
+async function addTask() {
+  const title = newTaskTitle.value.trim()
+  if (!title || creatingTask.value) return
+  creatingTask.value = true
+  try {
+    const task = await createMailTask({ title })
+    allTasks.value.unshift(task)
+    newTaskTitle.value = ''
+    todoScope.value = 'all_open'
+    showToast('已添加到全部待办', { type: 'success' })
+  } catch (error) {
+    showToast(getErrorMessage(error) || '添加待办失败', { type: 'error' })
+  } finally {
+    creatingTask.value = false
+  }
+}
+
 // Inline edit states for tasks & events
 const editingTaskId = ref<string | null>(null)
 const editTaskTitle = ref('')
@@ -399,14 +406,11 @@ async function saveEditTask(task: MailTaskItem) {
     return
   }
   try {
-    const res = await $fetch<{ task: MailTaskItem }>(`/api/tasks/${task.id}`, {
-      method: 'PATCH',
-      body: {
-        title,
-        dueAt: editTaskDueAt.value ? new Date(editTaskDueAt.value).toISOString() : null,
-      },
+    const updated = await updateMailTask(task.id, {
+      title,
+      dueAt: editTaskDueAt.value ? new Date(editTaskDueAt.value).toISOString() : null,
     })
-    allTasks.value = allTasks.value.map((t) => (t.id === task.id ? { ...t, ...res.task } : t))
+    allTasks.value = allTasks.value.map((t) => (t.id === task.id ? updated : t))
     editingTaskId.value = null
     showToast('待办已更新', { type: 'success' })
   } catch (error) {
@@ -417,7 +421,7 @@ async function saveEditTask(task: MailTaskItem) {
 async function toggleTaskStatus(task: MailTaskItem) {
   const nextStatus = task.status === 'done' ? 'pending' : 'done'
   try {
-    await $fetch(`/api/tasks/${task.id}`, { method: 'PATCH', body: { status: nextStatus } })
+    await updateMailTask(task.id, { status: nextStatus })
     task.status = nextStatus
     showToast(nextStatus === 'done' ? '待办已完成' : '已重新打开待办', { type: 'success' })
   } catch (error) {
@@ -427,7 +431,7 @@ async function toggleTaskStatus(task: MailTaskItem) {
 
 async function deleteTask(id: string) {
   try {
-    await $fetch(`/api/tasks/${id}`, { method: 'DELETE' })
+    await deleteMailTask(id)
     allTasks.value = allTasks.value.filter((t) => t.id !== id)
     showToast('待办已删除', { type: 'success' })
   } catch (error) {
@@ -493,7 +497,22 @@ async function loadToday() {
       $fetch<TodayResponse>('/api/today'),
       $fetch<{ tasks: MailTaskItem[]; events: MailEventItem[] }>('/api/tasks-events').catch(() => ({ tasks: [], events: [] })),
     ])
-    data.value = todayRes
+    data.value = {
+      verificationCodes: todayRes.verificationCodes || [],
+      newEmails: todayRes.newEmails || [],
+      todayEmails: todayRes.todayEmails || [],
+      starredEmails: todayRes.starredEmails || [],
+      dueSnoozedEmails: todayRes.dueSnoozedEmails || [],
+      pendingFollowUps: todayRes.pendingFollowUps || [],
+      stats: {
+        newCount: 0,
+        todayCount: 0,
+        unreadTodayCount: 0,
+        starredCount: 0,
+        codeCount: 0,
+        ...(todayRes.stats || {}),
+      },
+    }
     allTasks.value = teRes.tasks || []
     allEvents.value = teRes.events || []
   } finally {
@@ -1060,6 +1079,21 @@ onMounted(() => {
                 {{ todoScope === 'selected_day' ? '当日截止待办' : todoScope === 'done' ? '已完成待办' : '全部未完成待办' }} ({{ displayedTasks.length }})
               </div>
 
+              <form v-if="todoScope !== 'done'" class="flex items-center gap-1.5" @submit.prevent="addTask">
+                <input
+                  v-model="newTaskTitle"
+                  :disabled="creatingTask"
+                  maxlength="300"
+                  aria-label="新建待办"
+                  placeholder="添加到全部待办，回车保存"
+                  class="h-8 min-w-0 flex-1 rounded-lg border border-border/80 bg-[var(--koi-sheet-subtle)] px-2 text-xs text-foreground"
+                >
+                <button type="submit" aria-label="添加待办" :disabled="creatingTask || !newTaskTitle.trim()" class="inline-flex size-8 items-center justify-center rounded-lg bg-zinc-900 text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900">
+                  <Loader2 v-if="creatingTask" class="size-4 animate-spin" />
+                  <Plus v-else class="size-4" />
+                </button>
+              </form>
+
               <div v-if="!displayedTasks.length && !selectedDayEvents.length" class="flex h-28 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-border/70 px-4 text-center text-xs text-muted-foreground">
                 <span>{{ todoScope === 'selected_day' ? `${selectedDateKey} 暂无来自邮件的日程或待办` : '暂无邮件待办' }}</span>
                 <span class="text-[11px] opacity-75">可在任意邮件详情页点击「提取事项」或开启客户自动提取</span>
@@ -1121,6 +1155,7 @@ onMounted(() => {
                       <button
                         type="button"
                         class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.08]"
+                        aria-label="编辑待办"
                         @click="startEditTask(task)"
                       >
                         <Pencil class="size-3" />
@@ -1130,6 +1165,7 @@ onMounted(() => {
                       <button
                         type="button"
                         class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.05] hover:text-destructive dark:hover:bg-white/[0.08]"
+                        aria-label="删除待办"
                         @click="deleteTask(task.id)"
                       >
                         <Trash2 class="size-3" />
