@@ -24,11 +24,11 @@ jobs:
             label: Windows-x64
             platform: win32
             arch: x64
-          - os: macos-14
+          - os: macos-15
             label: macOS-arm64
             platform: darwin
             arch: arm64
-          - os: macos-13
+          - os: macos-15-intel
             label: macOS-x64
             platform: darwin
             arch: x64

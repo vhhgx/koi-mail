@@ -44,3 +44,10 @@ password-hash-backup.txt
 ROADMAP.md
 AUDIT.md
 AUDIT-*.md
+
+# Portable release build output
+release-out/
+
+# Local tooling metadata & stray generated dts
+.commandcode/
+apps/web/apps/

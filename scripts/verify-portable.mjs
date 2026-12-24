@@ -75,9 +75,11 @@ try {
 
   console.log(`[verify] 启动服务，端口 ${port}`)
   if (process.platform === 'win32') {
-    child = spawn('cmd.exe', ['/d', '/s', '/c', `"${path.join(root, 'Start-KoiMail.bat')}"`], {
+    const batPath = path.join(root, 'Start-KoiMail.bat')
+    child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `""${batPath}""`], {
       cwd: root,
       env,
+      windowsVerbatimArguments: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
   } else {
