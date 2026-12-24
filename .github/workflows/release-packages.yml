@@ -1,0 +1,88 @@
+name: Release portable packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '上传到哪个 Release tag（留空则只生成 Actions Artifacts，不创建/更新 Release）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows-x64
+            platform: win32
+            arch: x64
+          - os: macos-14
+            label: macOS-arm64
+            platform: darwin
+            arch: arm64
+          - os: macos-13
+            label: macOS-x64
+            platform: darwin
+            arch: x64
+          # 如需 Linux 桌面绿色包可解开下面注释
+          # - os: ubuntu-latest
+          #   label: Linux-x64
+          #   platform: linux
+          #   arch: x64
+
+    runs-on: ${{ matrix.os }}
+    name: Build & verify ${{ matrix.label }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npm run db:generate
+
+      - name: Build web and api
+        run: npm run build
+
+      - name: Package portable zip
+        run: node scripts/package-portable.mjs
+
+      - name: Smoke test packaged zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP_FILE=$(ls release-out/KoiMail-*.zip | head -n 1)
+          node scripts/verify-portable.mjs "$ZIP_FILE"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KoiMail-${{ matrix.label }}
+          path: release-out/KoiMail-*.zip
+          if-no-files-found: error
+
+      - name: Upload to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-out/KoiMail-*.zip

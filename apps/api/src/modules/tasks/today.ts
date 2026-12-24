@@ -12,9 +12,23 @@ export function registerTasksToday(router: Router) {
     if (authorizedAccountIds && !authorizedAccountIds.length) {
       ctx.body = {
         verificationCodes: [],
+        newEmails: [],
         todayEmails: [],
         starredEmails: [],
-        stats: { todayCount: 0, unreadTodayCount: 0, starredCount: 0, codeCount: 0 },
+        dueSnoozedEmails: [],
+        pendingFollowUps: [],
+        todayTasks: [],
+        todayEvents: [],
+        stats: {
+          newCount: 0,
+          todayCount: 0,
+          unreadTodayCount: 0,
+          starredCount: 0,
+          codeCount: 0,
+          taskCount: 0,
+          eventCount: 0,
+          followUpCount: 0,
+        },
       }
       return
     }

@@ -1,0 +1,462 @@
+#!/usr/bin/env node
+/**
+ * 跨平台绿色免安装包打包脚本（需在目标平台的机器/CI Runner 上原生执行）。
+ *
+ * 用法：
+ *   node scripts/package-portable.mjs
+ *
+ * 可选环境变量：
+ *   PORTABLE_OUT_DIR   输出目录（默认 <repo>/release-out）
+ *   PORTABLE_VERSION   版本号（默认取 package.json version）
+ *
+ * 产出：
+ *   KoiMail-<Windows|macOS|Linux>-<arch>.zip（内含顶层 KoiMail/ 目录）
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const TARGET_PLATFORM = process.platform // 'win32' | 'darwin' | 'linux'
+const TARGET_ARCH = process.arch // 'x64' | 'arm64'
+const pkgJson = JSON.parse(fs.readFileSync(path.join(SRC, 'package.json'), 'utf8'))
+const VERSION = process.env.PORTABLE_VERSION || pkgJson.version || '0.1.0'
+const OUT_DIR = path.resolve(process.env.PORTABLE_OUT_DIR || path.join(SRC, 'release-out'))
+
+const platformLabel = TARGET_PLATFORM === 'win32' ? 'Windows' : TARGET_PLATFORM === 'darwin' ? 'macOS' : 'Linux'
+const slug = `${platformLabel}-${TARGET_ARCH}`
+const zipName = `KoiMail-${slug}.zip`
+const BUILD_DIR = fs.mkdtempSync(path.join(os.tmpdir(), `koi-portable-${slug}-`))
+const STAGE = path.join(BUILD_DIR, 'KoiMail')
+const APP = path.join(STAGE, 'app')
+
+function log(msg) {
+  console.log(`[package-portable] ${msg}`)
+}
+
+for (const required of [
+  'dist/api/apps/api/src/index.js',
+  'apps/web/dist/index.html',
+  'node_modules/.prisma/client/index.js',
+  'node_modules/tsx/dist/cli.mjs',
+]) {
+  if (!fs.existsSync(path.join(SRC, required))) {
+    throw new Error(`缺少 ${required}，请先运行 npm run db:generate && npm run build`)
+  }
+}
+
+fs.mkdirSync(OUT_DIR, { recursive: true })
+fs.rmSync(path.join(OUT_DIR, zipName), { force: true })
+
+// ---------- 1. Dependency closure from package-lock.json ----------
+const lock = JSON.parse(fs.readFileSync(path.join(SRC, 'package-lock.json'), 'utf8')).packages
+
+const FRONT_ONLY = new Set([
+  'vue', 'vue-router', 'reka-ui', '@radix-icons/vue',
+  '@tiptap/extension-link', '@tiptap/extension-text-align', '@tiptap/extension-text-style',
+  '@tiptap/extension-underline', '@tiptap/starter-kit', '@tiptap/vue-3',
+  '@vueuse/core', 'class-variance-authority', 'tailwindcss-animate', 'dompurify',
+])
+const rootDeps = Object.fromEntries(Object.entries(pkgJson.dependencies || {}).filter(([k]) => !FRONT_ONLY.has(k)))
+// Bridge TS scripts run through tsx at runtime, which transpiles via esbuild.
+rootDeps.tsx = pkgJson.devDependencies?.tsx || '*'
+rootDeps.esbuild = lock['node_modules/esbuild']?.version || pkgJson.devDependencies?.esbuild || '*'
+
+function resolvePkg(fromPkg, name) {
+  let cur = fromPkg
+  while (true) {
+    const cand = (cur + '/node_modules/' + name).replace(/^\/+/, '')
+    if (lock[cand]) return cand
+    const idx = cur.lastIndexOf('/node_modules/')
+    if (idx === -1) break
+    cur = cur.slice(0, idx)
+  }
+  const rootCand = 'node_modules/' + name
+  return lock[rootCand] ? rootCand : null
+}
+
+const seen = new Set()
+const stack = Object.keys(rootDeps).map((k) => 'node_modules/' + k)
+while (stack.length) {
+  const p = stack.pop()
+  if (seen.has(p) || !lock[p]) continue
+  seen.add(p)
+  const info = lock[p]
+  for (const dep of Object.keys({ ...(info.dependencies || {}), ...(info.optionalDependencies || {}) })) {
+    const r = resolvePkg(p, dep)
+    if (r) stack.push(r)
+  }
+}
+
+function pkgSupportedOnTarget(pkgDir) {
+  const pj = path.join(pkgDir, 'package.json')
+  if (!fs.existsSync(pj)) return false
+  let meta
+  try {
+    meta = JSON.parse(fs.readFileSync(pj, 'utf8'))
+  } catch {
+    return true
+  }
+  if (meta.os && !meta.os.includes(TARGET_PLATFORM)) return false
+  if (meta.cpu && !meta.cpu.includes(TARGET_ARCH)) return false
+  return true
+}
+
+function shouldSkipFile(pkgRel, fname) {
+  if (fname === '.DS_Store') return true
+  if (fname.endsWith('.map') || fname.endsWith('.d.ts') || fname.endsWith('.d.mts') || fname.endsWith('.tsbuildinfo') || fname.endsWith('.wasm')) {
+    return true
+  }
+  if (pkgRel === 'node_modules/@prisma/client') {
+    const low = fname.toLowerCase()
+    if (['wasm', 'postgresql', 'mysql', 'sqlserver', 'cockroachdb', 'compiler'].some((x) => low.includes(x))) return true
+  }
+  return false
+}
+
+function copyPkgFiltered(srcDir, dstDir, pkgRel) {
+  fs.mkdirSync(dstDir, { recursive: true })
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.name === 'node_modules') continue
+    const s = path.join(srcDir, entry.name)
+    const d = path.join(dstDir, entry.name)
+    if (entry.isDirectory()) copyPkgFiltered(s, d, pkgRel)
+    else if (entry.isFile() && !shouldSkipFile(pkgRel, entry.name)) {
+      fs.mkdirSync(path.dirname(d), { recursive: true })
+      fs.copyFileSync(s, d)
+      if (process.platform !== 'win32') {
+        const mode = fs.statSync(s).mode
+        if (mode & 0o111) fs.chmodSync(d, 0o755)
+      }
+    }
+  }
+}
+
+let copied = 0
+for (const rel of [...seen].sort()) {
+  const srcDir = path.join(SRC, rel)
+  if (!fs.existsSync(srcDir) || !fs.statSync(srcDir).isDirectory()) continue
+  if (!pkgSupportedOnTarget(srcDir)) continue
+  copyPkgFiltered(srcDir, path.join(APP, rel), rel)
+  copied++
+}
+log(`copied ${copied} dependency packages for ${TARGET_PLATFORM}-${TARGET_ARCH}`)
+
+// Copy generated native Prisma client including its native query engine binary.
+const prismaClientSrc = path.join(SRC, 'node_modules/.prisma/client')
+const prismaClientDst = path.join(APP, 'node_modules/.prisma/client')
+fs.mkdirSync(prismaClientDst, { recursive: true })
+for (const name of fs.readdirSync(prismaClientSrc)) {
+  if (name.endsWith('.map') || name.endsWith('.d.ts') || name.endsWith('.wasm')) continue
+  if (name === 'edge.js' || name === 'index-browser.js') continue
+  const s = path.join(prismaClientSrc, name)
+  if (fs.statSync(s).isFile()) fs.copyFileSync(s, path.join(prismaClientDst, name))
+}
+const hasEngine = fs.readdirSync(prismaClientDst).some((n) => n.includes('query_engine') && n.endsWith('.node'))
+if (!hasEngine) throw new Error('未在 .prisma/client 中找到当前平台的原生 query_engine .node 文件')
+
+// ---------- 2. App code, frontend dist, bridge TS sources ----------
+for (const dir of ['dist', 'server']) {
+  fs.cpSync(path.join(SRC, dir), path.join(APP, dir), { recursive: true })
+}
+fs.cpSync(path.join(SRC, 'apps/web/dist'), path.join(APP, 'apps/web/dist'), { recursive: true })
+fs.mkdirSync(path.join(APP, 'scripts'), { recursive: true })
+for (const f of fs.readdirSync(path.join(SRC, 'scripts'))) {
+  if (/^koa-.*\.ts$/.test(f)) {
+    fs.copyFileSync(path.join(SRC, 'scripts', f), path.join(APP, 'scripts', f))
+  }
+}
+fs.mkdirSync(path.join(APP, 'prisma'), { recursive: true })
+fs.copyFileSync(path.join(SRC, 'prisma/schema.prisma'), path.join(APP, 'prisma/schema.prisma'))
+
+fs.writeFileSync(
+  path.join(APP, 'package.json'),
+  JSON.stringify({ name: 'koi-mail-portable', version: VERSION, private: true, type: 'module' }, null, 2),
+  'utf8',
+)
+
+// ---------- 3. Pre-migrated SQLite template database ----------
+const tmpDbName = `.portable-tmp-${process.pid}.db`
+const tmpDbAbs = path.join(SRC, 'prisma', tmpDbName)
+const templateDbDst = path.join(APP, 'prisma-template/koi.db')
+fs.mkdirSync(path.dirname(templateDbDst), { recursive: true })
+try {
+  const res = spawnSync(
+    process.execPath,
+    [path.join(SRC, 'node_modules/prisma/build/index.js'), 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'],
+    {
+      cwd: SRC,
+      encoding: 'utf8',
+      env: { ...process.env, DATABASE_URL: 'file:' + tmpDbAbs.replace(/\\/g, '/'), RUST_BACKTRACE: '1' },
+    },
+  )
+  if (res.status !== 0) {
+    throw new Error(`prisma migrate deploy 失败：\n${res.stdout}\n${res.stderr}`)
+  }
+  if (!fs.existsSync(tmpDbAbs)) throw new Error('migrate deploy 后未找到生成的模板数据库文件')
+  fs.copyFileSync(tmpDbAbs, templateDbDst)
+  log(`template db prepared (${Math.round(fs.statSync(templateDbDst).size / 1024)} KB)`)
+} finally {
+  for (const suffix of ['', '-journal', '-wal', '-shm']) {
+    fs.rmSync(tmpDbAbs + suffix, { force: true })
+  }
+}
+
+// ---------- 4. Embedded Node runtime ----------
+const runtimeDir = path.join(STAGE, 'runtime')
+fs.mkdirSync(runtimeDir, { recursive: true })
+const nodeBinaryName = TARGET_PLATFORM === 'win32' ? 'node.exe' : 'node'
+const nodeBinaryDst = path.join(runtimeDir, nodeBinaryName)
+fs.copyFileSync(fs.realpathSync(process.execPath), nodeBinaryDst)
+if (TARGET_PLATFORM !== 'win32') fs.chmodSync(nodeBinaryDst, 0o755)
+
+// ---------- 5. Launcher & startup scripts ----------
+const launcherMjs = `import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import fs from 'node:fs'
+import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+
+const APP_DIR = path.dirname(fileURLToPath(import.meta.url))
+const ROOT_DIR = path.resolve(APP_DIR, '..')
+process.chdir(APP_DIR)
+
+const DATA_DIR = process.env.KOI_DATA_DIR ? path.resolve(process.env.KOI_DATA_DIR) : path.join(ROOT_DIR, 'data')
+fs.mkdirSync(DATA_DIR, { recursive: true })
+
+const CONFIG_PATH = path.join(DATA_DIR, 'config.json')
+let saved = {}
+try {
+  saved = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'))
+} catch {
+  saved = {}
+}
+
+const secret = process.env.MAIL_SECRET || saved.mailSecret || randomBytes(32).toString('hex')
+
+function isPortFree(port) {
+  return new Promise((resolve) => {
+    const srv = net.createServer()
+    srv.once('error', () => resolve(false))
+    srv.listen(port, '0.0.0.0', () => {
+      srv.close(() => resolve(true))
+    })
+  })
+}
+
+async function pickPort() {
+  if (process.env.PORT) {
+    const p = Number(process.env.PORT)
+    if (await isPortFree(p)) return p
+    throw new Error(\`指定端口 \${p} 已被占用\`)
+  }
+  const preferred = Number(saved.port) || 3000
+  for (let p = preferred; p < preferred + 30; p++) {
+    if (await isPortFree(p)) return p
+  }
+  throw new Error('3000~3029 端口均被占用，请关闭其他占用端口的程序后重试')
+}
+
+function collectLanIps() {
+  const list = []
+  const nets = os.networkInterfaces()
+  for (const [name, addrs] of Object.entries(nets)) {
+    for (const a of addrs || []) {
+      const fam = a.family
+      if ((fam !== 4 && fam !== 'IPv4') || a.internal || !a.address) continue
+      if (a.address.startsWith('169.254.')) continue
+      let score = 0
+      if (a.address.startsWith('192.168.')) score += 30
+      else if (a.address.startsWith('10.')) score += 20
+      else if (/^172\\.(1[6-9]|2\\d|3[01])\\./.test(a.address)) score += 10
+      if (/vethernet|hyper-v|wsl|vmware|virtualbox|docker|vpn|tun|tap|tailscale|zerotier|loopback/i.test(name)) {
+        score -= 50
+      }
+      list.push({ ip: a.address, score, name })
+    }
+  }
+  list.sort((a, b) => b.score - a.score)
+  return list
+}
+
+const port = await pickPort()
+const candidates = collectLanIps()
+const overrideIp = process.env.KOI_LAN_IP || saved.lanIp || ''
+const lanIp = overrideIp || candidates[0]?.ip || '127.0.0.1'
+const LAN_URL = \`http://\${lanIp}:\${port}\`
+
+const dbPath = path.join(DATA_DIR, 'koi.db')
+if (!fs.existsSync(dbPath)) {
+  fs.writeFileSync(dbPath, fs.readFileSync(path.join(APP_DIR, 'prisma-template', 'koi.db')))
+  console.log('[init] 已初始化数据库文件')
+}
+
+const attachmentsDir = path.join(DATA_DIR, 'attachments')
+fs.mkdirSync(attachmentsDir, { recursive: true })
+
+fs.writeFileSync(
+  CONFIG_PATH,
+  JSON.stringify({ mailSecret: secret, port, ...(saved.lanIp ? { lanIp: saved.lanIp } : {}) }, null, 2),
+  { mode: 0o600 },
+)
+
+process.env.NODE_ENV = 'production'
+process.env.HOST = '0.0.0.0'
+process.env.PORT = String(port)
+process.env.DATABASE_URL = 'file:' + dbPath.replace(/\\\\/g, '/')
+process.env.ATTACHMENT_STORAGE_DIR = attachmentsDir
+process.env.WEB_DIST_DIR = path.join(APP_DIR, 'apps', 'web', 'dist')
+process.env.MAIL_SECRET = secret
+process.env.APP_BASE_URL = LAN_URL
+process.env.CORS_ALLOWED_ORIGINS = [
+  \`http://localhost:\${port}\`,
+  \`http://127.0.0.1:\${port}\`,
+  LAN_URL,
+].join(',')
+
+console.log('')
+console.log('======================================================')
+console.log('  Koi Mail 已启动（绿色免安装版）')
+console.log('======================================================')
+console.log(\`  电脑本机访问：  http://localhost:\${port}\`)
+console.log(\`  局域网访问地址：\${LAN_URL}   <-- 手机/其他电脑用这个\`)
+console.log('  提示：手机和电脑需连接同一个 Wi-Fi')
+if (process.platform === 'win32') {
+  console.log('  首次启动若弹出 Windows 防火墙提示，请勾选「专用网络」并允许！')
+} else if (process.platform === 'darwin') {
+  console.log('  若 macOS 弹出「是否允许接受传入网络连接」，请点允许（手机才能访问）。')
+}
+if (candidates.length > 1) {
+  console.log('  可选本机网卡 IP：' + candidates.map((c) => c.ip).join(', '))
+  console.log('  （若上方地址打不开，可在 data/config.json 里加 "lanIp": "192.168.x.x" 指定）')
+}
+console.log('  关闭本窗口即可停止服务（数据保存在 data 文件夹内）。')
+console.log('======================================================')
+console.log('')
+
+async function waitForReadyAndOpenBrowser() {
+  const deadline = Date.now() + 45000
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(\`http://127.0.0.1:\${port}/\`)
+      if (res.status < 500) {
+        if (process.env.KOI_NO_OPEN === '1') return
+        try {
+          if (process.platform === 'win32') {
+            spawn('cmd.exe', ['/c', 'start', '""', LAN_URL], { detached: true, stdio: 'ignore' }).unref()
+          } else if (process.platform === 'darwin') {
+            spawn('open', [LAN_URL], { detached: true, stdio: 'ignore' }).unref()
+          } else {
+            spawn('xdg-open', [LAN_URL], { detached: true, stdio: 'ignore' }).unref()
+          }
+        } catch {
+          // manual URL open is enough
+        }
+        return
+      }
+    } catch {
+      // server not ready yet
+    }
+    await new Promise((r) => setTimeout(r, 800))
+  }
+  console.warn('[warn] 等待服务就绪超时，如浏览器未自动打开请手动访问上方地址')
+}
+
+void waitForReadyAndOpenBrowser()
+await import('./dist/api/apps/api/src/index.js')
+`
+fs.writeFileSync(path.join(APP, 'launcher.mjs'), launcherMjs, 'utf8')
+
+if (TARGET_PLATFORM === 'win32') {
+  const bat = '@echo off\r\nchcp 65001 >nul\r\ncd /d "%~dp0app"\r\ntitle Koi Mail Server (Close window to stop)\r\n"%~dp0runtime\\node.exe" launcher.mjs\r\necho.\r\necho Koi Mail stopped.\r\npause\r\n'
+  fs.writeFileSync(path.join(STAGE, 'Start-KoiMail.bat'), bat, 'ascii')
+} else {
+  // Works on macOS (.command) and Linux (.command); set exec bit.
+  const cmd = [
+    '#!/bin/bash',
+    'cd "$(dirname "$0")" || exit 1',
+    'ROOT_DIR="$(pwd)"',
+    'chmod +x "$ROOT_DIR/runtime/node" 2>/dev/null || true',
+    'if [ "$(uname)" = "Darwin" ]; then',
+    '  xattr -dr com.apple.quarantine "$ROOT_DIR" 2>/dev/null || true',
+    'fi',
+    '"$ROOT_DIR/runtime/node" "$ROOT_DIR/app/launcher.mjs"',
+    'EXIT_CODE=$?',
+    'echo ""',
+    'echo "Koi Mail 已退出（退出码 $EXIT_CODE），按回车关闭此窗口。"',
+    'read -r _',
+    '',
+  ].join('\n')
+  const launcherName = TARGET_PLATFORM === 'darwin' ? 'Start-KoiMail.command' : 'Start-KoiMail.command'
+  fs.writeFileSync(path.join(STAGE, launcherName), cmd, { encoding: 'utf8', mode: 0o755 })
+  fs.chmodSync(path.join(STAGE, launcherName), 0o755)
+}
+
+const readme = `Koi Mail 绿色免安装版（${platformLabel} ${TARGET_ARCH}）使用说明
+=====================================================
+
+快速开始
+--------
+1. 解压整个 KoiMail 文件夹到普通位置（Windows 建议桌面或 D 盘，不要放 C:\\Program Files；macOS 建议桌面或「文稿」，首次解压后如提示权限可把整个文件夹拷到「应用程序」外的普通目录）。
+2. 启动方式：
+${
+  TARGET_PLATFORM === 'win32'
+    ? '   双击 Start-KoiMail.bat。\n   首次若弹出 Windows 防火墙提示，请勾选「专用网络」再点「允许访问」（否则手机连不上）。'
+    : TARGET_PLATFORM === 'darwin'
+      ? '   双击 Start-KoiMail.command。\n   首次若提示「无法验证开发者」，请在访达中右键该文件 → 选择「打开」，再在弹窗里点「打开」。\n   若系统仍阻止运行，可打开「终端」，输入 cd 后把 KoiMail 文件夹拖进终端窗口，回车后执行：xattr -dr com.apple.quarantine .'
+      : '   在终端进入 KoiMail 目录执行 ./Start-KoiMail.command。'
+}
+3. 稍等几秒会自动打开浏览器（地址形如 http://192.168.x.x:3000）。若没有自动打开，手动在浏览器输入窗口里显示的地址即可。
+4. 按页面提示创建管理员账号，然后在「设置 → 邮箱账号」添加邮箱（QQ/163 等需要填「授权码」，不是登录密码）。
+
+手机 / 平板访问
+--------------
+手机连上和电脑同一个 Wi-Fi，浏览器输入启动窗口里显示的「局域网访问地址」（如 http://192.168.1.50:3000）。
+浏览器菜单选择「添加到主屏幕」，之后可像 App 一样打开。
+
+数据、备份与卸载
+----------------
+- 所有数据（数据库、附件、加密密钥配置）都在解压目录的 data 文件夹里。
+- 备份：停止服务后复制整个 data 文件夹即可。
+- 卸载：关闭运行窗口后删除整个解压文件夹即可，不会在系统目录留下服务。
+- 注意：MAIL_SECRET 保存在 data/config.json，丢失后已加密的邮箱密码无法恢复，请随 data 一起备份。
+
+端口与局域网 IP
+---------------
+- 默认从 3000 开始自动挑选空闲端口（3000~3029），以窗口实际显示的端口号为准。
+- 如果电脑有多个网卡 IP 导致默认地址手机打不开，编辑 data/config.json，加上一行 "lanIp": "正确的IP"，保存后重新双击启动器。
+`
+
+fs.writeFileSync(path.join(STAGE, 'README-使用说明.txt'), '﻿' + readme, 'utf8')
+
+// ---------- 6. Create zip ----------
+const zipPath = path.join(OUT_DIR, zipName)
+if (TARGET_PLATFORM === 'darwin') {
+  const r = spawnSync('ditto', ['-c', '-k', '--keepParent', STAGE, zipPath], { encoding: 'utf8' })
+  if (r.status !== 0) throw new Error('ditto 压缩失败：' + r.stderr)
+} else if (TARGET_PLATFORM === 'win32') {
+  const ps = `Compress-Archive -LiteralPath '${STAGE.replace(/'/g, "''")}' -DestinationPath '${zipPath.replace(/'/g, "''")}' -Force`
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { encoding: 'utf8' })
+  if (r.status !== 0) throw new Error('Compress-Archive 压缩失败：' + r.stderr + r.stdout)
+} else {
+  const r = spawnSync('zip', ['-r', '-q', '-y', zipPath, 'KoiMail'], { cwd: BUILD_DIR, encoding: 'utf8' })
+  if (r.status !== 0) throw new Error('zip 压缩失败：' + r.stderr)
+}
+
+const sizeMB = (fs.statSync(zipPath).size / 1024 / 1024).toFixed(1)
+log(`created ${zipPath} (${sizeMB} MB)`)
+fs.rmSync(BUILD_DIR, { recursive: true, force: true })
+
+// GitHub Actions output
+if (process.env.GITHUB_OUTPUT) {
+  fs.appendFileSync(
+    process.env.GITHUB_OUTPUT,
+    `zip=${zipPath}\nslug=${slug}\n`,
+    'utf8',
+  )
+}
+console.log(`ZIP_PATH=${zipPath}`)
