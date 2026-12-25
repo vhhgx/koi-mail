@@ -1159,12 +1159,18 @@ export async function sendMail(input: {
         remoteAppend: { ok: saved?.status === 'sent', error: 'SMTP 已接收，本地记录需要核对' } }
     }
     const recipients = smtpRecipients(error)
-    const rejected = recipients.rejected.length > 0
+    const refused = new Set(recipients.rejected.map(address => address.toLowerCase()))
+    const envelope = smtpRecipients({}, submitted).accepted
+    const rejected = envelope.length > 0 && envelope.every(address => refused.has(address.toLowerCase()))
+    const detail = error as { command?: string, responseCode?: number }
+    const command = typeof detail?.command === 'string' ? detail.command.toUpperCase() : undefined
+    const response = detail?.responseCode
+    // A dropped connection or an unclassified exception can follow delivery. Only
+    // replay a known pre-DATA failure or a negative response to this delivery.
+    const beforeData = ['CONN', 'EHLO', 'HELO', 'STARTTLS', 'AUTH', 'MAIL FROM', 'RCPT TO'].includes(command ?? '')
+    const negative = (!command || command === 'DATA') && typeof response === 'number' && response >= 400 && response < 600
+    const uncertain = smtpStarted && !beforeData && !negative && !rejected
     const message = rejected ? `SMTP 拒绝了本次全部收件人：${recipients.rejected.join('、')}` : reason
-    const detail = error as { code?: string, command?: string, responseCode?: number }
-    const uncertain = smtpStarted && !detail?.responseCode
-      && (detail?.command === 'DATA' || ['ETIMEDOUT', 'ECONNRESET', 'ESOCKET', 'ECONNECTION', 'EPIPE'].includes(detail?.code || ''))
-      && !['CONN', 'AUTH', 'MAIL FROM', 'RCPT TO'].includes(detail?.command || '')
     const failedSentMessageId = sentMessageId
     await prisma.sentMessage.update({
       where: { id: sentMessageId },

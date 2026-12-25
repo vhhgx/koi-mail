@@ -374,7 +374,7 @@ it('retry for a scheduled message', async () => {
 it('retry a reply', async () => {
   const accountId = await account()
   fake.deliver.mockClear()
-  fake.deliver.mockRejectedValueOnce(new Error('temporary smtp failure'))
+  fake.deliver.mockRejectedValueOnce(Object.assign(new Error('temporary smtp failure'), { command: 'DATA', responseCode: 451 }))
   await expect(
     sendMail({
       ...message(accountId),
@@ -445,10 +445,13 @@ it('retries a rejected scheduled submission and preserves one attempt per delive
   expect(delivered.followUpAt!.getTime() - delivered.sentAt.getTime()).toBe(60000)
   expect(fake.deliver.mock.calls[2][0].inReplyTo).toBe('<ref@example.invalid>')
 })
-it('does not resend after an ambiguous SMTP timeout or a worker crash', async () => {
+it.each([
+  Object.assign(new Error('timeout'), { code: 'ETIMEDOUT', command: 'DATA' }),
+  new Error('no SMTP result'),
+])('does not resend after ambiguous delivery or a worker crash: %s', async (failure) => {
   const accountId = await account()
   fake.deliver.mockClear()
-  fake.deliver.mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT', command: 'DATA' }))
+  fake.deliver.mockRejectedValueOnce(failure)
   await expect(sendMail(message(accountId))).rejects.toThrow()
   const m = await p.sentMessage.findFirstOrThrow({ where: { accountId } })
   expect(m.status).toBe('unknown')
@@ -563,4 +566,13 @@ it('uses the saved API key only for the configured AI endpoint', async () => {
   expect(request.mock.lastCall?.[1]?.headers).not.toHaveProperty('authorization')
   await fetchAvailableAiModels(other, userId)
   expect(request.mock.lastCall?.[1]?.headers).not.toHaveProperty('authorization')
+})
+
+it('permits a retry after a confirmed pre-delivery connection failure', async () => {
+  const accountId = await account()
+  fake.deliver.mockRejectedValueOnce(Object.assign(new Error('connection failed'), { command: 'CONN' }))
+  await expect(sendMail(message(accountId))).rejects.toThrow('connection failed')
+  const m = await p.sentMessage.findFirstOrThrow({ where: { accountId } })
+  expect(m.status).toBe('error')
+  expect(await p.retryJob.count({ where: { accountId, targetId: m.id, type: 'mail.send' } })).toBe(1)
 })

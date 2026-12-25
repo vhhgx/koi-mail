@@ -127,11 +127,17 @@ async function submit(channel: 'REST' | 'MCP', reply: boolean, key?: string) {
 const conflict = { code: 'AGENT_SEND_CONFIRMATION_CONFLICT', details: { retryable: false } }
 it.each([
   ['REST', 'REST', false, false],
+  ['REST', 'REST', false, true],
+  ['REST', 'REST', true, false],
   ['REST', 'REST', true, true],
   ['MCP', 'MCP', false, false],
+  ['MCP', 'MCP', false, true],
+  ['MCP', 'MCP', true, false],
   ['MCP', 'MCP', true, true],
+  ['REST', 'MCP', false, false],
   ['REST', 'MCP', false, true],
   ['REST', 'MCP', true, false],
+  ['REST', 'MCP', true, true],
 ] as const)('%s and %s submit once (reply=%s, distinct keys=%s)', async (left, right, reply, keyed) => {
   await confirm(reply)
   // Both requests must have read the same confirmed snapshot before either claims it.
@@ -178,4 +184,39 @@ it('blocks replay after an ambiguous DATA timeout, even after expiry or a stale 
   await sql.agentOperation.update({ where: { id: 'operation' }, data: { status: 'confirmed', expiresAt: null } })
   expect((await submit('REST', false)).error?.data).toMatchObject(conflict)
   expect(smtp).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  new Error('transport ended without an SMTP result'),
+  Object.assign(new Error('the transport failed after acceptance'), { responseCode: 250, command: 'DATA' }),
+  Object.assign(new Error('end of session failed'), { responseCode: 421, command: 'QUIT' }),
+  Object.assign(new Error('no final SMTP result'), { command: 'DATA', rejected: ['copy@example.org'] }),
+])('never schedules a new delivery for an unconfirmed SMTP outcome: %s', async (error) => {
+  await confirm()
+  smtp.mockRejectedValueOnce(error)
+  expect((await submit('REST', false)).error?.data).toMatchObject({ details: { retryable: false } })
+  expect(db.sentMessage.update).toHaveBeenCalledWith(expect.objectContaining({
+    data: expect.objectContaining({ status: 'unknown' }),
+  }))
+  expect(enqueue).not.toHaveBeenCalled()
+  expect((await submit('MCP', false, 'request-again')).error?.data).toMatchObject(conflict)
+  expect(smtp).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the claim if the confirmation write fails after SMTP delivery', async () => {
+  await confirm()
+  await sql.$executeRaw`CREATE TRIGGER fail_completion BEFORE UPDATE OF status ON AgentOperation
+    WHEN NEW.status = 'executed' BEGIN SELECT RAISE(ABORT, 'injected persistence failure'); END`
+  try {
+    const first = await submit('REST', false)
+    expect(first.error).toBeDefined()
+    expect(await sql.agentOperation.findUniqueOrThrow({ where: { id: 'operation' } })).toMatchObject({
+      status: 'executing', executedAt: expect.any(Date),
+    })
+  } finally {
+    await sql.$executeRaw`DROP TRIGGER fail_completion`
+  }
+  expect((await submit('MCP', false, 'after-failure')).error?.data).toMatchObject(conflict)
+  expect(smtp).toHaveBeenCalledTimes(1)
+  expect(enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'mail.send' }))
 })
