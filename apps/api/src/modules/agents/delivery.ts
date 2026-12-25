@@ -22,7 +22,7 @@ import {
   getConfirmedOutgoingMessageOperationLocal,
   markOutgoingMessageOperationFailedLocal,
 } from './outgoing.js'
-import { resolveAgentAccountForActionLocal } from './permissions.js'
+import { assertAgentAccountPermissionLocal, resolveAgentAccountForActionLocal } from './permissions.js'
 import type { AgentIdentity } from './types.js'
 
 type Payload = ReturnType<typeof normalizeAgentExecutableSendPayload>
@@ -143,6 +143,9 @@ export async function executeConfirmedMessage(delivery: Delivery, operationId: s
     operationId, agent, source ? 'reply_message' : 'send_message', { targetId: source?.id },
   )
   await assertWritableAccount(payload.accountId)
+  const app = await prisma.agentApp.findUnique({ where: { id: agent.id }, select: { status: true } })
+  if (app?.status !== 'active') throw createHttpError(401, 'Agent 应用已停用', 'AGENT_DISABLED')
+  await assertAgentAccountPermissionLocal(delivery.ctx, agent, payload.accountId, 'canSend')
   await claimOutgoingMessageOperationLocal(operation)
   return executeDelivery(delivery, payload, { accountId: payload.accountId, inferred: true, reason: 'confirmed_operation' }, operationId)
 }

@@ -1,9 +1,12 @@
 import type Koa from 'koa'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { executeConfirmedMessage } from '../apps/api/src/modules/agents/delivery'
 
 const db = vi.hoisted(() => ({
   account: { findUnique: vi.fn() },
+  agentApp: { findUnique: vi.fn() },
+  agentMailboxPermission: { findFirst: vi.fn() },
+  systemSetting: { findMany: vi.fn() },
   agentOperation: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   auditLog: { create: vi.fn() },
 }))
@@ -17,14 +20,21 @@ const agent = {
   status: 'active', requireWriteConfirmation: true, allowWriteWithoutConfirmation: false,
 }
 const payload = { accountId: 'mailbox', to: 'target@example.com', subject: 'Confirmed', bodyText: 'Hello' }
+const creator = { id: agent.createdByUserId, status: 'active', role: 'user' }
+const operation = {
+  id: 'operation', agentAppId: agent.id, accountId: payload.accountId,
+  type: 'send_message', status: 'confirmed', payloadJson: JSON.stringify(payload),
+}
 
 beforeEach(() => {
   vi.resetAllMocks()
   db.account.findUnique.mockResolvedValue({ id: payload.accountId, status: 'connected' })
-  db.agentOperation.findUnique.mockResolvedValue({
-    id: 'operation', agentAppId: agent.id, accountId: payload.accountId,
-    type: 'send_message', status: 'confirmed', payloadJson: JSON.stringify(payload),
-  })
+  db.agentApp.findUnique.mockResolvedValue({ status: 'active', createdBy: creator })
+  db.systemSetting.findMany.mockResolvedValue([{ key: 'allowUserSend', value: 'true' }])
+  // An empty mailbox scope cannot match even an existing grant.
+  db.agentMailboxPermission.findFirst.mockImplementation(async ({ where }) =>
+    where.account.id?.in?.length === 0 ? null : { account: { status: 'connected' } })
+  db.agentOperation.findUnique.mockResolvedValue(operation)
   db.agentOperation.update.mockResolvedValue({})
   db.agentOperation.updateMany.mockResolvedValue({ count: 1 })
   db.auditLog.create.mockResolvedValue({})
@@ -57,6 +67,48 @@ it.each(['agent', 'mcp'] as const)('records a failed %s operation and propagates
   } else {
     expect(db.auditLog.create).not.toHaveBeenCalled()
   }
+})
+
+describe.each(['send_message', 'reply_message'] as const)('confirmed %s', type => {
+  const source = type === 'reply_message' ? {
+    id: 'source', accountId: 'inbox', messageId: '<original@example.com>', referencesJson: '[]',
+    subject: 'Original', fromAddress: payload.to, fromName: null, isDeleted: false,
+  } : undefined
+
+  beforeEach(() => {
+    db.agentOperation.findUnique.mockResolvedValue({ ...operation, type, targetId: source?.id ?? null })
+  })
+
+  async function expectDenied(code = 'AGENT_MAILBOX_PERMISSION_REQUIRED') {
+    await expect(executeConfirmedMessage({
+      ctx, agent, channel: source ? 'mcp' : 'agent', source,
+    }, operation.id)).rejects.toMatchObject({ data: { code } })
+    expect(db.agentOperation.updateMany).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  }
+
+  it('rejects a disabled agent despite the active request identity', async () => {
+    db.agentApp.findUnique.mockResolvedValue({ status: 'disabled', createdBy: creator })
+    await expectDenied('AGENT_DISABLED')
+  })
+
+  it('rejects a revoked canSend grant on the confirmed sender mailbox', async () => {
+    db.agentMailboxPermission.findFirst.mockResolvedValue(null)
+    await expectDenied()
+    expect(db.agentMailboxPermission.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ agentAppId: agent.id, accountId: payload.accountId, canSend: true }),
+    }))
+  })
+
+  it('rejects a disabled creator', async () => {
+    db.agentApp.findUnique.mockResolvedValue({ status: 'active', createdBy: { ...creator, status: 'disabled' } })
+    await expectDenied()
+  })
+
+  it('rejects a regular user when sending has been turned off', async () => {
+    db.systemSetting.findMany.mockResolvedValue([{ key: 'allowUserSend', value: 'false' }])
+    await expectDenied()
+  })
 })
 
 it('does not consume the confirmation when the account is disabled', async () => {

@@ -20,6 +20,7 @@ const smtp = vi.hoisted(() => vi.fn())
 const enqueue = vi.hoisted(() => vi.fn(async () => null))
 const db = vi.hoisted(() => ({
   account: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn() },
+  agentApp: { findUnique: async () => ({ status: 'active' }) },
   email: { findUnique: vi.fn() },
   sentMessage: { create: vi.fn(), update: vi.fn() },
   syncLog: { create: vi.fn() },
@@ -28,6 +29,7 @@ const db = vi.hoisted(() => ({
 vi.mock('../server/utils/prisma', () => ({ prisma: db }))
 vi.mock('../apps/api/src/modules/agents/auth', () => ({ requireAgent: async () => agent }))
 vi.mock('../apps/api/src/modules/agents/permissions', () => ({
+  assertAgentAccountPermissionLocal: async () => {},
   requireAgentEmailPermission: async () => ({ agent }),
   requireAgentEmailPermissionForAgent: async () => ({ accountId: account.id }),
 }))
