@@ -1,6 +1,7 @@
 import type Koa from 'koa'
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { createHttpError, isPrismaErrorCode } from '../../shared/errors.js'
+import { validateForwardWebhookSecret } from '../../../../../server/utils/forward-webhook-secret.js'
 import { prisma } from '../../../../../server/utils/prisma.js'
 
 const FORWARD_SIGNATURE_HEADER = 'x-koi-forward-signature'
@@ -16,13 +17,8 @@ export function getRawRequestBody(ctx: Koa.Context) {
 }
 
 export function verifyForwardWebhookSignature(ctx: Koa.Context, rawBody: string) {
-  const secret = process.env.KOI_FORWARD_WEBHOOK_SECRET?.trim()
-  if (!secret) {
-    throw createHttpError(503, '转发 webhook 未配置签名密钥', 'FORWARD_WEBHOOK_NOT_CONFIGURED')
-  }
-  if (secret.length < 24) {
-    throw createHttpError(503, '转发 webhook 签名密钥长度不足', 'FORWARD_WEBHOOK_SECRET_WEAK')
-  }
+  const config = validateForwardWebhookSecret(process.env.KOI_FORWARD_WEBHOOK_SECRET)
+  if (!config.ok) throw createHttpError(503, config.message, config.code)
 
   const timestamp = ctx.get(FORWARD_TIMESTAMP_HEADER)
   const signature = normalizeForwardSignature(ctx.get(FORWARD_SIGNATURE_HEADER))
@@ -35,7 +31,7 @@ export function verifyForwardWebhookSignature(ctx: Koa.Context, rawBody: string)
     throw createHttpError(401, '转发 webhook 时间戳无效或已过期', 'FORWARD_WEBHOOK_TIMESTAMP_INVALID')
   }
 
-  const expected = createHmac('sha256', secret)
+  const expected = createHmac('sha256', config.secret)
     .update(`${timestamp}.${rawBody}`)
     .digest('hex')
   if (!safeHexEqual(signature, expected)) {
