@@ -13,6 +13,8 @@ const db = vi.hoisted(() => ({
   },
 }))
 vi.mock('../server/utils/prisma', () => ({ prisma: db }))
+const syncRemote = vi.hoisted(() => vi.fn(async () => ({ ok: true })))
+vi.mock('../server/utils/real-mail', () => ({ syncRemoteEmailState: syncRemote }))
 vi.mock('../apps/api/src/shared/audit', () => ({ writeAuditLog: vi.fn() }))
 vi.mock('../apps/api/src/shared/settings', () => ({
   getSystemSettingsLocal: async () => ({ agentRateLimitPerMinute: 1000 }),
@@ -106,6 +108,8 @@ it.each(denials)('checks cached MCP writes again after %s', async (code, statusC
   expect(JSON.stringify(retry.body)).not.toContain('PrivateFolder')
   expect(retry.set).not.toHaveBeenCalled()
   expect(db.email.update).toHaveBeenCalledTimes(1)
+  expect(syncRemote).toHaveBeenCalledTimes(1)
+  expect(syncRemote).toHaveBeenCalledWith(email.id, { isRead: true })
 })
 
 it('checks canSend on the original inferred mailbox before replaying a REST draft', async () => {

@@ -31,6 +31,7 @@ import { createHttpError, getUnknownErrorMessage, isPrismaNotFound } from '../..
 import { createUploadedDraftAttachmentLocal } from '../attachments/drafts.js'
 import { mapAttachmentRecord } from '../attachments/serializer.js'
 import { mapAgentAttachmentList } from '../attachments/content.js'
+import { labelsForMailboxFolder } from '../emails/folder-labels.js'
 import { mapEmailRecord } from '../emails/serializer.js'
 import { markAgentOperationExecutedLocal } from './confirmation.js'
 import { normalizeAgentEmailUpdatePayload } from './message-validation.js'
@@ -39,6 +40,69 @@ import { prisma } from '../../../../../server/utils/prisma.js'
 import { requireAgent } from './auth.js'
 import { syncRemoteEmailState } from '../../../../../server/utils/real-mail.js'
 import { writeAuditLog } from '../../shared/audit.js'
+
+export async function updateAgentMessageState(
+  id: string,
+  accountId: string,
+  body: ReturnType<typeof normalizeAgentEmailUpdatePayload>,
+) {
+  const { isRead, isFlagged, folder, labels } = body
+  const flags = {
+    ...(typeof isRead === 'boolean' ? { isRead } : {}),
+    ...(typeof isFlagged === 'boolean' ? { isFlagged } : {}),
+    ...(body.isDeleted === false ? { isDeleted: false } : {}),
+  }
+  const source = folder
+    ? await prisma.email.findUnique({ where: { id, accountId }, select: { folder: true } })
+    : null
+  if (folder && !source) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+
+  await prisma.email.update({
+    where: { id, accountId },
+    select: { id: true },
+    data: {
+      ...flags,
+      ...(isRead ? { isNew: false } : {}),
+      ...(typeof body.isNew === 'boolean' ? { isNew: body.isNew } : {}),
+      ...(folder ? { folder, labelsJson: JSON.stringify(labelsForMailboxFolder(folder)) } : {}),
+      ...(labels ? { labelsJson: JSON.stringify(labels) } : {}),
+    },
+  }).catch(handleMessageUpdateError)
+
+  if (folder && source) return syncRemoteEmailState(id, { ...flags, folder, sourceFolder: source.folder })
+  if (Object.keys(flags).length) return syncRemoteEmailState(id, flags)
+  return { ok: true, skipped: true, reason: 'no-remote-state-change' }
+}
+
+export async function deleteConfirmedAgentMessage(id: string, accountId: string, sourceFolder: string) {
+  await prisma.email.update({
+    where: { id, accountId, isDeleted: false },
+    select: { id: true },
+    data: { isDeleted: true, isNew: false },
+  }).catch(handleMessageUpdateError)
+  return syncRemoteEmailState(id, { isDeleted: true, sourceFolder })
+}
+
+function handleMessageUpdateError(error: unknown): never {
+  if (isPrismaNotFound(error)) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+  throw error
+}
+
+// Read after IMAP MOVE has resolved the destination UID or rolled back the folder.
+async function readUpdatedAgentMessage(id: string, accountId: string) {
+  const email = await prisma.email.findUnique({
+    where: { id, accountId },
+    include: { account: { select: { id: true, email: true, provider: true, displayName: true } } },
+  })
+  if (!email) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+  return {
+    ...mapEmailRecord(email),
+    bodyHtml: undefined,
+    bodyText: undefined,
+    account: email.account,
+    untrustedContent: true,
+  }
+}
 
 export function registerAgentsMessages(router: Router) {
   router.get('/api/agent/messages', async (ctx) => {
@@ -269,42 +333,7 @@ export function registerAgentsMessages(router: Router) {
       return deleteMessage(ctx, id, operationId)
     }
 
-    const existing = await prisma.email.findUnique({
-      where: { id },
-      select: { folder: true },
-    })
-    if (!existing) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
-
-    const remotePayload = {
-      ...(typeof body.isRead === 'boolean' ? { isRead: body.isRead } : {}),
-      ...(typeof body.isFlagged === 'boolean' ? { isFlagged: body.isFlagged } : {}),
-      ...(body.isDeleted === false ? { isDeleted: false } : {}),
-      ...(body.folder ? { folder: body.folder, sourceFolder: existing.folder } : {}),
-    }
-    const updated = await prisma.email.update({
-      where: { id },
-      data: {
-        ...(typeof body.isRead === 'boolean' ? { isRead: body.isRead } : {}),
-        ...(typeof body.isRead === 'boolean' && body.isRead ? { isNew: false } : {}),
-        ...(typeof body.isNew === 'boolean' ? { isNew: body.isNew } : {}),
-        ...(typeof body.isFlagged === 'boolean' ? { isFlagged: body.isFlagged } : {}),
-        ...(body.isDeleted === false ? { isDeleted: false } : {}),
-        ...(body.folder ? { folder: body.folder } : {}),
-        ...(Array.isArray(body.labels) ? { labelsJson: JSON.stringify(body.labels) } : {}),
-      },
-      include: {
-        account: {
-          select: { id: true, email: true, provider: true, displayName: true },
-        },
-      },
-    })
-    const remoteSync = Object.keys(remotePayload).length > 0
-      ? await syncRemoteEmailState(id, remotePayload)
-      : { ok: true, skipped: true, reason: 'no-remote-state-change' }
-    if (remotePayload.folder) {
-      const current = await prisma.email.findUniqueOrThrow({ where: { id }, select: { folder: true, labelsJson: true, uid: true } })
-      Object.assign(updated, current)
-    }
+    const remoteSync = await updateAgentMessageState(id, accountId, body)
 
     await auditAgentSuccessLocal(ctx, agent, {
       action: 'agent.message.update',
@@ -314,16 +343,7 @@ export function registerAgentsMessages(router: Router) {
       metadata: { fields: Object.keys(body), remoteSync },
     })
 
-    ctx.body = {
-      message: {
-        ...mapEmailRecord(updated),
-        bodyHtml: undefined,
-        bodyText: undefined,
-        account: updated.account,
-        untrustedContent: true,
-      },
-      remoteSync,
-    }
+    ctx.body = { message: await readUpdatedAgentMessage(id, accountId), remoteSync }
   })
 
   router.delete('/api/agent/messages/:id', async (ctx) => {
@@ -350,19 +370,7 @@ export function registerAgentsMessages(router: Router) {
       return
     }
 
-    const updated = await prisma.email.update({
-      where: { id, accountId, isDeleted: false },
-      data: { isDeleted: true, isNew: false },
-      include: {
-        account: {
-          select: { id: true, email: true, provider: true, displayName: true },
-        },
-      },
-    }).catch((error: unknown) => {
-      if (isPrismaNotFound(error)) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
-      throw error
-    })
-    const remoteSync = await syncRemoteEmailState(id, { isDeleted: true, sourceFolder: existing.folder })
+    const remoteSync = await deleteConfirmedAgentMessage(id, accountId, existing.folder)
 
     await auditAgentSuccessLocal(ctx, agent, {
       action: 'agent.message.delete',
@@ -372,16 +380,7 @@ export function registerAgentsMessages(router: Router) {
       metadata: { remoteSync },
     })
 
-    ctx.body = {
-      message: {
-        ...mapEmailRecord(updated),
-        bodyHtml: undefined,
-        bodyText: undefined,
-        account: updated.account,
-        untrustedContent: true,
-      },
-      remoteSync,
-    }
+    ctx.body = { message: await readUpdatedAgentMessage(id, accountId), remoteSync }
   }
 
   router.post('/api/agent/messages/batch', async (ctx) => {

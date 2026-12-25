@@ -1,4 +1,3 @@
-import type { Prisma } from '@prisma/client'
 import type Koa from 'koa'
 import {
   applyBatchEmailOperationLocal,
@@ -15,8 +14,8 @@ import {
 import { assertAgentAccountPermissionLocal, requireAgentEmailPermissionForAgent } from '../../agents/permissions.js'
 import { auditAgentSuccessLocal } from '../../agents/audit.js'
 import { buildMcpConfirmationRequiredResponse } from '../confirmation.js'
-import { createHttpError, isPrismaNotFound } from '../../../shared/errors.js'
-import { labelsForMailboxFolder } from '../../emails/folder-labels.js'
+import { createHttpError } from '../../../shared/errors.js'
+import { deleteConfirmedAgentMessage, updateAgentMessageState } from '../../agents/messages.js'
 import { deserializeStringArray } from '../../../shared/request.js'
 import { markAgentOperationExecutedLocal } from '../../agents/confirmation.js'
 import { normalizeAgentEmailUpdatePayload } from '../../agents/message-validation.js'
@@ -36,7 +35,9 @@ const messageStateSelect = {
   labelsJson: true,
 } as const
 
-function mapMessageState(email: Prisma.EmailGetPayload<{ select: typeof messageStateSelect }>) {
+async function readMessageState(id: string, accountId: string) {
+  const email = await prisma.email.findUnique({ where: { id, accountId }, select: messageStateSelect })
+  if (!email) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
   return {
     id: email.id,
     folder: email.folder,
@@ -55,31 +56,7 @@ export async function mcpMarkMessage(ctx: Koa.Context, agent: AgentIdentity, too
     ? { folder: 'Archive' }
     : normalizeAgentEmailUpdatePayload(args)
   if (body.isDeleted === true) return mcpDeleteMessage(ctx, agent, args)
-  const existing = await prisma.email.findUnique({ where: { id }, select: { folder: true } })
-  if (!existing) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
-
-  const remotePayload = {
-    ...(typeof body.isRead === 'boolean' ? { isRead: body.isRead } : {}),
-    ...(typeof body.isFlagged === 'boolean' ? { isFlagged: body.isFlagged } : {}),
-    ...(body.isDeleted === false ? { isDeleted: false } : {}),
-    ...(body.folder ? { folder: body.folder, sourceFolder: existing.folder } : {}),
-  }
-  const updated = await prisma.email.update({
-    where: { id },
-    select: messageStateSelect,
-    data: {
-      ...(typeof body.isRead === 'boolean' ? { isRead: body.isRead } : {}),
-      ...(typeof body.isRead === 'boolean' && body.isRead ? { isNew: false } : {}),
-      ...(typeof body.isNew === 'boolean' ? { isNew: body.isNew } : {}),
-      ...(typeof body.isFlagged === 'boolean' ? { isFlagged: body.isFlagged } : {}),
-      ...(body.isDeleted === false ? { isDeleted: false } : {}),
-      ...(body.folder ? { folder: body.folder, labelsJson: JSON.stringify(labelsForMailboxFolder(body.folder)) } : {}),
-      ...(Array.isArray(body.labels) ? { labelsJson: JSON.stringify(body.labels) } : {}),
-    },
-  })
-  const remoteSync = Object.keys(remotePayload).length > 0
-    ? { ok: true, skipped: true, reason: 'koa-local-update' }
-    : { ok: true, skipped: true, reason: 'no-remote-state-change' }
+  const remoteSync = await updateAgentMessageState(id, accountId, body)
 
   await auditAgentSuccessLocal(ctx, agent, {
     action: toolName === 'archive_message' ? 'mcp.archive_message' : 'mcp.mark_message',
@@ -89,7 +66,7 @@ export async function mcpMarkMessage(ctx: Koa.Context, agent: AgentIdentity, too
     metadata: { remoteSync },
   })
 
-  return { message: mapMessageState(updated), remoteSync }
+  return { ok: remoteSync.ok, message: await readMessageState(id, accountId), remoteSync }
 }
 
 export async function mcpDeleteMessage(ctx: Koa.Context, agent: AgentIdentity, args: Record<string, unknown>) {
@@ -97,7 +74,7 @@ export async function mcpDeleteMessage(ctx: Koa.Context, agent: AgentIdentity, a
   const { accountId } = await requireAgentEmailPermissionForAgent(ctx, agent, id, 'canDelete')
   const existing = await prisma.email.findUnique({
     where: { id },
-    select: { id: true, accountId: true, subject: true, fromAddress: true, isDeleted: true },
+    select: { id: true, accountId: true, subject: true, fromAddress: true, folder: true, isDeleted: true },
   })
   if (!existing || existing.isDeleted) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
 
@@ -108,15 +85,7 @@ export async function mcpDeleteMessage(ctx: Koa.Context, agent: AgentIdentity, a
     return buildMcpConfirmationRequiredResponse(ctx, operation)
   }
 
-  const updated = await prisma.email.update({
-    where: { id, accountId, isDeleted: false },
-    select: messageStateSelect,
-    data: { isDeleted: true, isNew: false },
-  }).catch((error: unknown) => {
-    if (isPrismaNotFound(error)) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
-    throw error
-  })
-  const remoteSync = { ok: true, skipped: true, reason: 'koa-local-update' }
+  const remoteSync = await deleteConfirmedAgentMessage(id, accountId, existing.folder)
   await auditAgentSuccessLocal(ctx, agent, {
     action: 'mcp.delete_message',
     targetType: 'email',
@@ -124,7 +93,7 @@ export async function mcpDeleteMessage(ctx: Koa.Context, agent: AgentIdentity, a
     accountId,
     metadata: { remoteSync },
   })
-  return { message: mapMessageState(updated), remoteSync }
+  return { ok: remoteSync.ok, message: await readMessageState(id, accountId), remoteSync }
 }
 
 export async function mcpBatchMessages(ctx: Koa.Context, agent: AgentIdentity, args: Record<string, unknown>) {

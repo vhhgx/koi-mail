@@ -50,6 +50,7 @@ beforeAll(async () => {
 })
 afterAll(() => { server?.close() })
 
+const account = { id: 'box', email: 'box@example.org', provider: 'imap', displayName: 'Box' }
 const original = {
   id: 'mail', accountId: 'box', subject: 'Test', fromAddress: 'test@example.org',
   folder: 'INBOX', isDeleted: false, isNew: true, isRead: false, labelsJson: null,
@@ -61,7 +62,10 @@ beforeEach(() => {
   email = { ...original }
   permission.mockResolvedValue({ agent, accountId: email.accountId })
   syncRemote.mockResolvedValue({ ok: true })
-  db.email.findUnique.mockImplementation(async () => ({ ...email }))
+  db.email.findUnique.mockImplementation(async ({ include }) => ({
+    ...email,
+    ...(include?.account ? { account } : {}),
+  }))
   db.email.update.mockImplementation(async ({ where, data }) => {
     if (where.isDeleted !== undefined && where.isDeleted !== email.isDeleted) {
       throw Object.assign(new Error('No matching email'), { code: 'P2025' })
@@ -80,11 +84,15 @@ beforeEach(() => {
 const entries = ['PATCH', 'DELETE', 'mark_message', 'delete_message'] as const
 type Entry = typeof entries[number]
 async function submit(entry: Entry, operationId?: string, isDeleted = true) {
-  const mcp = entry === 'mark_message' || entry === 'delete_message'
   const args = entry === 'PATCH' || entry === 'mark_message'
     ? { isRead: true, isDeleted, operationId }
     : { operationId }
-  const query = entry === 'DELETE' && operationId ? '?operationId=' + operationId : ''
+  return requestAction(entry, args)
+}
+
+async function requestAction(entry: Entry | 'archive_message', args: Record<string, unknown>) {
+  const mcp = entry !== 'PATCH' && entry !== 'DELETE'
+  const query = entry === 'DELETE' && args.operationId ? '?operationId=' + args.operationId : ''
   const body = mcp ? {
     jsonrpc: '2.0', id: 1, method: 'tools/call',
     params: { name: entry, arguments: { id: 'mail', ...args } },
@@ -116,7 +124,10 @@ it.each(entries)('%s requires a matching confirmation and consumes it once', asy
   expect(syncRemote).not.toHaveBeenCalled()
 
   operation.targetId = 'mail'
-  expect(await submit(entry, 'op')).toMatchObject({ message: { isDeleted: true, isNew: false, isRead: false } })
+  const result = await submit(entry, 'op')
+  expect(result).toMatchObject({ message: { isDeleted: true, isNew: false, isRead: false } })
+  if (mcp) expect(result.message).not.toHaveProperty('account')
+  else expect(result.message.account).toEqual(account)
   expect(operation.status).toBe('executed')
   expect(await submit(entry, 'op')).toMatchObject({ error: { data: { code: 'EMAIL_NOT_FOUND' } } })
   // Even after restoration the same approval cannot delete the message again.
@@ -124,15 +135,64 @@ it.each(entries)('%s requires a matching confirmation and consumes it once', asy
   expect(await submit(entry, 'op')).toMatchObject({ error: { data: { code: 'AGENT_DELETE_NOT_CONFIRMED' } } })
   expect(db.agentOperation.update).toHaveBeenCalledTimes(1)
   expect(db.email.update).toHaveBeenCalledTimes(1)
-  expect(syncRemote).toHaveBeenCalledTimes(mcp ? 0 : 1)
-  if (!mcp) expect(syncRemote).toHaveBeenCalledWith('mail', { isDeleted: true, sourceFolder: 'INBOX' })
+  expect(syncRemote).toHaveBeenCalledTimes(1)
+  expect(syncRemote).toHaveBeenCalledWith('mail', { isDeleted: true, sourceFolder: 'INBOX' })
 })
 
 it.each(['PATCH', 'mark_message'] as const)('%s keeps non-delete updates available', async (entry) => {
   email.isDeleted = true
   expect(await submit(entry, undefined, false)).toMatchObject({ message: { isRead: true, isDeleted: false } })
+  expect(syncRemote).toHaveBeenCalledWith('mail', { isRead: true, isDeleted: false })
   expect(db.agentOperation.create).not.toHaveBeenCalled()
   expect(permission.mock.calls.map(call => call.at(-1))).toEqual(['canWrite'])
+})
+
+it.each(['PATCH', 'mark_message'] as const)('%s syncs flags but keeps local fields out of IMAP', async (entry) => {
+  const flags = { isRead: true, isFlagged: true }
+  const result = await requestAction(entry, { ...flags, labels: ['work'] })
+  expect(result).toMatchObject({ message: { ...flags, isNew: false, labels: ['work'] }, remoteSync: { ok: true } })
+  if (entry === 'mark_message') {
+    expect(result.message).not.toHaveProperty('subject')
+    expect(result.message).not.toHaveProperty('account')
+  } else {
+    expect(result.message.account).toEqual(account)
+  }
+  expect(syncRemote).toHaveBeenCalledWith('mail', flags)
+  await requestAction(entry, { isRead: false, isFlagged: false })
+  expect(syncRemote).toHaveBeenLastCalledWith('mail', { isRead: false, isFlagged: false })
+  expect(await requestAction(entry, { isNew: false, labels: [] })).toMatchObject({
+    remoteSync: { ok: true, skipped: true, reason: 'no-remote-state-change' },
+  })
+  expect(syncRemote).toHaveBeenCalledTimes(2)
+})
+
+it.each(['PATCH', 'archive_message'] as const)('%s reports the resolved folder or rollback after MOVE', async (entry) => {
+  const args = entry === 'PATCH' ? { folder: 'Archive' } : {}
+  for (const folder of ['INBOX', 'All Mail']) {
+    const outcome = folder === 'INBOX' ? { ok: false, error: 'MOVE failed' } : { ok: true, folder }
+    syncRemote.mockImplementationOnce(async () => {
+      expect(email.folder).toBe('Archive')
+      email = { ...email, folder }
+      return outcome
+    })
+    const result = await requestAction(entry, args)
+    expect(result).toMatchObject({ message: { folder }, remoteSync: outcome })
+    if (entry === 'archive_message') {
+      expect(result).toMatchObject({ ok: outcome.ok, status: outcome.ok ? 'success' : 'failed' })
+    }
+    expect(syncRemote).toHaveBeenLastCalledWith('mail', { folder: 'Archive', sourceFolder: 'INBOX' })
+  }
+})
+
+it.each(['DELETE', 'delete_message'] as const)('%s reports a remote failure after confirmed deletion', async (entry) => {
+  await submit(entry)
+  operation.status = 'confirmed'
+  const failure = { ok: false, error: 'STORE failed' }
+  syncRemote.mockResolvedValueOnce(failure)
+  const result = await submit(entry, 'op')
+  expect(result).toMatchObject({ message: { isDeleted: true }, remoteSync: failure })
+  if (entry === 'delete_message') expect(result).toMatchObject({ ok: false, status: 'failed' })
+  expect(operation.status).toBe('executed')
 })
 
 it.each(entries)('%s skips side effects when another request wins the delete race', async (entry) => {

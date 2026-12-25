@@ -1422,6 +1422,12 @@ export async function syncRemoteEmailState(emailId: string, updates: {
     throw new Error('Email not found')
   }
 
+  // Local messages have no positive IMAP UID. A pending MOVE still has a
+  // source UID and must go through the identity checks and retry path below.
+  if (!email.uid || email.uid <= 0) {
+    return { ok: true, skipped: true, reason: 'no-remote-uid' }
+  }
+
   if (isDemoAccount(email.account)) {
     return { ok: true, skipped: true, reason: 'demo-account' }
   }
@@ -1449,27 +1455,19 @@ export async function syncRemoteEmailState(emailId: string, updates: {
     const imapClient = client as unknown as {
       messageFlagsAdd: (range: string, flags: string[], options: { uid: boolean }) => Promise<unknown>
       messageFlagsRemove: (range: string, flags: string[], options: { uid: boolean }) => Promise<unknown>
-      messageMove: (range: string, destination: string, options: { uid: boolean }) => Promise<unknown>
     }
 
-    if (typeof updates.isRead === 'boolean') {
-      if (updates.isRead) {
-        await imapClient.messageFlagsAdd(uidRange, ['\\Seen'], { uid: true })
-      } else {
-        await imapClient.messageFlagsRemove(uidRange, ['\\Seen'], { uid: true })
-      }
-    }
-
-    if (typeof updates.isFlagged === 'boolean') {
-      if (updates.isFlagged) {
-        await imapClient.messageFlagsAdd(uidRange, ['\\Flagged'], { uid: true })
-      } else {
-        await imapClient.messageFlagsRemove(uidRange, ['\\Flagged'], { uid: true })
-      }
-    }
-
-    if (updates.isDeleted) {
-      await imapClient.messageFlagsAdd(uidRange, ['\\Deleted'], { uid: true })
+    const flags = [
+      ['\\Seen', updates.isRead],
+      ['\\Flagged', updates.isFlagged],
+      ['\\Deleted', updates.isDeleted],
+    ] as const
+    for (const [flag, enabled] of flags) {
+      if (typeof enabled !== 'boolean') continue
+      const applied = enabled
+        ? await imapClient.messageFlagsAdd(uidRange, [flag], { uid: true })
+        : await imapClient.messageFlagsRemove(uidRange, [flag], { uid: true })
+      if (applied === false) throw new Error('IMAP 标记更新未完成：' + flag)
     }
 
     let movedTo: string | undefined

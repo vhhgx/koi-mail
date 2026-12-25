@@ -1,6 +1,7 @@
 import { vi, it, expect, afterAll } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { prisma as p } from '../server/utils/prisma'
+import { deleteConfirmedAgentMessage, updateAgentMessageState } from '../apps/api/src/modules/agents/messages'
 import {
   recoverInterruptedDeliveries,
   sendMail,
@@ -38,6 +39,8 @@ afterAll(async () => {
 const fake = vi.hoisted(() => ({
   deliver: vi.fn(),
   flag: vi.fn(),
+  removeFlag: vi.fn(),
+  fetchHeaders: vi.fn(() => ({ uid: 7, flags: [] as string[], size: 110 })),
   move: vi.fn(),
   search: vi.fn(() => [7]),
   fetchBody: vi.fn(),
@@ -64,7 +67,7 @@ vi.mock('imapflow', () => ({
       return { uidValidity: 2, uidNext: 8 }
     }
     async *fetch() {
-      yield { uid: 7, flags: [], size: 110 }
+      yield fake.fetchHeaders()
     }
     async search() {
       return fake.search()
@@ -79,7 +82,10 @@ vi.mock('imapflow', () => ({
       return fake.move(...args)
     }
     async messageFlagsAdd(uid: string, flags: string[]) {
-      fake.flag(this.folder, uid, flags)
+      return fake.flag(this.folder, uid, flags)
+    }
+    async messageFlagsRemove(uid: string, flags: string[]) {
+      return fake.removeFlag(this.folder, uid, flags)
     }
   },
 }))
@@ -281,6 +287,46 @@ it('move then flag', async () => {
   expect((await syncRemoteEmailState(m.id, { sourceFolder: 'INBOX', folder: 'Archive' })).ok).toBe(true)
   await syncRemoteEmailState(m.id, { isFlagged: true })
   expect(fake.flag.mock.calls[0][1]).toBe('82')
+})
+it('retries a rejected IMAP flag write and preserves the agent changes through an archive sync', async () => {
+  const accountId = await account()
+  const { id } = await p.email.create({ data: { ...oldMessage(accountId), uidValidity: '2', isNew: true } })
+  const flags = { isRead: true, isFlagged: true }
+  fake.flag.mockClear().mockReturnValueOnce(false)
+  expect(await updateAgentMessageState(id, accountId, flags)).toMatchObject({
+    ok: false, error: expect.stringContaining('\\Seen'),
+  })
+  const job = await p.retryJob.findFirstOrThrow({ where: { type: 'mail.remoteState', targetId: id } })
+  expect(job.status).toBe('pending')
+  expect(JSON.parse(job.payloadJson!)).toEqual(flags)
+  fake.flag.mockClear()
+  expect(await runRetryJob(job.id)).toMatchObject({ job: { status: 'success' } })
+
+  expect(await updateAgentMessageState(id, accountId, { folder: 'Archive' })).toMatchObject({ ok: true, folder: 'Archive' })
+  expect(await deleteConfirmedAgentMessage(id, accountId, 'Archive')).toMatchObject({ ok: true })
+  expect(fake.flag.mock.calls).toEqual([
+    ['INBOX', '7', ['\\Seen']],
+    ['INBOX', '7', ['\\Flagged']],
+    ['Archive', '82', ['\\Deleted']],
+  ])
+
+  // MOVE preserves the source flags. Replay only what the IMAP client actually stored.
+  fake.fetchHeaders.mockReturnValueOnce({ uid: 82, flags: fake.flag.mock.calls.flatMap(call => call[2]), size: 110 })
+  fake.fetchBody.mockReturnValueOnce({ source: Buffer.from('Message-ID: <old@example.invalid>\r\n\r\nold body') })
+  expect(await syncAccount(accountId, 'manual', { folder: 'Archive' })).toMatchObject({
+    ok: true, lastUid: 82, newCount: 0,
+  })
+  expect(await p.email.findUniqueOrThrow({ where: { id } })).toMatchObject({
+    ...flags, isDeleted: true, isNew: false, folder: 'Archive', remoteFolder: 'Archive', uid: 82,
+  })
+
+  const reset = { isRead: false, isFlagged: false, isDeleted: false }
+  expect(await updateAgentMessageState(id, accountId, reset)).toMatchObject({ ok: true })
+  expect(fake.removeFlag.mock.calls).toEqual([
+    ['Archive', '82', ['\\Seen']],
+    ['Archive', '82', ['\\Flagged']],
+    ['Archive', '82', ['\\Deleted']],
+  ])
 })
 it('scheduled delivery requires the original actor', async () => {
   const accountId = await account()
