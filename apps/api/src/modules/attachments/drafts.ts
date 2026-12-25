@@ -12,65 +12,79 @@ import { normalizeOutgoingAttachmentsLocal } from './validation.js'
 import { prisma } from '../../../../../server/utils/prisma.js'
 import { scanAttachmentContentLocal } from './scanner.js'
 
-export async function replaceDraftAttachmentsLocal(draftMessageId: string, accountId: string, attachments: OutgoingAttachment[]) {
-  await prisma.mailAttachment.deleteMany({ where: { draftMessageId } })
+async function prepareInlineAttachments(accountId: string, attachments: OutgoingAttachment[]) {
+  const rows = []
   for (const attachment of attachments) {
     const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content)
-    const preview = inspectAttachmentPreviewLocal(attachment.filename, attachment.contentType, attachment.content)
-    await prisma.mailAttachment.create({
-      data: {
-        accountId,
-        draftMessageId,
-        source: 'draft',
-        filename: attachment.filename,
-        contentType: attachment.contentType,
-        size: attachment.size,
-        content: new Uint8Array(attachment.content),
-        contentHash: getAttachmentContentHash(attachment.content),
-        ...scan,
-        ...preview,
-      },
+    rows.push({
+      accountId,
+      source: 'draft',
+      filename: attachment.filename,
+      contentType: attachment.contentType,
+      size: attachment.size,
+      content: new Uint8Array(attachment.content),
+      contentHash: getAttachmentContentHash(attachment.content),
+      ...scan,
+      ...inspectAttachmentPreviewLocal(attachment.filename, attachment.contentType, attachment.content),
     })
   }
+  return rows
 }
 
-export async function syncDraftAttachmentsLocal(draftMessageId: string, accountId: string, body: Record<string, unknown>) {
-  const hasAttachmentPayload = typeof body.attachments !== 'undefined' || typeof body.draftAttachmentIds !== 'undefined'
-  if (!hasAttachmentPayload) return
+export async function replaceDraftAttachmentsLocal(draftMessageId: string, accountId: string, attachments: OutgoingAttachment[]) {
+  const inline = await prepareInlineAttachments(accountId, attachments)
+  await prisma.$transaction(tx => syncDraftAttachmentsLocal(tx, draftMessageId, accountId, { ids: [], inline }))
+}
 
-  const uploadedAttachmentIds = normalizeAttachmentIds(body.draftAttachmentIds ?? [])
-  const inlineAttachments = normalizeOutgoingAttachmentsLocal(body.attachments)
-  const uploadedAttachments = await getOutgoingAttachmentsByIdsLocal(accountId, uploadedAttachmentIds)
-  assertOutgoingAttachmentLimits([...uploadedAttachments, ...inlineAttachments])
+export async function prepareDraftAttachmentsLocal(accountId: string, body: Record<string, unknown>, draftMessageId: string | null = null) {
+  if (body.attachments === undefined && body.draftAttachmentIds === undefined) return
 
-  await prisma.mailAttachment.deleteMany({
-    where: {
-      draftMessageId,
-      ...(uploadedAttachmentIds.length ? { id: { notIn: uploadedAttachmentIds } } : {}),
-    },
-  })
+  const ids = normalizeAttachmentIds(body.draftAttachmentIds ?? [])
+  const inline = normalizeOutgoingAttachmentsLocal(body.attachments)
+  const uploaded = await getOutgoingAttachmentsByIdsLocal(accountId, ids, draftMessageId)
+  assertOutgoingAttachmentLimits([...uploaded, ...inline])
+  const rows = await prepareInlineAttachments(accountId, inline)
+  for (const row of rows) assertAttachmentDownloadAllowed(row)
+  return { ids, inline: rows }
+}
 
-  if (uploadedAttachmentIds.length) {
-    await attachDraftAttachmentIdsLocal(draftMessageId, accountId, uploadedAttachmentIds)
+function draftOwnership(draftMessageId: string | null) {
+  return draftMessageId === null
+    ? { draftMessageId: null }
+    : { OR: [{ draftMessageId }, { draftMessageId: null }] }
+}
+
+export async function syncDraftAttachmentsLocal(
+  tx: Pick<typeof prisma, 'mailAttachment'>,
+  draftMessageId: string,
+  accountId: string,
+  prepared: Awaited<ReturnType<typeof prepareDraftAttachmentsLocal>>,
+) {
+  if (!prepared) return
+  const { ids, inline } = prepared
+  if (ids.length) {
+    // 上传附件可能在预检和保存之间被其他草稿占用、删除或重新扫描。
+    const linked = await tx.mailAttachment.updateMany({
+      where: {
+        id: { in: ids },
+        accountId,
+        source: 'draft',
+        ...draftOwnership(draftMessageId),
+        scanStatus: 'clean',
+        content: { not: null },
+      },
+      data: { draftMessageId },
+    })
+    if (linked.count !== ids.length) {
+      throw createHttpError(400, '附件不存在、无权使用或不属于当前发件邮箱', 'ATTACHMENT_REFERENCE_INVALID', { ids })
+    }
   }
 
-  for (const attachment of inlineAttachments) {
-    const scan = await scanAttachmentContentLocal(attachment.filename, attachment.contentType, attachment.content)
-    const preview = inspectAttachmentPreviewLocal(attachment.filename, attachment.contentType, attachment.content)
-    await prisma.mailAttachment.create({
-      data: {
-        accountId,
-        draftMessageId,
-        source: 'draft',
-        filename: attachment.filename,
-        contentType: attachment.contentType,
-        size: attachment.size,
-        content: new Uint8Array(attachment.content),
-        contentHash: getAttachmentContentHash(attachment.content),
-        ...scan,
-        ...preview,
-      },
-    })
+  await tx.mailAttachment.deleteMany({
+    where: { draftMessageId, ...(ids.length ? { id: { notIn: ids } } : {}) },
+  })
+  for (const row of inline) {
+    await tx.mailAttachment.create({ data: { ...row, draftMessageId } })
   }
 }
 
@@ -97,11 +111,16 @@ export async function attachDraftAttachmentIdsLocal(draftMessageId: string, acco
   return records
 }
 
-export async function getOutgoingAttachmentsByIdsLocal(accountId: string, ids: string[]) {
+export async function getOutgoingAttachmentsByIdsLocal(accountId: string, ids: string[], draftMessageId?: string | null) {
   const normalizedIds = normalizeAttachmentIds(ids)
   if (!normalizedIds.length) return []
   const records = await prisma.mailAttachment.findMany({
-    where: { id: { in: normalizedIds }, accountId, source: 'draft' },
+    where: {
+      id: { in: normalizedIds },
+      accountId,
+      source: 'draft',
+      ...(draftMessageId === undefined ? {} : draftOwnership(draftMessageId)),
+    },
     select: {
       id: true,
       filename: true,

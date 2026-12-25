@@ -8,7 +8,19 @@ import { normalizeMessageListQuery } from '../emails/validation.js'
 import { prisma } from '../../../../../server/utils/prisma.js'
 import { requireAccountPermission } from '../../shared/permissions.js'
 import { requireUser } from '../../shared/session.js'
-import { syncDraftAttachmentsLocal } from '../attachments/drafts.js'
+import { prepareDraftAttachmentsLocal, syncDraftAttachmentsLocal } from '../attachments/drafts.js'
+
+const draftInclude = {
+  attachments: true,
+  account: {
+    select: {
+      id: true,
+      email: true,
+      provider: true,
+      displayName: true,
+    },
+  },
+} as const
 
 export function registerComposeDrafts(router: Router) {
   router.get('/api/drafts', async (ctx) => {
@@ -27,17 +39,7 @@ export function registerComposeDrafts(router: Router) {
       where: query.accountId ? { accountId: query.accountId } : authorizedAccountIds ? { accountId: { in: authorizedAccountIds } } : {},
       orderBy: { updatedAt: 'desc' },
       take: query.take,
-      include: {
-        attachments: true,
-        account: {
-          select: {
-            id: true,
-            email: true,
-            provider: true,
-            displayName: true,
-          },
-        },
-      },
+      include: draftInclude,
     })
 
     ctx.body = {
@@ -54,34 +56,14 @@ export function registerComposeDrafts(router: Router) {
     await requireAccountPermission(ctx, payload.accountId, 'canSend')
     await assertWritableAccount(payload.accountId)
 
-    const draft = await prisma.draftMessage.create({
-      data: payload,
-      include: {
-        attachments: true,
-        account: {
-          select: {
-            id: true,
-            email: true,
-            provider: true,
-            displayName: true,
-          },
-        },
-      },
-    })
-    await syncDraftAttachmentsLocal(draft.id, draft.accountId, body)
-    const updatedDraft = await prisma.draftMessage.findUniqueOrThrow({
-      where: { id: draft.id },
-      include: {
-        attachments: true,
-        account: {
-          select: {
-            id: true,
-            email: true,
-            provider: true,
-            displayName: true,
-          },
-        },
-      },
+    const attachments = await prepareDraftAttachmentsLocal(payload.accountId, body)
+    const updatedDraft = await prisma.$transaction(async (tx) => {
+      const draft = await tx.draftMessage.create({
+        data: payload,
+        select: { id: true, accountId: true },
+      })
+      await syncDraftAttachmentsLocal(tx, draft.id, draft.accountId, attachments)
+      return tx.draftMessage.findUniqueOrThrow({ where: { id: draft.id }, include: draftInclude })
     })
 
     ctx.body = {
@@ -114,40 +96,20 @@ export function registerComposeDrafts(router: Router) {
       await assertWritableAccount(payload.accountId)
     }
 
-    const draft = await prisma.draftMessage.update({
-      where: { id },
-      data: payload,
-      include: {
-        attachments: true,
-        account: {
-          select: {
-            id: true,
-            email: true,
-            provider: true,
-            displayName: true,
-          },
-        },
-      },
-    }).catch((error) => {
-      if (isPrismaNotFound(error)) {
-        throw createHttpError(404, '草稿不存在', 'DRAFT_NOT_FOUND')
-      }
-      throw error
-    })
-    await syncDraftAttachmentsLocal(draft.id, draft.accountId, body)
-    const updatedDraft = await prisma.draftMessage.findUniqueOrThrow({
-      where: { id: draft.id },
-      include: {
-        attachments: true,
-        account: {
-          select: {
-            id: true,
-            email: true,
-            provider: true,
-            displayName: true,
-          },
-        },
-      },
+    const attachments = await prepareDraftAttachmentsLocal(payload.accountId ?? existing.accountId, body, id)
+    const updatedDraft = await prisma.$transaction(async (tx) => {
+      const draft = await tx.draftMessage.update({
+        where: { id, accountId: existing.accountId },
+        data: payload,
+        select: { id: true, accountId: true },
+      }).catch((error) => {
+        if (isPrismaNotFound(error)) {
+          throw createHttpError(404, '草稿不存在', 'DRAFT_NOT_FOUND')
+        }
+        throw error
+      })
+      await syncDraftAttachmentsLocal(tx, draft.id, draft.accountId, attachments)
+      return tx.draftMessage.findUniqueOrThrow({ where: { id }, include: draftInclude })
     })
 
     ctx.body = {
