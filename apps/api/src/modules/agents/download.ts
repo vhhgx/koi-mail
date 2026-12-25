@@ -3,14 +3,13 @@ import {
   assertConfirmedAgentAttachmentDownloadLocal,
   createAgentAttachmentDownloadOperationLocal,
 } from './attachment-confirmation.js'
-import { assertAttachmentDownloadAllowed } from '../attachments/serializer.js'
+import { readDownloadableAttachment } from '../attachments/content.js'
 import { auditAgentSuccessLocal } from './audit.js'
-import { buildContentDisposition, formatBytes } from '../attachments/files.js'
+import { buildContentDisposition } from '../attachments/files.js'
 import { createHttpError } from '../../shared/errors.js'
 import { getSystemSettingsLocal } from '../../shared/settings.js'
 import { normalizeOptionalQueryString } from '../../shared/request.js'
 import { prisma } from '../../../../../server/utils/prisma.js'
-import { readStoredAttachmentContent } from '../../../../../server/utils/attachments.js'
 import { requireAgentAccountPermission } from './permissions.js'
 
 export function registerAgentsDownload(router: Router) {
@@ -27,14 +26,9 @@ export function registerAgentsDownload(router: Router) {
         filename: true,
         contentType: true,
         size: true,
-        content: true,
-        contentPath: true,
         scanStatus: true,
         scanVerdict: true,
         scanDetail: true,
-        pdfPageCount: true,
-        previewStatus: true,
-        previewError: true,
       },
     })
     if (!attachment || !attachment.emailId) {
@@ -42,17 +36,8 @@ export function registerAgentsDownload(router: Router) {
     }
 
     const agent = await requireAgentAccountPermission(ctx, attachment.accountId, 'canDownloadAttachments')
-    const content = await readStoredAttachmentContent(attachment)
-    if (!content) {
-      throw createHttpError(404, '附件内容不可下载', 'ATTACHMENT_CONTENT_UNAVAILABLE')
-    }
-    assertAttachmentDownloadAllowed(attachment)
     const settings = await getSystemSettingsLocal()
-    if (attachment.size > settings.maxAttachmentDownloadBytes) {
-      throw createHttpError(413, `附件超过系统下载上限 ${formatBytes(settings.maxAttachmentDownloadBytes)}`, 'ATTACHMENT_DOWNLOAD_TOO_LARGE', {
-        maxBytes: settings.maxAttachmentDownloadBytes,
-      })
-    }
+    const content = await readDownloadableAttachment(attachment, settings.maxAttachmentDownloadBytes)
     if (attachment.size > settings.largeAttachmentConfirmBytes) {
       const operationId = normalizeOptionalQueryString(ctx.query.operationId, 120)
       const confirmed = await assertConfirmedAgentAttachmentDownloadLocal(operationId, agent, attachment)

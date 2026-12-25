@@ -8,6 +8,7 @@ import { detectEmailSecurityAndTrackers } from './analysis.js'
 import { getAiConfigStored } from '../../../../../server/utils/ai-service.js'
 import { getAuthorizedAccountIds } from '../../../../../server/utils/auth.js'
 import { mapEmailRecord } from './serializer.js'
+import { loadAttachmentMetadata } from '../attachments/content.js'
 import { normalizeThreadTranslateKey, readAutoTranslateThreads } from '../ai/threads.js'
 import { prisma } from '../../../../../server/utils/prisma.js'
 import { requireEmailPermission } from '../../shared/permissions.js'
@@ -62,7 +63,7 @@ export function registerEmailsDetail(router: Router) {
     const email = await prisma.email.findUnique({
       where: { id },
       include: {
-        attachments: true,
+        attachments: { omit: { content: true } },
         account: {
           select: {
             id: true,
@@ -83,7 +84,10 @@ export function registerEmailsDetail(router: Router) {
     }
 
     const assignmentSource = await findAssignmentSourceLocal(email, user)
-    const mappedEmail = mapEmailRecord(email)
+    const metadata = email.attachments.length ? await loadAttachmentMetadata(email.attachments) : null
+    const mappedEmail = metadata
+      ? mapEmailRecord({ ...email, attachments: metadata.records }, metadata)
+      : mapEmailRecord(email)
     const remoteImages = deserializeRemoteImages(email.remoteImagesJson)
     const remoteImageUrls = new Set(remoteImages.map((image) => image.url))
     const cidImages = deserializeCidImages(email.cidImagesJson)

@@ -1,14 +1,15 @@
 import { deserializeStringArray } from '../../shared/request.js'
 import { mapAttachmentRecord } from '../attachments/serializer.js'
+import type { AttachmentDownloadSettings } from '../attachments/limits.js'
 
 export function mapEmailRecord<T extends {
   labelsJson: string | null
   attachmentsJson?: string | null
   remoteImagesJson?: string | null
   cidImagesJson?: string | null
-}>(email: T) {
+}>(email: T, settings?: AttachmentDownloadSettings) {
   const attachmentRecords = 'attachments' in email && Array.isArray(email.attachments)
-    ? email.attachments.map((attachment: Record<string, unknown>) => mapAttachmentRecord(attachment))
+    ? email.attachments.map((attachment: Record<string, unknown>) => mapAttachmentRecord(attachment, settings))
     : null
 
   return {

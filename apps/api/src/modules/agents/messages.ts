@@ -30,6 +30,7 @@ import { auditAgentSuccessLocal } from './audit.js'
 import { createHttpError, getUnknownErrorMessage, isPrismaNotFound } from '../../shared/errors.js'
 import { createUploadedDraftAttachmentLocal } from '../attachments/drafts.js'
 import { mapAttachmentRecord } from '../attachments/serializer.js'
+import { mapAgentAttachmentList } from '../attachments/content.js'
 import { mapEmailRecord } from '../emails/serializer.js'
 import { markAgentOperationExecutedLocal } from './confirmation.js'
 import { normalizeAgentEmailUpdatePayload } from './message-validation.js'
@@ -129,7 +130,6 @@ export function registerAgentsMessages(router: Router) {
             contentType: true,
             size: true,
             disposition: true,
-            content: true,
             contentPath: true,
             scanStatus: true,
             scanVerdict: true,
@@ -152,10 +152,7 @@ export function registerAgentsMessages(router: Router) {
     })
 
     ctx.body = {
-      attachments: email.attachments.map(({ content: _content, contentPath: _contentPath, ...attachment }) => ({
-        ...attachment,
-        downloadable: Boolean(_content || _contentPath) && attachment.scanStatus === 'clean',
-      })),
+      attachments: await mapAgentAttachmentList(email.attachments),
     }
   })
 
