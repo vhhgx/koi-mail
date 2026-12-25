@@ -43,6 +43,10 @@ const globalForSettings = globalThis as unknown as {
 
 globalForSettings.systemSettingsCache = globalForSettings.systemSettingsCache ?? DEFAULT_SETTINGS
 
+// 初始化标记只由认证模块写入，不属于可读写的系统设置。
+export const SETUP_COMPLETED_KEY = 'auth.setup.completed'
+const settingsKeys = Object.keys(DEFAULT_SETTINGS) as (keyof SystemSettings)[]
+
 export function getCachedSystemSettings() {
   return globalForSettings.systemSettingsCache ?? DEFAULT_SETTINGS
 }
@@ -53,7 +57,7 @@ export async function refreshSystemSettingsCache() {
 }
 
 export async function getSystemSettings() {
-  const rows = await prisma.systemSetting.findMany()
+  const rows = await prisma.systemSetting.findMany({ where: { key: { in: settingsKeys } } })
   const values = new Map(rows.map((row) => [row.key, row.value]))
   return normalizeSettings(Object.fromEntries(values))
 }
@@ -63,10 +67,10 @@ export async function updateSystemSettings(input: Record<string, unknown>, fallb
   const serialized = serializeSettings(settings)
 
   await prisma.$transaction(
-    Object.entries(serialized).map(([key, value]) => prisma.systemSetting.upsert({
+    settingsKeys.map((key) => prisma.systemSetting.upsert({
       where: { key },
-      create: { key, value },
-      update: { value },
+      create: { key, value: serialized[key] },
+      update: { value: serialized[key] },
     })),
   )
 

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -229,8 +230,10 @@ const dbPath = join(dir, 'runtime.db')
 const databaseUrl = `file:${dbPath}`
 const port = 4400 + Math.floor(Math.random() * 1000)
 const baseUrl = `http://127.0.0.1:${port}`
+const setupToken = randomBytes(32).toString('base64url')
 const env = {
   ...process.env,
+  KOI_SETUP_TOKEN: setupToken,
   DATABASE_URL: databaseUrl,
   PORT: String(port),
   HOST: '127.0.0.1',
@@ -274,7 +277,9 @@ try {
 
   const setup = await requestJson(`${baseUrl}/api/setup`, {
     method: 'POST',
+    headers: { 'x-koi-action': 'true' },
     body: JSON.stringify({
+      setupToken,
       email: 'admin@example.com',
       displayName: 'Attachment Verifier Admin',
       password: 'Attachment-Runtime-Verifier-2026',

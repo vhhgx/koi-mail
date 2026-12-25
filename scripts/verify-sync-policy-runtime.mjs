@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -68,8 +69,10 @@ const dbPath = join(dir, 'runtime.db')
 const databaseUrl = `file:${dbPath}`
 const port = await findAvailablePort()
 const baseUrl = `http://127.0.0.1:${port}`
+const setupToken = randomBytes(32).toString('base64url')
 const env = {
   ...process.env,
+  KOI_SETUP_TOKEN: setupToken,
   DATABASE_URL: databaseUrl,
   HOST: '127.0.0.1',
   PORT: String(port),
@@ -137,7 +140,9 @@ try {
 
   const setup = await requestJson(`${baseUrl}/api/setup`, {
     method: 'POST',
+    headers: { 'x-koi-action': 'true' },
     body: JSON.stringify({
+      setupToken,
       email: 'admin@example.com',
       displayName: 'Sync Policy Verifier',
       password: 'Correct-Horse-Battery-Staple-2026!',

@@ -8,6 +8,8 @@
  *
  * 用法：node scripts/verify-portable.mjs <zip路径>
  */
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -42,6 +44,19 @@ function getFreePort() {
 }
 
 let child = null
+async function stopLauncher() {
+  if (!child?.pid || child.exitCode !== null || child.signalCode) return
+  const exited = once(child, 'exit')
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+  } else {
+    try { process.kill(-child.pid, 'SIGKILL') } catch { child.kill('SIGKILL') }
+  }
+  const timer = AbortSignal.timeout(10000)
+  await Promise.race([exited, once(timer, 'abort').then(() => { throw new Error('便携版进程未退出') })])
+  child = null
+}
+
 try {
   console.log(`[verify] 解压 ${zipPath}`)
   if (process.platform === 'win32') {
@@ -63,8 +78,10 @@ try {
 
   const port = await getFreePort()
   const baseUrl = `http://127.0.0.1:${port}`
+  const setupToken = randomBytes(32).toString('base64url')
   const env = {
     ...process.env,
+    KOI_SETUP_TOKEN: setupToken,
     PORT: String(port),
     KOI_NO_OPEN: '1',
     KOI_DATA_DIR: dataDir,
@@ -73,43 +90,74 @@ try {
     no_proxy: '*',
   }
 
-  console.log(`[verify] 启动服务，端口 ${port}`)
-  if (process.platform === 'win32') {
-    const batPath = path.join(root, 'Start-KoiMail.bat')
-    child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `""${batPath}""`], {
-      cwd: root,
-      env,
-      windowsVerbatimArguments: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-  } else {
-    const launcher = path.join(root, 'Start-KoiMail.command')
-    fs.chmodSync(launcher, 0o755)
-    child = spawn('/bin/bash', [launcher], { cwd: root, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
-  }
-
-  let outBuf = ''
-  let errBuf = ''
-  child.stdout.on('data', (d) => { outBuf += d.toString() })
-  child.stderr.on('data', (d) => { errBuf += d.toString() })
-
-  const deadline = Date.now() + 90000
-  let ready = false
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`${baseUrl}/api/health`)
-      if (res.status < 500) {
-        ready = true
-        break
-      }
-    } catch {
-      // retry
+  async function startLauncher() {
+    console.log(`[verify] 启动服务，端口 ${port}`)
+    if (process.platform === 'win32') {
+      const batPath = path.join(root, 'Start-KoiMail.bat')
+      child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `""${batPath}""`], {
+        cwd: root,
+        env,
+        windowsVerbatimArguments: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    } else {
+      const launcher = path.join(root, 'Start-KoiMail.command')
+      fs.chmodSync(launcher, 0o755)
+      child = spawn('/bin/bash', [launcher], { cwd: root, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     }
-    await new Promise((r) => setTimeout(r, 1000))
+
+    let outBuf = ''
+    let errBuf = ''
+    child.stdout.on('data', (d) => { outBuf += d.toString() })
+    child.stderr.on('data', (d) => { errBuf += d.toString() })
+
+    const deadline = Date.now() + 90000
+    let ready = false
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null || child.signalCode) throw new Error('便携版启动失败')
+      try {
+        const res = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(1500) })
+        if (res.status < 500) {
+          ready = true
+          break
+        }
+      } catch {
+        // retry
+      }
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+    if (outBuf.includes(setupToken) || errBuf.includes(setupToken)) throw new Error('凭证出现在启动日志中')
+    if (!ready) throw new Error('服务 90 秒内未就绪')
   }
-  if (!ready) {
-    throw new Error(`服务 90 秒内未就绪\n--- stdout ---\n${outBuf}\n--- stderr ---\n${errBuf}`)
+
+  async function setupRequired() {
+    const response = await fetch(`${baseUrl}/api/auth/me`)
+    if (!response.ok) throw new Error('无法读取初始化状态')
+    return (await response.json()).setupRequired
   }
+
+  async function initialize(email) {
+    return fetch(`${baseUrl}/api/setup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-koi-action': 'true' },
+      body: JSON.stringify({ setupToken, email, password: randomBytes(24).toString('hex') + 'Z!7a' }),
+    })
+  }
+
+  await startLauncher()
+  if (await setupRequired() !== true) throw new Error('全新数据目录应要求初始化')
+  const initial = await initialize('first@example.test')
+  if (!initial.ok || !initial.headers.has('set-cookie')) throw new Error(`首次初始化失败：${initial.status}`)
+  await stopLauncher()
+  await startLauncher()
+  if (await setupRequired() !== false) throw new Error('重启后初始化状态丢失')
+  const replay = await initialize('second@example.test')
+  if (replay.status !== 403 || replay.headers.has('set-cookie') ||
+      (await replay.json()).error?.code !== 'SETUP_ALREADY_COMPLETE') throw new Error('重启后未拒绝重复初始化')
+  if (fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8').includes(setupToken)) {
+    throw new Error('初始化凭证被保存到配置文件')
+  }
+  console.log('[verify] 首次初始化成功，重启后不可重复初始化')
 
   const home = await fetch(`${baseUrl}/`)
   const html = await home.text()
@@ -154,15 +202,6 @@ try {
 
   console.log('[verify] ALL SMOKE CHECKS PASSED ✓')
 } finally {
-  if (child && child.pid) {
-    try {
-      if (process.platform === 'win32') {
-        spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-      } else {
-        try { process.kill(-child.pid, 'SIGKILL') } catch {}
-        child.kill('SIGKILL')
-      }
-    } catch {}
-  }
+  await stopLauncher().catch(() => {})
   try { fs.rmSync(TMP, { recursive: true, force: true }) } catch {}
 }

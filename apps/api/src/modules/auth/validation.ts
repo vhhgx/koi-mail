@@ -13,7 +13,7 @@ export function normalizeLoginPayload(input: unknown) {
 export function normalizeSetupPayload(input: unknown) {
   const body = asRecord(input)
   const email = normalizeUsername(body.email)
-  const displayName = normalizeOptionalString(body.displayName, '显示名称')
+  const displayName = normalizeOptionalString(body.displayName, '显示名称') ?? null
   return {
     email,
     displayName,

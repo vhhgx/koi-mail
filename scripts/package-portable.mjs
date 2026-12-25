@@ -287,6 +287,7 @@ const port = await pickPort()
 const candidates = collectLanIps()
 const overrideIp = process.env.KOI_LAN_IP || saved.lanIp || ''
 const lanIp = overrideIp || candidates[0]?.ip || '127.0.0.1'
+const LOCAL_URL = \`http://127.0.0.1:\${port}\`
 const LAN_URL = \`http://\${lanIp}:\${port}\`
 
 const dbPath = path.join(DATA_DIR, 'koi.db')
@@ -305,6 +306,7 @@ fs.writeFileSync(
 )
 
 process.env.NODE_ENV = 'production'
+process.env.KOI_PORTABLE = '1'
 process.env.HOST = '0.0.0.0'
 process.env.PORT = String(port)
 process.env.DATABASE_URL = 'file:' + dbPath.replace(/\\\\/g, '/')
@@ -314,7 +316,7 @@ process.env.MAIL_SECRET = secret
 process.env.APP_BASE_URL = LAN_URL
 process.env.CORS_ALLOWED_ORIGINS = [
   \`http://localhost:\${port}\`,
-  \`http://127.0.0.1:\${port}\`,
+  LOCAL_URL,
   LAN_URL,
 ].join(',')
 
@@ -322,7 +324,7 @@ console.log('')
 console.log('======================================================')
 console.log('  Koi Mail 已启动（绿色免安装版）')
 console.log('======================================================')
-console.log(\`  电脑本机访问：  http://localhost:\${port}\`)
+console.log(\`  电脑本机访问：  \${LOCAL_URL}（请在本机完成首次初始化）\`)
 console.log(\`  局域网访问地址：\${LAN_URL}   <-- 手机/其他电脑用这个\`)
 console.log('  提示：手机和电脑需连接同一个 Wi-Fi')
 if (process.platform === 'win32') {
@@ -342,16 +344,18 @@ async function waitForReadyAndOpenBrowser() {
   const deadline = Date.now() + 45000
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(\`http://127.0.0.1:\${port}/\`)
+      const res = await fetch(LOCAL_URL + '/')
       if (res.status < 500) {
         if (process.env.KOI_NO_OPEN === '1') return
         try {
+          const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'KOI_SETUP_TOKEN'))
+          const options = { detached: true, stdio: 'ignore', env }
           if (process.platform === 'win32') {
-            spawn('cmd.exe', ['/c', 'start', '""', LAN_URL], { detached: true, stdio: 'ignore' }).unref()
+            spawn('cmd.exe', ['/c', 'start', '""', LOCAL_URL], options).unref()
           } else if (process.platform === 'darwin') {
-            spawn('open', [LAN_URL], { detached: true, stdio: 'ignore' }).unref()
+            spawn('open', [LOCAL_URL], options).unref()
           } else {
-            spawn('xdg-open', [LAN_URL], { detached: true, stdio: 'ignore' }).unref()
+            spawn('xdg-open', [LOCAL_URL], options).unref()
           }
         } catch {
           // manual URL open is enough
@@ -410,8 +414,16 @@ ${
       ? '   双击 Start-KoiMail.command。\n   首次若提示「无法验证开发者」，请在访达中右键该文件 → 选择「打开」，再在弹窗里点「打开」。\n   若系统仍阻止运行，可打开「终端」，输入 cd 后把 KoiMail 文件夹拖进终端窗口，回车后执行：xattr -dr com.apple.quarantine .'
       : '   在终端进入 KoiMail 目录执行 ./Start-KoiMail.command。'
 }
-3. 稍等几秒会自动打开浏览器（地址形如 http://192.168.x.x:3000）。若没有自动打开，手动在浏览器输入窗口里显示的地址即可。
-4. 按页面提示创建管理员账号，然后在「设置 → 邮箱账号」添加邮箱（QQ/163 等需要填「授权码」，不是登录密码）。
+3. 稍等几秒会自动打开本机地址（如 http://127.0.0.1:3000）。若没有自动打开，请在本机浏览器输入窗口里显示的「电脑本机访问」地址。
+4. 首次使用时，在这台电脑的 /setup 页面填写管理员邮箱、登录密码和初始化凭证。请使用「电脑本机访问」地址，勿通过局域网明文 HTTP 提交。
+5. 创建管理员后，在「设置 → 邮箱账号」添加邮箱（QQ/163 等需要填「授权码」，不是登录密码）。
+
+初始化凭证的获取与清理
+----------------------
+- 本机交互终端会在未配置外部凭证且尚未初始化时生成 32 字节随机凭证，显示在启动窗口。若丢失或泄露，关闭服务再启动即可换新。成功后临时凭证失效，请清除终端历史输出和剪贴板。
+- 通过 SSH 或非交互方式启动时，需先用密码管理器生成独立的 32 字节随机数（64 位十六进制），通过启动环境变量 KOI_SETUP_TOKEN 注入。设置后从密码管理器取值，窗口不会显示凭证。无可用凭证时无法初始化。
+- 外部凭证在初始化前需轮换时，停服后替换环境变量并重新启动。成功后移除该变量，重启服务，删除临时记录并清空剪贴板。勿复用登录密码或 MAIL_SECRET，勿将凭证写入网址、启动脚本、日志或 data/config.json。
+- 已有管理员的旧库直接登录，启动时自动补写完成标记。每个数据库只能初始化一次，并发提交仅一个能成功。重启、换凭证或删除管理员都不能重新初始化。
 
 手机 / 平板访问
 --------------

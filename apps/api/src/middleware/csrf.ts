@@ -16,7 +16,9 @@ export async function csrfWriteProtection(ctx: Koa.Context, next: Koa.Next) {
     return
   }
 
-  if (isCsrfExemptPath(normalizedPath) || readBearerToken(ctx) || !ctx.cookies.get(SESSION_COOKIE)) {
+  // 初始化会直接签发管理员会话，匿名请求和 Bearer 请求也必须携带写操作头。
+  if (normalizedPath !== '/api/setup'
+    && (isCsrfExemptPath(normalizedPath) || readBearerToken(ctx) || !ctx.cookies.get(SESSION_COOKIE))) {
     await next()
     return
   }
@@ -40,7 +42,6 @@ export async function csrfWriteProtection(ctx: Koa.Context, next: Koa.Next) {
 
 function isCsrfExemptPath(normalizedPath: string) {
   return normalizedPath === '/api/auth/login'
-    || normalizedPath === '/api/setup'
     || normalizedPath === '/api/agent-auth/device/start'
     || normalizedPath === '/api/agent-dedicated/forwarded-messages/webhook'
     || /^\/api\/oauth\/[^/]+\/callback$/.test(normalizedPath)
