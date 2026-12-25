@@ -236,6 +236,13 @@ function briefingRangeLabel(r: 'today' | 'week' | 'month') {
   return '近 7 天'
 }
 
+const emptyStats: TodayResponse['stats'] = {
+  newCount: 0,
+  todayCount: 0,
+  unreadTodayCount: 0,
+  starredCount: 0,
+  codeCount: 0,
+}
 const data = ref<TodayResponse>({
   verificationCodes: [],
   newEmails: [],
@@ -243,7 +250,7 @@ const data = ref<TodayResponse>({
   starredEmails: [],
   dueSnoozedEmails: [],
   pendingFollowUps: [],
-  stats: { newCount: 0, todayCount: 0, unreadTodayCount: 0, starredCount: 0, codeCount: 0 },
+  stats: { ...emptyStats },
 })
 const allTasks = ref<MailTaskItem[]>([])
 useTaskRefresh(rows => { allTasks.value = rows })
@@ -504,14 +511,7 @@ async function loadToday() {
       starredEmails: todayRes.starredEmails || [],
       dueSnoozedEmails: todayRes.dueSnoozedEmails || [],
       pendingFollowUps: todayRes.pendingFollowUps || [],
-      stats: {
-        newCount: 0,
-        todayCount: 0,
-        unreadTodayCount: 0,
-        starredCount: 0,
-        codeCount: 0,
-        ...(todayRes.stats || {}),
-      },
+      stats: { ...emptyStats, ...todayRes.stats },
     }
     allTasks.value = teRes.tasks || []
     allEvents.value = teRes.events || []
