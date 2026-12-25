@@ -1,4 +1,5 @@
 import type Router from '@koa/router'
+import type Koa from 'koa'
 import {
   applyBatchEmailOperationLocal,
   normalizeBatchEmailAction,
@@ -26,7 +27,7 @@ import {
 } from './message-confirmation.js'
 import { assertWritableAccount } from '../compose/validation.js'
 import { auditAgentSuccessLocal } from './audit.js'
-import { createHttpError, getUnknownErrorMessage } from '../../shared/errors.js'
+import { createHttpError, getUnknownErrorMessage, isPrismaNotFound } from '../../shared/errors.js'
 import { createUploadedDraftAttachmentLocal } from '../attachments/drafts.js'
 import { mapAttachmentRecord } from '../attachments/serializer.js'
 import { mapEmailRecord } from '../emails/serializer.js'
@@ -266,7 +267,9 @@ export function registerAgentsMessages(router: Router) {
     const { agent, accountId } = await requireAgentEmailPermission(ctx, id, 'canWrite')
     const body = normalizeAgentEmailUpdatePayload(ctx.request.body)
     if (body.isDeleted === true) {
-      await requireAgentEmailPermission(ctx, id, 'canDelete')
+      // A delete confirmation only covers deletion, never other fields in the patch.
+      const operationId = asRecord(ctx.request.body).operationId ?? ctx.query.operationId
+      return deleteMessage(ctx, id, operationId)
     }
 
     const existing = await prisma.email.findUnique({
@@ -278,7 +281,7 @@ export function registerAgentsMessages(router: Router) {
     const remotePayload = {
       ...(typeof body.isRead === 'boolean' ? { isRead: body.isRead } : {}),
       ...(typeof body.isFlagged === 'boolean' ? { isFlagged: body.isFlagged } : {}),
-      ...(typeof body.isDeleted === 'boolean' ? { isDeleted: body.isDeleted } : {}),
+      ...(body.isDeleted === false ? { isDeleted: false } : {}),
       ...(body.folder ? { folder: body.folder, sourceFolder: existing.folder } : {}),
     }
     const updated = await prisma.email.update({
@@ -288,7 +291,7 @@ export function registerAgentsMessages(router: Router) {
         ...(typeof body.isRead === 'boolean' && body.isRead ? { isNew: false } : {}),
         ...(typeof body.isNew === 'boolean' ? { isNew: body.isNew } : {}),
         ...(typeof body.isFlagged === 'boolean' ? { isFlagged: body.isFlagged } : {}),
-        ...(typeof body.isDeleted === 'boolean' ? { isDeleted: body.isDeleted } : {}),
+        ...(body.isDeleted === false ? { isDeleted: false } : {}),
         ...(body.folder ? { folder: body.folder } : {}),
         ...(Array.isArray(body.labels) ? { labelsJson: JSON.stringify(body.labels) } : {}),
       },
@@ -329,6 +332,10 @@ export function registerAgentsMessages(router: Router) {
   router.delete('/api/agent/messages/:id', async (ctx) => {
     const id = String(ctx.params.id || '')
     if (!id) throw createHttpError(400, '邮件 ID 不能为空', 'EMAIL_ID_REQUIRED')
+    return deleteMessage(ctx, id, ctx.query.operationId)
+  })
+
+  async function deleteMessage(ctx: Koa.Context, id: string, rawOperationId: unknown) {
     const { agent, accountId } = await requireAgentEmailPermission(ctx, id, 'canDelete')
     const existing = await prisma.email.findUnique({
       where: { id },
@@ -338,7 +345,7 @@ export function registerAgentsMessages(router: Router) {
       throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
     }
 
-    const operationId = normalizeOptionalQueryString(ctx.query.operationId, 120)
+    const operationId = normalizeOptionalQueryString(rawOperationId, 120)
     const confirmed = await assertConfirmedAgentDeleteMessageLocal(operationId, agent, existing)
     if (!confirmed) {
       const operation = await createAgentDeleteMessageOperationLocal(ctx, agent, existing)
@@ -347,13 +354,16 @@ export function registerAgentsMessages(router: Router) {
     }
 
     const updated = await prisma.email.update({
-      where: { id },
+      where: { id, accountId, isDeleted: false },
       data: { isDeleted: true, isNew: false },
       include: {
         account: {
           select: { id: true, email: true, provider: true, displayName: true },
         },
       },
+    }).catch((error: unknown) => {
+      if (isPrismaNotFound(error)) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
+      throw error
     })
     const remoteSync = await syncRemoteEmailState(id, { isDeleted: true, sourceFolder: existing.folder })
 
@@ -375,7 +385,7 @@ export function registerAgentsMessages(router: Router) {
       },
       remoteSync,
     }
-  })
+  }
 
   router.post('/api/agent/messages/batch', async (ctx) => {
     const agent = await requireAgent(ctx)
