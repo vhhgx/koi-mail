@@ -23,7 +23,10 @@ logs
 .env.*
 !.env.example
 
-# SQLite
+# Local mail data and SQLite
+/data/
+/attachments/
+prisma/attachments/
 prisma/*.db
 prisma/*.db-*
 prisma/*.db.*
