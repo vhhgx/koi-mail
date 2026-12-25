@@ -20,6 +20,10 @@ const agent = {
   status: 'active', requireWriteConfirmation: true, allowWriteWithoutConfirmation: false,
 }
 const payload = { accountId: 'mailbox', to: 'target@example.com', subject: 'Confirmed', bodyText: 'Hello' }
+const confirmedMetadata = {
+  agentAppId: agent.id, credentialId: agent.credentialId, confirmationStatus: 'confirmed',
+  to: payload.to, attachmentCount: 0, attachmentTotalBytes: 0,
+}
 const creator = { id: agent.createdByUserId, status: 'active', role: 'user' }
 const operation = {
   id: 'operation', agentAppId: agent.id, accountId: payload.accountId,
@@ -58,7 +62,7 @@ it.each(['agent', 'mcp'] as const)('sends the approved payload with the original
 
 it.each(['agent', 'mcp'] as const)('warns %s about partial delivery and consumes the confirmation', async channel => {
   const result = {
-    ok: false, partial: true, warning: '部分发送失败', sentMessageId: 'sent-row',
+    ok: false, partial: true, warning: 'private SMTP diagnostic', sentMessageId: 'sent-row',
     recipients: { accepted: [payload.to], rejected: ['other@example.com'] },
   }
   send.mockResolvedValue(result)
@@ -68,9 +72,13 @@ it.each(['agent', 'mcp'] as const)('warns %s about partial delivery and consumes
   expect(db.agentOperation.update).toHaveBeenCalledWith({
     where: { id: 'operation' }, data: { status: 'executed', executedAt: expect.any(Date) },
   })
-  expect(db.auditLog.create.mock.calls[0][0].data).toMatchObject({
+  const log = db.auditLog.create.mock.calls[0][0].data
+  expect(log).toMatchObject({
     action: channel === 'agent' ? 'agent.send.partial' : 'mcp.send_message.partial', status: 'partial',
+    errorSummary: '邮件发送部分成功',
   })
+  expect(JSON.parse(log.metadataJson)).toStrictEqual({ ...confirmedMetadata, sentMessageId: result.sentMessageId })
+  expect(JSON.stringify(log)).not.toContain(result.warning)
 })
 
 it.each(['agent', 'mcp'] as const)('records a failed %s operation and propagates the send error', async channel => {
@@ -80,7 +88,10 @@ it.each(['agent', 'mcp'] as const)('records a failed %s operation and propagates
     where: { id: 'operation', status: 'executing' }, data: { status: 'failed', errorSummary: 'send failed' },
   })
   if (channel === 'agent') {
-    expect(db.auditLog.create.mock.calls[0][0].data).toMatchObject({ action: 'agent.send.failure', status: 'failure' })
+    const log = db.auditLog.create.mock.calls[0][0].data
+    expect(log).toMatchObject({ action: 'agent.send.failure', status: 'failure', errorSummary: '邮件发送失败' })
+    expect(JSON.parse(log.metadataJson)).toStrictEqual(confirmedMetadata)
+    expect(JSON.stringify(log)).not.toContain('send failed')
   } else {
     expect(db.auditLog.create).not.toHaveBeenCalled()
   }

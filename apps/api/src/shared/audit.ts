@@ -1,4 +1,5 @@
 import type Koa from 'koa'
+import { sanitizeAgentAuditMetadata } from './agent-audit-metadata.js'
 import { getRequestIp } from './request.js'
 import { prisma } from '../../../../server/utils/prisma.js'
 
@@ -27,7 +28,7 @@ export async function writeAuditLog(ctx: Koa.Context, input: {
       userAgent: ctx.get('user-agent') || null,
       status: input.status ?? 'success',
       errorSummary: input.errorSummary ?? null,
-      metadataJson: JSON.stringify(input.metadata ?? {}),
+      metadataJson: JSON.stringify(sanitizeAgentAuditMetadata(input.action, input.metadata) ?? {}),
     },
   }).catch(() => undefined)
 }

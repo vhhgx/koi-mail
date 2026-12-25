@@ -57,6 +57,14 @@ export async function listConfirmableAgentOperationsForUserLocal(user: AuthUser)
   return operations.map(serializeAgentOperation)
 }
 
+function confirmationAuditMetadata(operation: { agentAppId: string, type: string, summaryJson: string }) {
+  const { agentAppId, type } = operation
+  if (type !== 'send_message' && type !== 'reply_message') return { agentAppId, type }
+
+  const { to, attachmentCount, attachmentTotalBytes } = parseJsonObject(operation.summaryJson) ?? {}
+  return { agentAppId, type, to, attachmentCount, attachmentTotalBytes }
+}
+
 export async function confirmAgentOperationLocal(ctx: Koa.Context, id: string, actor: AuthUser) {
   const operation = await getPendingAgentOperationLocal(ctx, id, actor)
   await assertCanHandleAgentOperationLocal(actor, operation)
@@ -78,11 +86,7 @@ export async function confirmAgentOperationLocal(ctx: Koa.Context, id: string, a
     targetType: 'agentOperation',
     targetId: id,
     accountId: operation.accountId,
-    metadata: {
-      agentAppId: operation.agentAppId,
-      type: operation.type,
-      payload: parseJsonObject(operation.payloadJson),
-    },
+    metadata: confirmationAuditMetadata(operation),
   })
 
   return { ok: true, operation: updated, requiresAgentRetry: true }

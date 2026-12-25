@@ -1,5 +1,5 @@
 import type Koa from 'koa'
-import { assertOutgoingAttachmentLimits, normalizeAttachmentIds, summarizeOutgoingAttachments } from '../../../../../server/utils/attachments.js'
+import { assertOutgoingAttachmentLimits, normalizeAttachmentIds } from '../../../../../server/utils/attachments.js'
 import { prisma } from '../../../../../server/utils/prisma.js'
 import { findNewRecipientDomains } from '../../../../../server/utils/recipient-risk.js'
 import { runSendBridge } from '../../bridges/send.js'
@@ -18,7 +18,6 @@ import {
   buildReplySubjectLocal,
   claimOutgoingMessageOperationLocal,
   deserializeMessageReferencesLocal,
-  getAgentSendBodyType,
   getConfirmedOutgoingMessageOperationLocal,
   markOutgoingMessageOperationFailedLocal,
 } from './outgoing.js'
@@ -52,14 +51,12 @@ function auditAction({ channel, source }: Delivery) {
   return source ? 'agent.reply' : 'agent.send'
 }
 
-function messageMetadata(payload: Payload, source?: ReplySource) {
+function messageAuditMetadata(payload: Payload, source?: ReplySource) {
   return {
     ...(source ? { sourceEmailId: source.id, sourceAccountId: source.accountId } : {}),
     to: payload.to,
-    subject: payload.subject,
-    fromName: payload.fromName ?? null,
-    bodyType: getAgentSendBodyType(payload),
-    ...summarizeOutgoingAttachments(payload.attachments),
+    attachmentCount: payload.attachments.length,
+    attachmentTotalBytes: payload.attachments.reduce((total, attachment) => total + attachment.size, 0),
   }
 }
 
@@ -131,7 +128,7 @@ async function submitMessage(delivery: Delivery, payload: Payload, accountResolu
     targetType: 'agentOperation',
     targetId: operation.id,
     accountId: payload.accountId,
-    metadata: { confirmationStatus: 'pending', ...messageMetadata(payload, source), newRecipientDomains },
+    metadata: { confirmationStatus: 'pending', ...messageAuditMetadata(payload, source) },
   })
   return { ok: false as const, requiresConfirmation: true, operation: serializeAgentOperation(operation), accountResolution }
 }
@@ -155,7 +152,7 @@ async function executeDelivery(delivery: Delivery, payload: Payload, accountReso
   const targetType = operationId ? 'agentOperation' : source ? 'email' : 'sentMessage'
   const metadata = {
     confirmationStatus: operationId ? 'confirmed' : 'not_required',
-    ...messageMetadata(payload, source),
+    ...messageAuditMetadata(payload, source),
   }
   let bridgeCompleted = false
   try {
@@ -169,8 +166,8 @@ async function executeDelivery(delivery: Delivery, payload: Payload, accountReso
         actorType: 'agent', actorId: agent.id, actorEmail: agent.name,
         action: auditAction(delivery) + '.partial', status: 'partial',
         targetType, targetId: operationId ?? source?.id ?? result.sentMessageId,
-        accountId: payload.accountId, errorSummary: result.warning,
-        metadata: { ...metadata, credentialId: agent.credentialId, sendResult: result },
+        accountId: payload.accountId, errorSummary: '邮件发送部分成功',
+        metadata: { ...metadata, agentAppId: agent.id, credentialId: agent.credentialId, sentMessageId: result.sentMessageId },
       })
       return {
         ok: false as const, partial: true as const, retryable: false, warning: result.warning,
@@ -182,7 +179,7 @@ async function executeDelivery(delivery: Delivery, payload: Payload, accountReso
       targetType,
       targetId: operationId ?? (channel === 'agent' && source ? source.id : messageId),
       accountId: payload.accountId,
-      metadata: { ...metadata, sendResult: result },
+      metadata,
     })
     return { ok: true as const, result, ...(operationId ? { operationId } : {}), accountResolution }
   } catch (error) {
@@ -208,7 +205,7 @@ async function executeDelivery(delivery: Delivery, payload: Payload, accountReso
       targetId: operationId ?? source?.id,
       accountId: payload.accountId,
       status: 'failure',
-      errorSummary,
+      errorSummary: bridgeCompleted ? '邮件发送后处理失败' : '邮件发送失败',
       metadata: { agentAppId: agent.id, credentialId: agent.credentialId, ...metadata },
     })
     throw failure
