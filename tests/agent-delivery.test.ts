@@ -4,7 +4,7 @@ import { executeConfirmedMessage } from '../apps/api/src/modules/agents/delivery
 
 const db = vi.hoisted(() => ({
   account: { findUnique: vi.fn() },
-  agentOperation: { findUnique: vi.fn(), update: vi.fn() },
+  agentOperation: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   auditLog: { create: vi.fn() },
 }))
 const send = vi.hoisted(() => vi.fn())
@@ -26,6 +26,7 @@ beforeEach(() => {
     type: 'send_message', status: 'confirmed', payloadJson: JSON.stringify(payload),
   })
   db.agentOperation.update.mockResolvedValue({})
+  db.agentOperation.updateMany.mockResolvedValue({ count: 1 })
   db.auditLog.create.mockResolvedValue({})
 })
 
@@ -48,12 +49,31 @@ it.each(['agent', 'mcp'] as const)('sends the approved payload with the original
 it.each(['agent', 'mcp'] as const)('records a failed %s operation and propagates the send error', async channel => {
   send.mockRejectedValue(new Error('send failed'))
   await expect(executeConfirmedMessage({ ctx, agent, channel }, 'operation')).rejects.toThrow('send failed')
-  expect(db.agentOperation.update).toHaveBeenCalledExactlyOnceWith({
-    where: { id: 'operation' }, data: { status: 'failed', errorSummary: 'send failed' },
+  expect(db.agentOperation.updateMany).toHaveBeenLastCalledWith({
+    where: { id: 'operation', status: 'executing' }, data: { status: 'failed', errorSummary: 'send failed' },
   })
   if (channel === 'agent') {
     expect(db.auditLog.create.mock.calls[0][0].data).toMatchObject({ action: 'agent.send.failure', status: 'failure' })
   } else {
     expect(db.auditLog.create).not.toHaveBeenCalled()
   }
+})
+
+it('does not consume the confirmation when the account is disabled', async () => {
+  db.account.findUnique.mockResolvedValue({ id: payload.accountId, status: 'disabled' })
+  await expect(executeConfirmedMessage({ ctx, agent, channel: 'agent' }, 'operation')).rejects.toMatchObject({
+    data: { code: 'ACCOUNT_DISABLED' },
+  })
+  expect(db.agentOperation.updateMany).not.toHaveBeenCalled()
+  expect(send).not.toHaveBeenCalled()
+})
+
+it('does not mark a delivered message failed if recording success throws', async () => {
+  send.mockResolvedValue({ messageId: 'sent' })
+  db.agentOperation.update.mockRejectedValue(new Error('database unavailable'))
+  await expect(executeConfirmedMessage({ ctx, agent, channel: 'mcp' }, 'operation')).rejects.toThrow('database unavailable')
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(db.agentOperation.updateMany).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    data: { status: 'executing', executedAt: expect.any(Date) },
+  }))
 })

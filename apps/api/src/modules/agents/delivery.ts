@@ -4,7 +4,7 @@ import { prisma } from '../../../../../server/utils/prisma.js'
 import { findNewRecipientDomains } from '../../../../../server/utils/recipient-risk.js'
 import { runSendBridge } from '../../bridges/send.js'
 import { writeAuditLog } from '../../shared/audit.js'
-import { createHttpError, getUnknownErrorMessage } from '../../shared/errors.js'
+import { createHttpError, getErrorCode, getErrorDetails, getErrorStatus, getUnknownErrorMessage } from '../../shared/errors.js'
 import { getSystemSettingsLocal } from '../../shared/settings.js'
 import { getOutgoingAttachmentsByIdsLocal } from '../attachments/drafts.js'
 import { assertWritableAccount } from '../compose/validation.js'
@@ -16,6 +16,7 @@ import {
   buildAgentReplySummary,
   buildAgentSendSummary,
   buildReplySubjectLocal,
+  claimOutgoingMessageOperationLocal,
   deserializeMessageReferencesLocal,
   getAgentSendBodyType,
   getConfirmedOutgoingMessageOperationLocal,
@@ -138,10 +139,11 @@ async function submitMessage(delivery: Delivery, payload: Payload, accountResolu
 export async function executeConfirmedMessage(delivery: Delivery, operationId: string) {
   const { agent, source } = delivery
   // Only the stored, confirmed payload may be sent on a retry.
-  const { payload } = await getConfirmedOutgoingMessageOperationLocal(
+  const { operation, payload } = await getConfirmedOutgoingMessageOperationLocal(
     operationId, agent, source ? 'reply_message' : 'send_message', { targetId: source?.id },
   )
   await assertWritableAccount(payload.accountId)
+  await claimOutgoingMessageOperationLocal(operation)
   return executeDelivery(delivery, payload, { accountId: payload.accountId, inferred: true, reason: 'confirmed_operation' }, operationId)
 }
 
@@ -152,8 +154,10 @@ async function executeDelivery(delivery: Delivery, payload: Payload, accountReso
     confirmationStatus: operationId ? 'confirmed' : 'not_required',
     ...messageMetadata(payload, source),
   }
+  let bridgeCompleted = false
   try {
     const result = await runSendBridge({ ...payload, senderUserId: agent.createdByUserId, senderAgentAppId: agent.id })
+    bridgeCompleted = true
     if (operationId) await markAgentOperationExecutedLocal(operationId)
     const messageId = typeof result === 'object' && result && 'messageId' in result ? String(result.messageId) : undefined
     await auditAgentSuccessLocal(ctx, agent, {
@@ -166,10 +170,17 @@ async function executeDelivery(delivery: Delivery, payload: Payload, accountReso
     return { ok: true as const, result, ...(operationId ? { operationId } : {}), accountResolution }
   } catch (error) {
     const errorSummary = getUnknownErrorMessage(error)
+    let failure = error
     if (operationId) {
-      await markOutgoingMessageOperationFailedLocal(operationId, errorSummary)
+      // A persistence or audit failure after SMTP acceptance must not undo delivery.
+      if (!bridgeCompleted) await markOutgoingMessageOperationFailedLocal(operationId, errorSummary)
+      const details = getErrorDetails(error)
+      failure = createHttpError(getErrorStatus(error), errorSummary, getErrorCode(error), {
+        ...(details && typeof details === 'object' ? details : {}),
+        operationId, retryable: false,
+      })
       // MCP reports confirmed-operation failures through its tool error handler.
-      if (channel === 'mcp') throw error
+      if (channel === 'mcp') throw failure
     }
     await writeAuditLog(ctx, {
       actorType: 'agent',
@@ -183,6 +194,6 @@ async function executeDelivery(delivery: Delivery, payload: Payload, accountReso
       errorSummary,
       metadata: { agentAppId: agent.id, credentialId: agent.credentialId, ...metadata },
     })
-    throw error
+    throw failure
   }
 }
