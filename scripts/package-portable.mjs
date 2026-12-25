@@ -57,16 +57,9 @@ fs.rmSync(path.join(OUT_DIR, zipName), { force: true })
 // ---------- 1. Dependency closure from package-lock.json ----------
 const lock = JSON.parse(fs.readFileSync(path.join(SRC, 'package-lock.json'), 'utf8')).packages
 
-const FRONT_ONLY = new Set([
-  'vue', 'vue-router', 'reka-ui', '@radix-icons/vue',
-  '@tiptap/extension-link', '@tiptap/extension-text-align', '@tiptap/extension-text-style',
-  '@tiptap/extension-underline', '@tiptap/starter-kit', '@tiptap/vue-3',
-  '@vueuse/core', 'class-variance-authority', 'tailwindcss-animate', 'dompurify',
-])
-const rootDeps = Object.fromEntries(Object.entries(pkgJson.dependencies || {}).filter(([k]) => !FRONT_ONLY.has(k)))
-// Bridge TS scripts run through tsx at runtime, which transpiles via esbuild.
-rootDeps.tsx = pkgJson.devDependencies?.tsx || '*'
-rootDeps.esbuild = lock['node_modules/esbuild']?.version || pkgJson.devDependencies?.esbuild || '*'
+// Prisma CLI builds the template DB here. The portable launcher applies SQL itself.
+// Following tsx's dependencies and optional dependencies includes the native esbuild package.
+const rootDeps = Object.keys(pkgJson.dependencies).filter((name) => name !== 'prisma')
 
 function resolvePkg(fromPkg, name) {
   let cur = fromPkg
@@ -82,7 +75,7 @@ function resolvePkg(fromPkg, name) {
 }
 
 const seen = new Set()
-const stack = Object.keys(rootDeps).map((k) => 'node_modules/' + k)
+const stack = rootDeps.map((name) => 'node_modules/' + name)
 while (stack.length) {
   const p = stack.pop()
   if (seen.has(p) || !lock[p]) continue

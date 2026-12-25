@@ -474,6 +474,32 @@ your-mail-agent mcp-config --format claude       # 导出 MCP 配置
 | **内容与附件安全** | 前后端双重 HTML 消毒、Shadow DOM 隔离渲染、IMAP 两阶段大小预检、附件扫描（本地规则 + 可选 ClamAV） |
 | **Agent 权限护栏** | 最小权限显式授权、写操作人工确认队列、不可信邮件正文安全提示与完整操作审计日志 |
 
+### 生产镜像与依赖验收
+
+[`Dockerfile`](Dockerfile) 的 `build` 阶段安装完整依赖，编译 API 和 Web。Vue、Tiptap 等前端库随 Web 静态产物交付。`production-deps` 阶段独立执行 `npm ci --omit=dev --ignore-scripts`，再显式生成 Prisma Client 并准备原生引擎。`runner` 只从这个阶段复制 `node_modules`。
+
+运行时需保留 `tsx`，API 会用它执行 `scripts/koa-*-bridge.ts`。数据库访问依赖 `@prisma/client` 和生成的客户端。容器启动时以 `node` 用户先执行 `npm run db:migrate:deploy`，成功后才执行 `npm run start`，因此镜像还需包含本地 `prisma` CLI、迁移引擎、Schema 和迁移目录。运行时 npm 使用离线模式。
+
+依赖在生产和开发分组间移动后，先用 `npm install --package-lock-only --offline --ignore-scripts --no-audit --no-fund` 同步锁文件，复核根依赖分组和传递依赖的 `dev` 标记，排除无关版本变动。然后在仓库根目录用 Node.js 22 和支持 BuildKit 的 Docker 复现 [CI](.github/workflows/ci.yml) 检查。
+
+```sh
+npm ci
+npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org
+npm audit --include=dev --package-lock-only --audit-level=high --registry=https://registry.npmjs.org
+
+RUNNER_IMAGE=koi-mail:verify
+docker build --target runner --tag "$RUNNER_IMAGE" .
+bash scripts/verify-docker-production-deps.sh "$RUNNER_IMAGE"
+bash scripts/verify-docker-production-runtime.sh "$RUNNER_IMAGE"
+bash scripts/verify-docker-attachments.sh
+```
+
+两次审计分别覆盖生产依赖和完整锁文件，后者包括打入浏览器产物的前端库。任一审计发现 high 或 critical 漏洞都会阻断 CI。另见 [keygrip 维护与替换计划](SECURITY.md#keygrip)。
+
+验收时记录镜像 ID 和各项退出状态。对同一镜像核对已安装的生产依赖，确认构建和测试工具未混入。用隔离的测试数据验证迁移成功、服务就绪、收发信成功，以及发送失败后重试成功。另核对各构建阶段的附件隔离。
+
+**本次分层调整的验证进度**：已核对 Dockerfile 和 CI 配置。锁文件仍将 `tsx` 和 `prisma` 列为开发依赖，待同步。尚未运行审计、镜像构建和上述验收。
+
 ### Nginx 反向代理与数据备份
 
 - **Nginx 模板**：参见 [`deploy/nginx/koi-mail.conf`](deploy/nginx/koi-mail.conf)。关键项：`client_max_body_size 280m;`、`proxy_request_buffering off;`、透传 `Host` / `X-Forwarded-*` / `Upgrade`，并在 `.env` 中设置 `TRUST_PROXY="true"`。

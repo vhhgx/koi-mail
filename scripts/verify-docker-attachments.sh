@@ -18,22 +18,24 @@ git ls-files -z | tar -cf - --no-recursion --null -T - | tar -xf - -C "$context"
   done
 )
 
-# Mount the filtered context and all three stage filesystems in a disposable test stage.
+# Mount the filtered context and every stage filesystem in a disposable test stage.
 {
   cat "$context/Dockerfile"
   cat <<'DOCKERFILE'
 
 FROM node:22-bookworm-slim AS verify-attachments
 RUN --mount=type=bind,target=/context \
+    --mount=type=bind,from=base,target=/base \
     --mount=type=bind,from=deps,target=/deps \
     --mount=type=bind,from=build,target=/build \
+    --mount=type=bind,from=production-deps,target=/production-deps \
     --mount=type=bind,from=runner,target=/runner \
     set -eu; \
     test -f /context/prisma/schema.prisma; \
     test -f /runner/app/prisma/schema.prisma; \
     test -f /runner/app/prisma/migrations/migration_lock.toml; \
     test -z "$(find /runner/app/prisma -mindepth 1 -maxdepth 1 ! -name schema.prisma ! -name migrations -print)"; \
-    leaks=$(find /context /deps /build /runner -name mail-attachment-probe.bin -print); \
+    leaks=$(find /context /base /deps /build /production-deps /runner -name mail-attachment-probe.bin -print); \
     if [ -n "$leaks" ]; then echo "$leaks" >&2; exit 1; fi
 DOCKERFILE
 } | docker build --progress=plain -f - "$context"
