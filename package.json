@@ -91,19 +91,19 @@
     "koa-static": "^5.0.0",
     "mailparser": "^3.9.12",
     "multer": "^2.2.0",
-    "nodemailer": "^9.0.1",
+    "nodemailer": "^10.6.11",
     "prisma": "^6.11.1",
     "sanitize-html": "^2.18.2",
     "tsx": "^4.16.5"
   },
   "devDependencies": {
     "@radix-icons/vue": "^1.0.0",
-    "@tiptap/extension-link": "^3.27.1",
-    "@tiptap/extension-text-align": "^3.27.1",
-    "@tiptap/extension-text-style": "^3.27.1",
-    "@tiptap/extension-underline": "^3.27.1",
-    "@tiptap/starter-kit": "^3.27.1",
-    "@tiptap/vue-3": "^3.27.1",
+    "@tiptap/extension-link": "^3.35.3",
+    "@tiptap/extension-text-align": "^3.35.3",
+    "@tiptap/extension-text-style": "^3.35.3",
+    "@tiptap/extension-underline": "^3.35.3",
+    "@tiptap/starter-kit": "^3.35.3",
+    "@tiptap/vue-3": "^3.35.3",
     "@types/dompurify": "^3.0.5",
     "@types/koa": "^3.0.3",
     "@types/koa__cors": "^5.0.1",
@@ -140,9 +140,13 @@
   },
   "overrides": {
     "@prisma/config": {
-      "deepmerge-ts": "8.0.2"
+      "deepmerge-ts": "8.0.2",
+      "effect": "3.22.6"
     },
     "brace-expansion": "^2.1.2",
-    "defu": "^6.1.7"
+    "defu": "^6.1.7",
+    "googleapis-common": {
+      "gaxios": "7.3.1"
+    }
   }
 }

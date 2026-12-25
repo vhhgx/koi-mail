@@ -26,7 +26,7 @@ Before exposing a Koi Mail instance to the internet:
 ## keygrip
 
 The production dependency chain in [package-lock.json](package-lock.json) is
-`koa@3.2.1 → cookies@0.9.1 → keygrip@1.1.0`. The lockfile marks `keygrip` as
+`koa@3.3.1 → cookies@0.9.2 → keygrip@1.1.0`. The lockfile marks `keygrip` as
 unsupported. This flags a maintenance risk. The deprecation notice alone
 does not establish a vulnerability.
 

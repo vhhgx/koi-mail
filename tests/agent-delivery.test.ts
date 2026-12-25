@@ -1,13 +1,15 @@
 import type Koa from 'koa'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { executeConfirmedMessage } from '../apps/api/src/modules/agents/delivery'
+import { executeConfirmedMessage, sendAgentMessage } from '../apps/api/src/modules/agents/delivery'
 
 const db = vi.hoisted(() => ({
   account: { findUnique: vi.fn() },
   agentApp: { findUnique: vi.fn() },
   agentMailboxPermission: { findFirst: vi.fn() },
   systemSetting: { findMany: vi.fn() },
-  agentOperation: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+  agentOperation: { create: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+  mailAttachment: { findMany: vi.fn() },
+  sentMessage: { findMany: vi.fn() },
   auditLog: { create: vi.fn() },
 }))
 const send = vi.hoisted(() => vi.fn())
@@ -42,6 +44,53 @@ beforeEach(() => {
   db.agentOperation.update.mockResolvedValue({})
   db.agentOperation.updateMany.mockResolvedValue({ count: 1 })
   db.auditLog.create.mockResolvedValue({})
+})
+
+describe.each(['agent', 'mcp'] as const)('%s messages without a body', channel => {
+  const delivery = { ctx, agent, channel }
+  const message = { accountId: payload.accountId, to: payload.to, subject: 'Files' }
+  const file = { filename: 'note.txt', contentType: 'text/plain', size: 2 }
+
+  beforeEach(() => {
+    db.sentMessage.findMany.mockResolvedValue([])
+    db.agentOperation.create.mockImplementation(async ({ data }) => ({ id: 'pending', ...data }))
+  })
+
+  it('loads the uploaded attachment for confirmation', async () => {
+    db.mailAttachment.findMany.mockResolvedValue([
+      { ...file, id: 'upload', content: Buffer.from('hi'), scanStatus: 'clean' },
+    ])
+    const result = await sendAgentMessage(delivery, { ...message, draftAttachmentIds: [' upload ', 'upload'] })
+    expect(db.mailAttachment.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { accountId: message.accountId, source: 'draft', id: { in: ['upload'] } },
+    }))
+    expect(result).toMatchObject({
+      requiresConfirmation: true,
+      operation: { payload: { attachments: [{ ...file, contentBase64: 'aGk=' }] } },
+    })
+  })
+
+  it('accepts an inline attachment without looking up uploads', async () => {
+    const attachment = { ...file, contentBase64: 'aGk=' }
+    const result = await sendAgentMessage(delivery, { ...message, attachments: [attachment] })
+    expect(result).toMatchObject({
+      requiresConfirmation: true,
+      operation: { payload: { attachments: [attachment] } },
+    })
+    expect(db.mailAttachment.findMany).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ draftAttachmentIds: ['missing'] }, 'ATTACHMENT_REFERENCE_INVALID'],
+    [{ draftAttachmentIds: 'upload' }, 'ATTACHMENT_IDS_INVALID'],
+    [{ draftAttachmentIds: ['  ', null, 42] }, 'MESSAGE_BODY_REQUIRED'],
+    [{}, 'MESSAGE_BODY_REQUIRED'],
+  ] as const)('rejects %j with %s before confirmation', async (fields, code) => {
+    db.mailAttachment.findMany.mockResolvedValue([])
+    await expect(sendAgentMessage(delivery, { ...message, ...fields })).rejects.toMatchObject({ data: { code } })
+    expect(db.agentOperation.create).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
 })
 
 it.each(['agent', 'mcp'] as const)('sends the approved payload with the original %s identity', async channel => {
