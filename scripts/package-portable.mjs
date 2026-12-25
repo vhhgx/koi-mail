@@ -15,7 +15,11 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { spawnSync } from 'node:child_process'
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -28,6 +32,10 @@ const OUT_DIR = path.resolve(process.env.PORTABLE_OUT_DIR || path.join(SRC, 'rel
 const platformLabel = TARGET_PLATFORM === 'win32' ? 'Windows' : TARGET_PLATFORM === 'darwin' ? 'macOS' : 'Linux'
 const slug = `${platformLabel}-${TARGET_ARCH}`
 const zipName = `KoiMail-${slug}.zip`
+// The packaging process also supplies the runtime shipped to users.
+if (typeof process.getBuiltinModule?.('node:sqlite')?.backup !== 'function') {
+  throw new Error('便携版数据库备份需要内置 node:sqlite.backup，请使用 Node 22.16+ 或 Node 24+ 打包')
+}
 const BUILD_DIR = fs.mkdtempSync(path.join(os.tmpdir(), `koi-portable-${slug}-`))
 const STAGE = path.join(BUILD_DIR, 'KoiMail')
 const APP = path.join(STAGE, 'app')
@@ -170,6 +178,7 @@ for (const f of fs.readdirSync(path.join(SRC, 'scripts'))) {
 }
 fs.mkdirSync(path.join(APP, 'prisma'), { recursive: true })
 fs.copyFileSync(path.join(SRC, 'prisma/schema.prisma'), path.join(APP, 'prisma/schema.prisma'))
+fs.cpSync(path.join(SRC, 'prisma/migrations'), path.join(APP, 'prisma/migrations'), { recursive: true })
 
 fs.writeFileSync(
   path.join(APP, 'package.json'),
@@ -213,6 +222,104 @@ fs.copyFileSync(fs.realpathSync(process.execPath), nodeBinaryDst)
 if (TARGET_PLATFORM !== 'win32') fs.chmodSync(nodeBinaryDst, 0o755)
 
 // ---------- 5. Launcher & startup scripts ----------
+// Embedded verbatim in launcher.mjs. Only built-ins and the packaged Prisma files are available there.
+async function upgradePortableDatabase(appDir, dbPath) {
+  const { DatabaseSync, backup } = await import('node:sqlite')
+  const { createHash, randomUUID } = await import('node:crypto')
+  const template = new DatabaseSync(path.join(appDir, 'prisma-template/koi.db'), { readOnly: true })
+  const db = new DatabaseSync(dbPath)
+  let backupPath
+  let phase = '检查迁移记录'
+
+  async function snapshot() {
+    // The writer lock excludes concurrent changes. A separate reader includes committed WAL pages.
+    const destination = dbPath + '.before-upgrade-' + randomUUID() + '.db'
+    const partial = destination + '.partial'
+    const reader = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      fs.writeFileSync(partial, '', { flag: 'wx', mode: 0o600 })
+      try {
+        await backup(reader, partial)
+        fs.renameSync(partial, destination)
+      } catch (error) {
+        fs.rmSync(partial, { force: true })
+        throw error
+      }
+      backupPath = destination
+      console.log('[upgrade] 升级前数据库备份：' + backupPath)
+    } finally {
+      reader.close()
+    }
+  }
+
+  function checkSchema() {
+    const objects = "SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'"
+    const actual = new Map(db.prepare(objects).all().map(row => [row.name, row.sql.replaceAll('\r\n', '\n')]))
+    for (const row of template.prepare(objects).all()) {
+      if (actual.get(row.name) !== row.sql.replaceAll('\r\n', '\n')) {
+        throw new Error('数据库结构与模板不一致：' + row.type + ' ' + row.name)
+      }
+    }
+  }
+
+  try {
+    // Table rebuilds require foreign_keys=OFF before BEGIN. Validate all references before COMMIT.
+    db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE')
+    const history = 'SELECT migration_name, checksum, finished_at FROM _prisma_migrations WHERE rolled_back_at IS NULL ORDER BY migration_name'
+    const target = template.prepare(history).all()
+    const applied = db.prepare(history).all()
+    if (!target.length || !applied.length) throw new Error('缺少有效的 Prisma 迁移记录')
+    if (applied.length > target.length) throw new Error('数据库版本高于便携包，请使用更新的版本')
+    const pending = []
+    for (const [index, migration] of target.entries()) {
+      const name = migration.migration_name
+      const sql = fs.readFileSync(path.join(appDir, 'prisma/migrations', name, 'migration.sql'), 'utf8')
+      const lf = sql.replaceAll('\r\n', '\n')
+      const hashes = [lf, lf.replaceAll('\n', '\r\n')].map(text => createHash('sha256').update(text).digest('hex'))
+      if (!migration.finished_at || !hashes.includes(migration.checksum)) throw new Error('迁移文件校验失败：' + name)
+      if (index >= applied.length) {
+        pending.push({ name, sql, checksum: migration.checksum })
+        continue
+      }
+      const row = applied[index]
+      if (!row.finished_at || row.migration_name !== name || !hashes.includes(row.checksum)) {
+        throw new Error('迁移记录缺失、未完成或已修改：' + name)
+      }
+    }
+
+    if (pending.length) {
+      phase = '备份数据库'
+      await snapshot()
+      const record = db.prepare(`INSERT INTO _prisma_migrations
+        (id, checksum, migration_name, started_at, finished_at, applied_steps_count)
+        VALUES (?, ?, ?, ?, ?, 1)`)
+      for (const { name, sql, checksum } of pending) {
+        phase = name
+        const started = Date.now()
+        db.exec(sql)
+        record.run(randomUUID(), checksum, name, started, Date.now())
+      }
+      phase = '校验升级结果'
+      if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('外键校验失败')
+      if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') throw new Error('SQLite 完整性校验失败')
+    }
+    checkSchema()
+    db.exec('COMMIT')
+    if (pending.length) console.log('[upgrade] 已完成 ' + pending.length + ' 项数据库迁移')
+  } catch (error) {
+    if (db.isTransaction) {
+      if (!backupPath && phase === '检查迁移记录') {
+        await snapshot().catch(err => console.error('[upgrade] 无法备份：' + err.message))
+      }
+      db.exec('ROLLBACK')
+    }
+    throw new Error(phase + '失败：' + error.message + (backupPath ? '。可恢复备份：' + backupPath : '。未完成备份，请保留原库'))
+  } finally {
+    db.close()
+    template.close()
+  }
+}
+
 const launcherMjs = `import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -291,9 +398,17 @@ const LOCAL_URL = \`http://127.0.0.1:\${port}\`
 const LAN_URL = \`http://\${lanIp}:\${port}\`
 
 const dbPath = path.join(DATA_DIR, 'koi.db')
-if (!fs.existsSync(dbPath)) {
-  fs.writeFileSync(dbPath, fs.readFileSync(path.join(APP_DIR, 'prisma-template', 'koi.db')))
-  console.log('[init] 已初始化数据库文件')
+${upgradePortableDatabase.toString()}
+try {
+  if (!fs.existsSync(dbPath)) {
+    fs.copyFileSync(path.join(APP_DIR, 'prisma-template', 'koi.db'), dbPath, fs.constants.COPYFILE_EXCL)
+    console.log('[init] 已初始化数据库文件')
+  }
+  await upgradePortableDatabase(APP_DIR, dbPath)
+} catch (error) {
+  console.error('[upgrade] 数据库检查或升级失败，未启动服务：' + error.message)
+  console.error('[upgrade] 请停止其他实例，保留整个数据目录并检查磁盘空间和版本。恢复步骤见 README-使用说明.txt。')
+  process.exit(1)
 }
 
 const attachmentsDir = path.join(DATA_DIR, 'attachments')
@@ -434,6 +549,8 @@ ${
 ----------------
 - 所有数据（数据库、附件、加密密钥配置）都在解压目录的 data 文件夹里。
 - 备份：停止服务后复制整个 data 文件夹即可。
+- 升级：先停止旧版并备份整个 data，再将该目录复制到新版目录。启动器会在迁移前保存含已提交 WAL 数据的 koi.db.before-upgrade-*.db，需预留足够磁盘空间。
+- 升级失败时服务不会启动。请先保留整个目录，排查窗口中的错误。若需恢复，停止所有实例，在 data 副本中移走 koi.db 及其 -wal、-shm、-journal 文件，将窗口提示的成功备份复制为 koi.db，保留对应的 config.json 和 attachments，再用原版本启动。
 - 卸载：关闭运行窗口后删除整个解压文件夹即可，不会在系统目录留下服务。
 - 注意：MAIL_SECRET 保存在 data/config.json，丢失后已加密的邮箱密码无法恢复，请随 data 一起备份。
 
@@ -445,7 +562,190 @@ ${
 
 fs.writeFileSync(path.join(STAGE, 'README-使用说明.txt'), '﻿' + readme, 'utf8')
 
-// ---------- 6. Create zip ----------
+// ---------- 6. Verify portable upgrades ----------
+// Exercise the staged runtime and launcher before publishing the archive. All
+// fixtures live beside KoiMail/ so they cannot end up in the portable package.
+async function verifyPortableUpgrade(tmp, appDir, runtimeNode) {
+  const { DatabaseSync } = await import('node:sqlite')
+  const dataDir = path.join(tmp, 'fresh')
+  const setupToken = randomBytes(32).toString('base64url')
+  const listener = createServer()
+  listener.listen(0, '127.0.0.1')
+  await once(listener, 'listening')
+  const { port } = listener.address()
+  await new Promise(resolve => listener.close(resolve))
+  const baseUrl = 'http://127.0.0.1:' + port
+  const env = {
+    ...process.env, PORT: String(port), KOI_NO_OPEN: '1', KOI_LAN_IP: '127.0.0.1',
+    KOI_SETUP_TOKEN: setupToken, MAIL_SECRET: '', NO_PROXY: '*', no_proxy: '*',
+  }
+
+  async function withLauncher(dir, check) {
+    const child = spawn(runtimeNode, ['launcher.mjs'], {
+      cwd: appDir, env: { ...env, KOI_DATA_DIR: dir }, stdio: ['ignore', 'ignore', 'inherit'],
+    })
+    await once(child, 'spawn')
+    try {
+      const deadline = Date.now() + 90000
+      while (Date.now() < deadline) {
+        if (child.exitCode !== null || child.signalCode) throw new Error('升级验证启动器提前退出')
+        const health = await fetch(baseUrl + '/api/health', { signal: AbortSignal.timeout(1500) }).catch(() => null)
+        if (health && health.status < 500) return await check()
+        await new Promise(resolve => setTimeout(resolve, 250))
+      }
+      throw new Error('升级验证服务未在 90 秒内就绪')
+    } finally {
+      if (child.exitCode === null && !child.signalCode) {
+        const exited = once(child, 'exit')
+        child.kill('SIGKILL')
+        await exited
+      }
+    }
+  }
+
+  const cookie = await withLauncher(dataDir, async () => {
+    const initial = await fetch(baseUrl + '/api/setup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-koi-action': 'true' },
+      body: JSON.stringify({ setupToken, email: 'first@example.test', password: randomBytes(24).toString('hex') + 'Z!7a' }),
+    })
+    assert.ok(initial.ok && initial.headers.has('set-cookie'), '升级验证未能创建初始会话')
+    return initial.headers.get('set-cookie').split(';')[0]
+  })
+  const cfg = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'))
+  const migrationDir = path.join(appDir, 'prisma/migrations')
+  const versions = fs.readdirSync(migrationDir).filter(name => /^\d+_/.test(name)).sort()
+  const orbit = versions.indexOf('20261217000000_orbit_connect')
+  assert.ok(orbit > 0 && versions.length > orbit + 1)
+  const token = 'koi_connect_' + randomBytes(32).toString('base64url')
+
+  function createOldData(count) {
+    const dir = fs.mkdtempSync(path.join(tmp, 'old-'))
+    fs.copyFileSync(path.join(dataDir, 'config.json'), path.join(dir, 'config.json'))
+    fs.mkdirSync(path.join(dir, 'attachments'))
+    fs.writeFileSync(path.join(dir, 'attachments/legacy.txt'), 'hello')
+    const db = new DatabaseSync(path.join(dir, 'koi.db'))
+    try {
+      db.exec('PRAGMA journal_mode=WAL')
+      for (const name of versions.slice(0, count)) {
+        db.exec(fs.readFileSync(path.join(migrationDir, name, 'migration.sql'), 'utf8'))
+      }
+      // Reuse the real Prisma ledger format and the session issued by setup.
+      db.prepare('ATTACH DATABASE ? AS fresh').run(path.join(dataDir, 'koi.db'))
+      db.exec(db.prepare("SELECT sql FROM fresh.sqlite_schema WHERE name='_prisma_migrations'").get().sql)
+      db.prepare('INSERT INTO main._prisma_migrations SELECT * FROM fresh._prisma_migrations WHERE migration_name <= ?')
+        .run(versions[count - 1])
+      db.exec(`
+        INSERT INTO main.User SELECT * FROM fresh.User;
+        INSERT INTO main.Session SELECT * FROM fresh.Session;
+        DETACH DATABASE fresh;
+        INSERT INTO Account (id,email,provider,ownerUserId,syncEnabled,idleEnabled,updatedAt)
+          SELECT 'box','legacy@example.test','imap',id,0,0,CURRENT_TIMESTAMP FROM User;
+        INSERT INTO UserMailboxPermission (id,userId,accountId,canRead,canWrite,updatedAt)
+          SELECT 'grant',id,'box',1,0,CURRENT_TIMESTAMP FROM User;
+        INSERT INTO Email (id,accountId,messageId,uid,subject,fromAddress,"to",date,hasAttachment,updatedAt)
+          VALUES ('mail','box','legacy',1,'升级前邮件','sender@example.test','legacy@example.test',CURRENT_TIMESTAMP,1,CURRENT_TIMESTAMP);
+        INSERT INTO MailAttachment (id,accountId,emailId,filename,contentType,size,contentPath,scanStatus)
+          VALUES ('file','box','mail','legacy.txt','text/plain',5,'legacy.txt','clean');
+        INSERT INTO MailTask (id,userId,title,sourceEmailId,updatedAt)
+          SELECT 'task',id,'历史待办','mail',CURRENT_TIMESTAMP FROM User;
+      `)
+      if (count > orbit) {
+        db.exec("INSERT INTO ConnectChange (userId,taskId) SELECT userId,id FROM MailTask")
+        db.prepare(`INSERT INTO ConnectKey (id,userId,label,tokenHash,expiresAt)
+          SELECT 'key',id,'旧授权',?,? FROM User`)
+          .run(createHash('sha256').update(token).digest('hex'), Date.now() + 3600000)
+      }
+    } finally {
+      db.close()
+    }
+    return dir
+  }
+
+  function backups(dir) {
+    return fs.readdirSync(dir).filter(name => name.startsWith('koi.db.before-upgrade-') && name.endsWith('.db'))
+  }
+
+  async function request(route, options = { headers: { cookie } }) {
+    const response = await fetch(baseUrl + route, options)
+    assert.ok(response.ok, route + ' 请求失败，状态码 ' + response.status)
+    return response.headers.get('content-type')?.includes('application/json') ? response.json() : response.text()
+  }
+
+  for (const count of [orbit, versions.length - 1]) {
+    const dir = createOldData(count)
+    let bearer = token
+    const changes = () => request('/api/connect/v1/changes', {
+      headers: { authorization: 'Bearer ' + bearer },
+    })
+    const sync = await withLauncher(dir, async () => {
+      assert.equal((await request('/api/emails/mail')).email.subject, '升级前邮件')
+      assert.equal(await request('/api/attachments/file'), 'hello')
+      if (count === orbit) {
+        const key = await request('/api/connect/keys', {
+          method: 'POST',
+          headers: { cookie, 'content-type': 'application/json', 'x-koi-action': 'true' },
+          body: JSON.stringify({ label: '升级后授权' }),
+        })
+        bearer = key.token
+      }
+      return changes()
+    })
+    assert.deepEqual(sync.permissions, ['todos:read'])
+    assert.deepEqual(sync.changes.map(item => [item.data.title, item.data.sourceUrl]), [['历史待办', '/?emailId=mail']])
+    assert.deepEqual((await withLauncher(dir, changes)).changes, sync.changes)
+    assert.equal(backups(dir).length, 1)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')).mailSecret, cfg.mailSecret)
+    const upgraded = new DatabaseSync(path.join(dir, 'koi.db'))
+    try {
+      assert.equal(upgraded.prepare('SELECT count(*) AS n FROM _prisma_migrations WHERE finished_at IS NOT NULL').get().n, versions.length)
+      upgraded.exec('SELECT pendingRecipientsJson FROM SentMessage LIMIT 0; SELECT recipientResultJson FROM SentMessageAttempt LIMIT 0')
+      const grant = upgraded.prepare("SELECT canRead,canWrite FROM UserMailboxPermission WHERE id='grant'").get()
+      assert.deepEqual([grant.canRead, grant.canWrite], [1, 0])
+    } finally {
+      upgraded.close()
+    }
+    console.log('[verify] 旧库升级及重启通过：', versions[count - 1])
+  }
+
+  // Make Orbit fail after its first CREATE TABLE. Keep a committed change in the WAL.
+  const broken = createOldData(orbit)
+  const original = new DatabaseSync(path.join(broken, 'koi.db'))
+  try {
+    original.exec("CREATE TABLE ConnectKey (id TEXT); UPDATE MailTask SET title='WAL 待办'")
+    const failure = spawnSync(runtimeNode, ['launcher.mjs'], {
+      cwd: appDir, env: { ...env, KOI_DATA_DIR: broken }, encoding: 'utf8', timeout: 15000,
+    })
+    assert.equal(failure.status, 1)
+    assert.match(failure.stderr, /20261217000000_orbit_connect/)
+    const files = backups(broken)
+    assert.equal(files.length, 1)
+    assert.ok(failure.stderr.includes(files[0]))
+    const saved = new DatabaseSync(path.join(broken, files[0]), { readOnly: true })
+    try {
+      for (const db of [original, saved]) {
+        assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok')
+        assert.equal(db.prepare('SELECT title FROM MailTask').get().title, 'WAL 待办')
+        assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='ConnectInstance'").get(), undefined)
+        assert.equal(db.prepare('SELECT count(*) AS n FROM _prisma_migrations').get().n, orbit)
+      }
+    } finally {
+      saved.close()
+    }
+  } finally {
+    original.close()
+  }
+  console.log('[verify] 迁移失败已回滚，原库和 WAL 备份完整')
+}
+
+const upgradeFixtures = fs.mkdtempSync(path.join(BUILD_DIR, 'upgrade-'))
+try {
+  await verifyPortableUpgrade(upgradeFixtures, APP, nodeBinaryDst)
+} finally {
+  fs.rmSync(upgradeFixtures, { recursive: true, force: true })
+}
+
+// ---------- 7. Create zip ----------
 const zipPath = path.join(OUT_DIR, zipName)
 if (TARGET_PLATFORM === 'darwin') {
   const r = spawnSync('ditto', ['-c', '-k', '--keepParent', STAGE, zipPath], { encoding: 'utf8' })
