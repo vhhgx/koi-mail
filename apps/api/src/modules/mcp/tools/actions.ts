@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client'
 import type Koa from 'koa'
 import {
   applyBatchEmailOperationLocal,
@@ -16,13 +17,36 @@ import { auditAgentSuccessLocal } from '../../agents/audit.js'
 import { buildMcpConfirmationRequiredResponse } from '../confirmation.js'
 import { createHttpError, isPrismaNotFound } from '../../../shared/errors.js'
 import { labelsForMailboxFolder } from '../../emails/folder-labels.js'
-import { mapEmailRecord } from '../../emails/serializer.js'
+import { deserializeStringArray } from '../../../shared/request.js'
 import { markAgentOperationExecutedLocal } from '../../agents/confirmation.js'
 import { normalizeAgentEmailUpdatePayload } from '../../agents/message-validation.js'
 import { normalizeMcpOptionalString } from '../arguments.js'
 import { normalizeRequiredString } from '../../compose/fields.js'
 import { prisma } from '../../../../../../server/utils/prisma.js'
 import { type AgentIdentity } from '../../agents/types.js'
+
+// Write and delete permissions are independent of read access.
+const messageStateSelect = {
+  id: true,
+  folder: true,
+  isRead: true,
+  isNew: true,
+  isFlagged: true,
+  isDeleted: true,
+  labelsJson: true,
+} as const
+
+function mapMessageState(email: Prisma.EmailGetPayload<{ select: typeof messageStateSelect }>) {
+  return {
+    id: email.id,
+    folder: email.folder,
+    isRead: email.isRead,
+    isNew: email.isNew,
+    isFlagged: email.isFlagged,
+    isDeleted: email.isDeleted,
+    labels: deserializeStringArray(email.labelsJson),
+  }
+}
 
 export async function mcpMarkMessage(ctx: Koa.Context, agent: AgentIdentity, toolName: string, args: Record<string, unknown>) {
   const id = normalizeRequiredString(args.id, 'id', 80)
@@ -42,6 +66,7 @@ export async function mcpMarkMessage(ctx: Koa.Context, agent: AgentIdentity, too
   }
   const updated = await prisma.email.update({
     where: { id },
+    select: messageStateSelect,
     data: {
       ...(typeof body.isRead === 'boolean' ? { isRead: body.isRead } : {}),
       ...(typeof body.isRead === 'boolean' && body.isRead ? { isNew: false } : {}),
@@ -64,7 +89,7 @@ export async function mcpMarkMessage(ctx: Koa.Context, agent: AgentIdentity, too
     metadata: { remoteSync },
   })
 
-  return { message: mapEmailRecord(updated), remoteSync }
+  return { message: mapMessageState(updated), remoteSync }
 }
 
 export async function mcpDeleteMessage(ctx: Koa.Context, agent: AgentIdentity, args: Record<string, unknown>) {
@@ -85,6 +110,7 @@ export async function mcpDeleteMessage(ctx: Koa.Context, agent: AgentIdentity, a
 
   const updated = await prisma.email.update({
     where: { id, accountId, isDeleted: false },
+    select: messageStateSelect,
     data: { isDeleted: true, isNew: false },
   }).catch((error: unknown) => {
     if (isPrismaNotFound(error)) throw createHttpError(404, '邮件不存在', 'EMAIL_NOT_FOUND')
@@ -98,7 +124,7 @@ export async function mcpDeleteMessage(ctx: Koa.Context, agent: AgentIdentity, a
     accountId,
     metadata: { remoteSync },
   })
-  return { message: mapEmailRecord(updated), remoteSync }
+  return { message: mapMessageState(updated), remoteSync }
 }
 
 export async function mcpBatchMessages(ctx: Koa.Context, agent: AgentIdentity, args: Record<string, unknown>) {
