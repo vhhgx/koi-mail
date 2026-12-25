@@ -42,8 +42,17 @@ import type {
   TemplatesResponse,
 } from '~/types/mail'
 
+type DeliveryResult = {
+  scheduled?: boolean
+  messageId?: string
+  appendOnly?: boolean
+  partial?: boolean
+  warning?: string | null
+  remoteAppend?: { ok: boolean, folder?: string, error?: string, skipped?: boolean }
+}
+
 export type SentMessageFilters = {
-  status: 'all' | 'sent' | 'sent-local' | 'error'
+  status: 'all' | 'sent' | 'sent-local' | 'partial' | 'error'
   hasAttachment: 'all' | 'true' | 'false'
   hasPdf: 'all' | 'true' | 'false'
   q: string
@@ -418,7 +427,7 @@ export function useCompose() {
 
     isSending.value = true
     try {
-      const response = await $fetch<{ messageId?: string, remoteAppend?: { ok: boolean, folder?: string, error?: string, skipped?: boolean } }>('/api/send', {
+      const response = await $fetch<DeliveryResult>('/api/send', {
         method: 'POST',
         body: {
           accountId,
@@ -446,11 +455,13 @@ export function useCompose() {
             })),
         },
       })
-      operationNotice.value = (response as { scheduled?: boolean }).scheduled
-        ? '定时邮件已加入发送计划'
-        : response.remoteAppend?.ok
-          ? `邮件已发送并保存到 ${response.remoteAppend.folder ?? '已发送'}`
-          : `邮件已发送；本地已保存发送记录${response.remoteAppend?.error ? `（${response.remoteAppend.error}）` : ''}`
+      operationNotice.value = response.partial
+        ? response.warning || '部分发送失败，请在发送记录中仅重试被拒绝的收件人'
+        : response.scheduled
+          ? '定时邮件已加入发送计划'
+          : response.remoteAppend?.ok
+            ? `邮件已发送并保存到 ${response.remoteAppend.folder ?? '已发送'}`
+            : `邮件已发送；本地已保存发送记录${response.remoteAppend?.error ? `（${response.remoteAppend.error}）` : ''}`
       if (compose.value.draftId) {
         await $fetch(`/api/drafts/${compose.value.draftId}`, { method: 'DELETE' }).catch(() => undefined)
       }
@@ -495,23 +506,21 @@ export function useCompose() {
   async function retrySentMessage(message: SentMessageItem) {
     retryingSentMessageId.value = message.id
     try {
-      const response = await $fetch<{
-        message?: SentMessageItem
-        result?: { messageId?: string, appendOnly?: boolean, remoteAppend?: { ok: boolean, folder?: string, error?: string } }
-        messageId?: string
-        appendOnly?: boolean
-        remoteAppend?: { ok: boolean, folder?: string, error?: string }
-      }>(`/api/sent/${message.id}/retry`, {
+      const response = await $fetch<DeliveryResult & { result?: DeliveryResult }>(`/api/sent/${message.id}/retry`, {
         method: 'POST',
       })
       const result = response.result ?? response
-      operationNotice.value = result.appendOnly
-        ? result.remoteAppend?.ok
+      if (result.partial) {
+        operationNotice.value = result.warning || '仍有部分收件人被拒绝，请查看发送记录'
+      } else if (result.appendOnly) {
+        operationNotice.value = result.remoteAppend?.ok
           ? `已保存发送副本到 ${result.remoteAppend.folder ?? '已发送'}`
           : `发送副本仍仅保存在本地${result.remoteAppend?.error ? `（${result.remoteAppend.error}）` : ''}`
-        : result.remoteAppend?.ok
+      } else {
+        operationNotice.value = result.remoteAppend?.ok
           ? `邮件已重新发送并保存到 ${result.remoteAppend.folder ?? '已发送'}`
           : `邮件已重新发送；本地发送记录已更新${result.remoteAppend?.error ? `（${result.remoteAppend.error}）` : ''}`
+      }
       await refreshSentMessages()
     } catch (error) {
       operationNotice.value = `重试失败：${getErrorMessage(error)}`

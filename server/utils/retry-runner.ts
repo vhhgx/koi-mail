@@ -56,7 +56,7 @@ async function executeRetryJob(
   if (type === 'mail.send' || type === 'mail.appendSent') {
     if (!targetId) throw new Error('Retry job is missing sent message id')
     const result = await retrySentMessage(targetId, { jobType: type })
-    if (!result.ok) throw new Error(result.remoteAppend.error || '保存发送副本失败')
+    if (!result.ok) throw new Error(('warning' in result && result.warning) || result.remoteAppend.error || '保存发送副本失败')
     return result
   }
 

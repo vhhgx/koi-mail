@@ -154,6 +154,19 @@ it.each([
   expect(smtp).toHaveBeenCalledTimes(1)
 })
 
+it('reports partial SMTP acceptance and blocks replay of the full confirmed payload', async () => {
+  await confirm()
+  const payload = { accountId: account.id, to: 'to@example.org', cc: 'copy@example.org', subject: 'Confirmed', bodyText: 'Hello' }
+  await sql.agentOperation.update({ where: { id: 'operation' }, data: { payloadJson: JSON.stringify(payload) } })
+  smtp.mockResolvedValueOnce({ messageId: 'mixed', accepted: [payload.to], rejected: [payload.cc] })
+  expect(await submit('REST', false)).toMatchObject({
+    ok: false, partial: true, retryable: false, warning: expect.stringContaining(payload.cc),
+    result: { recipients: { accepted: [payload.to], rejected: [payload.cc] } },
+  })
+  expect((await submit('MCP', false, 'different-key')).error?.data).toMatchObject(conflict)
+  expect(smtp).toHaveBeenCalledTimes(1)
+})
+
 it('blocks replay after an ambiguous DATA timeout, even after expiry or a stale confirmation', async () => {
   await confirm()
   smtp.mockRejectedValueOnce(Object.assign(new Error('timeout'), { command: 'DATA', code: 'ETIMEDOUT' }))

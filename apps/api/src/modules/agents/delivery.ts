@@ -162,7 +162,21 @@ async function executeDelivery(delivery: Delivery, payload: Payload, accountReso
     const result = await runSendBridge({ ...payload, senderUserId: agent.createdByUserId, senderAgentAppId: agent.id })
     bridgeCompleted = true
     if (operationId) await markAgentOperationExecutedLocal(operationId)
-    const messageId = typeof result === 'object' && result && 'messageId' in result ? String(result.messageId) : undefined
+    const messageId = result.messageId
+    if (result.partial) {
+      // The operation is consumed. Replaying its confirmed payload would duplicate delivery.
+      await writeAuditLog(ctx, {
+        actorType: 'agent', actorId: agent.id, actorEmail: agent.name,
+        action: auditAction(delivery) + '.partial', status: 'partial',
+        targetType, targetId: operationId ?? source?.id ?? result.sentMessageId,
+        accountId: payload.accountId, errorSummary: result.warning,
+        metadata: { ...metadata, credentialId: agent.credentialId, sendResult: result },
+      })
+      return {
+        ok: false as const, partial: true as const, retryable: false, warning: result.warning,
+        result, ...(operationId ? { operationId } : {}), accountResolution,
+      }
+    }
     await auditAgentSuccessLocal(ctx, agent, {
       action: auditAction(delivery) + '.success',
       targetType,

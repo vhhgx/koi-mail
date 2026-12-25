@@ -1,5 +1,7 @@
 import type { Account, Prisma } from '@prisma/client'
 import type { SentMessageInfo } from 'nodemailer'
+import { randomUUID } from 'node:crypto'
+import { partialDeliveryWarning, smtpRecipients } from './smtp-recipients.js'
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
 import nodemailer from 'nodemailer'
@@ -993,7 +995,7 @@ export async function sendMail(input: {
   senderUserId?: string
   senderAgentAppId?: string
   followUpDelayMs?: number
-}, options: { sentMessageId?: string, queueManaged?: boolean } = {}) {
+}, options: { sentMessageId?: string, queueManaged?: boolean, pendingRecipients?: string[] } = {}) {
   const accountRecord = await prisma.account.findUniqueOrThrow({ where: { id: input.accountId } })
   assertCanSendMail(accountRecord)
   const startedAt = new Date()
@@ -1016,7 +1018,12 @@ export async function sendMail(input: {
     sentMessageId = created.id
   }
   let smtpStarted = false
-  let accepted: SentMessageInfo | undefined
+  const attempt = {
+    id: randomUUID(), accountId: account.id, startedAt,
+    mode: options.sentMessageId ? 'retry-send' : 'initial-send',
+  }
+  const submitted = options.pendingRecipients ?? [input.to, input.cc, input.bcc].join(',').split(/[,;]/)
+  let accepted: { info: SentMessageInfo, recipients: ReturnType<typeof smtpRecipients>, warning: string | null } | undefined
   try {
     const smtp = await createSmtpTransporter(accountRecord)
     account = smtp.account
@@ -1024,6 +1031,8 @@ export async function sendMail(input: {
 
     const message = {
       from: fromName ? { name: fromName, address: account.email } : account.email,
+      // Keep the visible To/Cc headers and Bcc privacy. Only RCPT TO changes on retry.
+      ...(options.pendingRecipients ? { envelope: { from: account.email, to: options.pendingRecipients } } : {}),
       to: deliveryInput.to,
       cc: deliveryInput.cc,
       bcc: deliveryInput.bcc,
@@ -1040,13 +1049,23 @@ export async function sendMail(input: {
     }
     smtpStarted = true
     const info = await smtp.transporter.sendMail(message)
-    accepted = info
+    const recipients = smtpRecipients(info, submitted)
+    if (!recipients.accepted.length && recipients.rejected.length) {
+      throw Object.assign(new Error('SMTP 拒绝了全部收件人'), recipients)
+    }
+    const warning = recipients.rejected.length ? partialDeliveryWarning(recipients.rejected) : null
+    accepted = { info, recipients, warning }
     const sentAt = new Date()
-    // Once accepted, a local failure must never enqueue a new SMTP submission.
+    // Commit the SMTP result and the next envelope together, before any IMAP work.
     await prisma.sentMessage.update({
       where: { id: sentMessageId },
       data: {
-        messageId: info.messageId, status: 'appending', deliveryStartedAt: sentAt, sentAt, error: null,
+        messageId: info.messageId, status: 'appending', deliveryStartedAt: sentAt, sentAt, error: warning,
+        pendingRecipientsJson: warning ? JSON.stringify(recipients.rejected) : null,
+        attempts: { create: {
+          ...attempt, status: warning ? 'partial' : 'success', error: warning, finishedAt: sentAt,
+          smtpResponse: getSmtpResponse(info), recipientResultJson: JSON.stringify(recipients),
+        } },
         ...(input.followUpDelayMs != null ? {
           followUpAt: new Date(sentAt.getTime() + input.followUpDelayMs), followUpStatus: 'pending',
         } : {}),
@@ -1058,14 +1077,21 @@ export async function sendMail(input: {
       error: error instanceof Error ? error.message : 'Failed to append sent message',
     }))
 
+    const deliveryError = [warning, appendResult.error].filter(Boolean).join(' ') || null
     await prisma.sentMessage.update({
       where: { id: sentMessageId },
-      data: { status: appendResult.ok ? 'sent' : 'sent-local', error: appendResult.error ?? null },
+      data: {
+        status: warning ? 'partial' : appendResult.ok ? 'sent' : 'sent-local',
+        error: deliveryError,
+        attempts: appendResult.ok ? undefined : { update: {
+          where: { id: attempt.id },
+          data: { status: warning ? 'partial' : 'sent-local', error: deliveryError },
+        } },
+      },
     })
-    if (options.sentMessageId && !options.queueManaged) {
+    if (!warning && options.sentMessageId && !options.queueManaged) {
       await markSentRetryJobSuccess(sentMessageId, 'mail.send').catch(() => undefined)
     }
-    let appendRetryJobId: string | null = null
     if (!appendResult.ok && sentMessageId) {
       const retryJob = await enqueueRetryJob({
         type: 'mail.appendSent',
@@ -1081,19 +1107,9 @@ export async function sendMail(input: {
         },
         lastError: appendResult.error,
       }).catch(() => undefined)
-      appendRetryJobId = retryJob?.id ?? null
-    }
-    if (sentMessageId) {
-      await createSentMessageAttempt({
-        sentMessageId,
-        accountId: account.id,
-        mode: options.sentMessageId ? 'retry-send' : 'initial-send',
-        status: appendResult.ok ? 'success' : 'sent-local',
-        error: appendResult.ok ? null : appendResult.error,
-        smtpResponse: getSmtpResponse(info),
-        startedAt,
-        finishedAt: new Date(),
-        retryJobId: appendRetryJobId,
+      if (retryJob) await prisma.sentMessageAttempt.update({
+        where: { id: attempt.id },
+        data: { retryJobId: retryJob.id },
       }).catch(() => undefined)
     }
 
@@ -1105,32 +1121,46 @@ export async function sendMail(input: {
       data: {
         accountId: account.id,
         mode: 'send',
-        status: 'success',
-        message: appendResult.ok
+        status: warning ? 'partial' : 'success',
+        message: warning ?? (appendResult.ok
           ? `Message sent and appended to ${appendResult.folder ?? 'Sent'}`
-          : `Message sent; sent copy is local only${appendResult.error ? `: ${appendResult.error}` : ''}`,
+          : `Message sent; sent copy is local only${appendResult.error ? `: ${appendResult.error}` : ''}`),
         startedAt,
         endedAt: new Date(),
       },
     }).catch(() => undefined)
 
-    return { ok: true, messageId: info.messageId, sentMessageId, remoteAppend: appendResult }
+    return { ok: !warning, partial: Boolean(warning), warning, recipients, messageId: info.messageId, sentMessageId, remoteAppend: appendResult }
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Send failed'
+    const reason = error instanceof Error ? error.message : 'Send failed'
     if (accepted) {
-      console.error('[mail-send] post-delivery persistence failed', sentMessageId, message)
-      await prisma.sentMessage.updateMany({
+      const { info, recipients, warning } = accepted
+      console.error('[mail-send] post-delivery persistence failed', sentMessageId, reason)
+      await prisma.sentMessage.update({
         where: { id: sentMessageId, status: { in: ['sending', 'appending'] } },
-        data: { status: 'sent-local', messageId: accepted.messageId, sentAt: new Date(), error: message },
+        data: {
+          status: warning ? 'partial' : 'sent-local', messageId: info.messageId, sentAt: new Date(),
+          error: [warning, reason].filter(Boolean).join(' '),
+          pendingRecipientsJson: warning ? JSON.stringify(recipients.rejected) : null,
+          attempts: { upsert: {
+            where: { id: attempt.id },
+            create: { ...attempt, status: warning ? 'partial' : 'sent-local', error: warning ?? reason,
+              recipientResultJson: JSON.stringify(recipients), smtpResponse: getSmtpResponse(info), finishedAt: new Date() },
+            update: { status: warning ? 'partial' : 'sent-local' },
+          } },
+        },
       }).catch(() => undefined)
       const saved = await prisma.sentMessage.findUnique({ where: { id: sentMessageId } }).catch(() => null)
       if (saved?.status === 'sent-local') {
         await enqueueRetryJob({ type: 'mail.appendSent', dedupeKey: 'mail.appendSent:' + sentMessageId,
-          accountId: account.id, targetId: sentMessageId, targetType: 'sentMessage', lastError: message }).catch(() => undefined)
+          accountId: account.id, targetId: sentMessageId, targetType: 'sentMessage', lastError: reason }).catch(() => undefined)
       }
-      return { ok: true, messageId: accepted.messageId, sentMessageId,
+      return { ok: !warning, partial: Boolean(warning), warning, recipients, messageId: info.messageId, sentMessageId,
         remoteAppend: { ok: saved?.status === 'sent', error: 'SMTP 已接收，本地记录需要核对' } }
     }
+    const recipients = smtpRecipients(error)
+    const rejected = recipients.rejected.length > 0
+    const message = rejected ? `SMTP 拒绝了本次全部收件人：${recipients.rejected.join('、')}` : reason
     const detail = error as { code?: string, command?: string, responseCode?: number }
     const uncertain = smtpStarted && !detail?.responseCode
       && (detail?.command === 'DATA' || ['ETIMEDOUT', 'ECONNRESET', 'ESOCKET', 'ECONNECTION', 'EPIPE'].includes(detail?.code || ''))
@@ -1138,7 +1168,14 @@ export async function sendMail(input: {
     const failedSentMessageId = sentMessageId
     await prisma.sentMessage.update({
       where: { id: sentMessageId },
-      data: { status: uncertain ? 'unknown' : 'error', error: message },
+      data: {
+        status: uncertain ? 'unknown' : options.pendingRecipients ? 'partial' : 'error',
+        error: options.pendingRecipients && !uncertain ? partialDeliveryWarning(options.pendingRecipients) + message : message,
+        attempts: { create: {
+          ...attempt, status: 'error', error: message, finishedAt: new Date(),
+          recipientResultJson: JSON.stringify(recipients),
+        } },
+      },
     })
     const retryJob = !uncertain && !options.queueManaged
       ? await enqueueRetryJob({
@@ -1156,18 +1193,10 @@ export async function sendMail(input: {
         lastError: message,
       }).catch(() => undefined)
       : null
-    await createSentMessageAttempt({
-      sentMessageId: failedSentMessageId,
-      accountId: account.id,
-      mode: options.sentMessageId ? 'retry-send' : 'initial-send',
-      status: 'error',
-      error: message,
-      smtpResponse: null,
-      startedAt,
-      finishedAt: new Date(),
-      retryJobId: retryJob?.id ?? null,
+    if (retryJob) await prisma.sentMessageAttempt.update({
+      where: { id: attempt.id }, data: { retryJobId: retryJob.id },
     }).catch(() => undefined)
-    await prisma.account.update({
+    if (!rejected) await prisma.account.update({
       where: { id: account.id },
       data: { status: 'error', lastError: message },
     }).catch(() => undefined)
@@ -1181,6 +1210,7 @@ export async function sendMail(input: {
         endedAt: new Date(),
       },
     }).catch(() => undefined)
+    if (rejected) throw createApiError(422, 'SMTP_RECIPIENTS_REJECTED', message, { sentMessageId, recipients })
     throw error
   }
 }
@@ -1194,8 +1224,12 @@ export async function recoverInterruptedDeliveries(now = new Date()) {
       data: { status: 'unknown', error: '投递中断，请先到原邮箱核对是否已发出' },
     }),
     prisma.sentMessage.updateMany({
-      where: { status: 'appending', deliveryStartedAt: stale },
+      where: { status: 'appending', deliveryStartedAt: stale, pendingRecipientsJson: null },
       data: { status: 'sent-local', error: '邮件已发出，请核对远端副本后再补存' },
+    }),
+    prisma.sentMessage.updateMany({
+      where: { status: 'appending', deliveryStartedAt: stale, pendingRecipientsJson: { not: null } },
+      data: { status: 'partial', error: '部分发送失败，保存副本中断，请核对远端副本' },
     }),
   ])
 }
@@ -1213,9 +1247,16 @@ export async function retrySentMessage(sentMessageId: string, options: {
     throw createApiError(400, 'SENT_MESSAGE_ALREADY_SENT', '该邮件已经发送成功')
   }
 
-  const appendOnly = message.status === 'sent-local' && Boolean(message.messageId)
+  const partial = message.status === 'partial'
+  const pending: unknown = message.pendingRecipientsJson ? JSON.parse(message.pendingRecipientsJson) : null
+  if ((partial || message.pendingRecipientsJson != null) && (!Array.isArray(pending) || !pending.length
+    || pending.some(value => typeof value !== 'string' || !value.trim()))) {
+    throw createApiError(409, 'SENT_RECIPIENTS_UNKNOWN', '无法确认被拒绝的收件人，请核对发送记录')
+  }
+  const pendingRecipients = Array.isArray(pending) ? pending as string[] : undefined
+  const appendOnly = (message.status === 'sent-local' || (partial && options.jobType === 'mail.appendSent')) && Boolean(message.messageId)
   const due = message.status === 'scheduled' && message.scheduledAt && message.scheduledAt <= new Date()
-  if ((options.scheduled ? !due : !appendOnly && message.status !== 'error')
+  if ((options.scheduled ? !due : !appendOnly && !partial && message.status !== 'error')
     || (options.jobType === 'mail.appendSent' && !appendOnly)) {
     throw createApiError(409, 'SENT_MESSAGE_NOT_RETRYABLE', '当前状态不可重试，请刷新发送记录')
   }
@@ -1248,7 +1289,7 @@ export async function retrySentMessage(sentMessageId: string, options: {
     references: normalizeMessageReferences(JSON.parse(message.referencesJson)),
   }
   const claim = await prisma.sentMessage.updateMany({
-    where: { id: message.id, status: message.status,
+    where: { id: message.id, status: message.status, pendingRecipientsJson: message.pendingRecipientsJson,
       ...(options.scheduled ? { scheduledAt: { lte: new Date() } } : {}) },
     data: { status: appendOnly ? 'appending' : 'sending', deliveryStartedAt: new Date() },
   })
@@ -1274,8 +1315,8 @@ export async function retrySentMessage(sentMessageId: string, options: {
     await prisma.sentMessage.update({
       where: { id: sentMessageId },
       data: {
-        status: appendResult.ok ? 'sent' : 'sent-local',
-        error: appendResult.ok ? null : appendResult.error,
+        status: pendingRecipients ? 'partial' : appendResult.ok ? 'sent' : 'sent-local',
+        error: [pendingRecipients && partialDeliveryWarning(pendingRecipients), appendResult.error].filter(Boolean).join(' ') || null,
       },
     })
     const retryJob = options.jobType ? null : appendResult.ok
@@ -1326,7 +1367,7 @@ export async function retrySentMessage(sentMessageId: string, options: {
     ...headers,
     senderUserId: actorId ?? undefined,
     followUpDelayMs: message.followUpDelayMs ?? undefined,
-  }, { sentMessageId, queueManaged: Boolean(options.jobType) })
+  }, { sentMessageId, queueManaged: Boolean(options.jobType), pendingRecipients })
 }
 
 function assertCanSendMail(account: Account) {

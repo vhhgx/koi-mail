@@ -56,6 +56,23 @@ it.each(['agent', 'mcp'] as const)('sends the approved payload with the original
   })
 })
 
+it.each(['agent', 'mcp'] as const)('warns %s about partial delivery and consumes the confirmation', async channel => {
+  const result = {
+    ok: false, partial: true, warning: '部分发送失败', sentMessageId: 'sent-row',
+    recipients: { accepted: [payload.to], rejected: ['other@example.com'] },
+  }
+  send.mockResolvedValue(result)
+  expect(await executeConfirmedMessage({ ctx, agent, channel }, 'operation')).toMatchObject({
+    ok: false, partial: true, retryable: false, warning: result.warning, operationId: 'operation', result,
+  })
+  expect(db.agentOperation.update).toHaveBeenCalledWith({
+    where: { id: 'operation' }, data: { status: 'executed', executedAt: expect.any(Date) },
+  })
+  expect(db.auditLog.create.mock.calls[0][0].data).toMatchObject({
+    action: channel === 'agent' ? 'agent.send.partial' : 'mcp.send_message.partial', status: 'partial',
+  })
+})
+
 it.each(['agent', 'mcp'] as const)('records a failed %s operation and propagates the send error', async channel => {
   send.mockRejectedValue(new Error('send failed'))
   await expect(executeConfirmedMessage({ ctx, agent, channel }, 'operation')).rejects.toThrow('send failed')

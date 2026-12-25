@@ -12,7 +12,7 @@ export function mcpCreateDraft(ctx: Koa.Context, agent: AgentIdentity, args: Rec
 }
 
 function mcpSendResponse(ctx: Koa.Context, result: Awaited<ReturnType<typeof sendAgentMessage>>) {
-  if (result.ok) return result
+  if (!('operation' in result)) return result
   return { ...buildMcpConfirmationRequiredResponse(ctx, result.operation), accountResolution: result.accountResolution }
 }
 

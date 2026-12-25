@@ -273,6 +273,7 @@ export type SyncLogsResponse = {
 export type SentMessageItem = {
   id: string
   accountId: string
+  pendingRecipients?: string[]
   to: string
   cc?: string | null
   bcc?: string | null
@@ -304,6 +305,11 @@ export type SentMessageItem = {
     status: string
     error?: string | null
     smtpResponse?: string | null
+    recipients?: {
+      accepted: string[]
+      rejected: string[]
+      rejectedErrors: Array<{ recipient: string, responseCode?: number, message: string }>
+    } | null
     startedAt: string
     finishedAt?: string | null
     retryJobId?: string | null
