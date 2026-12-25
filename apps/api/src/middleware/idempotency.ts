@@ -119,11 +119,12 @@ export async function agentIdempotencyMiddleware(ctx: Koa.Context, next: Koa.Nex
   const authorization = ctx.get('authorization')
   const actorScopeHash = createHash('sha256').update(authorization || 'anonymous').digest('hex')
   const id = createHash('sha256').update(`${actorScopeHash}\n${method}\n${ctx.path}\n${key}`).digest('hex')
-  const requestValue = ctx.path === '/api/mcp' && ctx.request.body && typeof ctx.request.body === 'object'
-    ? { ...(ctx.request.body as Record<string, unknown>), id: undefined }
-    : ctx.request.body
+  // MCP retries can change the RPC id and JSON formatting without changing the tool call.
+  const requestValue = ctx.path === '/api/mcp'
+    ? { body: { ...(ctx.request.body as Record<string, unknown>), id: undefined } }
+    : { body: ctx.request.body ?? null, contentType: ctx.get('content-type'), contentLength: ctx.get('content-length') }
   const requestHash = createHash('sha256')
-    .update(stableJsonStringify({ body: requestValue ?? null, contentType: ctx.get('content-type'), contentLength: ctx.get('content-length') }))
+    .update(stableJsonStringify(requestValue))
     .digest('hex')
 
   await prisma.idempotencyRecord.deleteMany({ where: { expiresAt: { lte: new Date() } } }).catch(() => undefined)
