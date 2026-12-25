@@ -26,7 +26,7 @@ export function registerAdminAudit(router: Router) {
         ...(targetType ? { targetType } : {}),
         ...(status === 'success' || status === 'failure' ? { status } : {}),
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit + 1,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     })
@@ -43,7 +43,7 @@ export function registerAdminAudit(router: Router) {
 
     ctx.body = {
       logs: page.map(serializeAuditLog),
-      nextCursor: logs.length > limit ? logs[limit].id : null,
+      nextCursor: logs.length > limit ? page[page.length - 1].id : null,
     }
   })
 }
