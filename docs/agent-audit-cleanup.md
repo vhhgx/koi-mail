@@ -2,7 +2,7 @@
 
 ## 数据边界
 
-确认单的 `AgentOperation.payloadJson` 保存可执行的邮件。代理确认后重试时，发送流程需要从这里取得原正文和附件。确认界面使用 `summaryJson` 展示摘要。清理只处理指定事件的 `AuditLog.metadataJson`，保留确认单、邮件、附件和审计记录本身。不要把确认载荷或整份摘要复制到审计、工单或排障日志。
+确认单的 `AgentOperation.payloadJson` 保存可执行的邮件。代理确认后重试时，发送流程需要从这里取得原正文和附件。确认界面使用 `summaryJson` 展示摘要。清理只处理指定事件的 `AuditLog.metadataJson` 和 `errorSummary`，保留确认单、邮件、附件和审计记录本身。不要把确认载荷或整份摘要复制到审计、工单或排障日志。
 
 事件范围和元数据白名单以 [agent-audit-metadata.ts](../apps/api/src/shared/agent-audit-metadata.ts) 为准。审计行仍通过 `action`、`targetType`、`targetId`、`accountId`、操作者和状态等列关联操作。下表列出元数据允许出现的字段，实际写入取决于事件和有效输入。
 
@@ -15,7 +15,7 @@
 
 - 邮件字段包括 `confirmationStatus`（`pending`、`confirmed`、`not_required`）、`sourceEmailId`、`sourceAccountId`、`sentMessageId`、`messageId`、`to`、`attachmentCount` 和 `attachmentTotalBytes`。
 - `to` 只保留校验通过的地址，去掉显示名，整串最长 1024 字符。附件数量和总字节数必须是非负安全整数。旧记录缺少有效统计时可从附件数组的 `size` 汇总，无法可靠汇总时省略统计。损坏的元数据 JSON 按空对象处理。
-- 不保留主题、正文、抄送、密送、附件明细、文件名、Base64、二进制内容、整个 `payload` 或 `sendResult`。新投递失败和部分成功使用固定错误摘要。历史 `errorSummary` 等独立列不受元数据白名单保护，如有敏感诊断信息需另行评估。
+- 不保留主题、正文、抄送、密送、附件明细、文件名、Base64、二进制内容、整个 `payload` 或 `sendResult`。写入、管理员读取和历史清理共用错误摘要规则。匹配事件的非空 `errorSummary` 仅显示固定结果，防止旧 SMTP 诊断泄露密送地址。其他事件不变。
 
 ## 历史 SQLite 数据处理
 
@@ -35,7 +35,7 @@
      sqlite3 -readonly "$backup" 'PRAGMA integrity_check;'
    ```
 
-4. 先用项目已有的 `tsx` 预演。记录目标库、版本、扫描行数、待改行数和元数据清理前后字节数。核对事件范围、异常记录和预计缩减量，确认与抽样一致。若统计异常、库路径不符或命令失败，停止操作并排查。
+4. 先用项目已有的 `tsx` 预演。记录目标库、版本、扫描行数、待改行数、错误摘要待清理行数（`sanitizedErrors`）和元数据清理前后字节数。仅修改错误摘要的行也计入待改行数。核对事件范围、异常记录和预计缩减量，确认与抽样一致。若统计异常、库路径不符或命令失败，停止操作并排查。
 
    ```sh
    ./node_modules/.bin/tsx scripts/sanitize-agent-audit.ts
@@ -62,7 +62,7 @@ FROM AuditLog
 WHERE targetType = 'agentOperation' AND targetId = '已核实的确认单ID';
 ```
 
-用管理员账号分别访问以下接口，按记录 ID 与数据库比对。全局列表检查用户及管理员确认记录，代理列表检查对应代理的投递记录。清理前后都要验证 `JSON.parse(log.metadataJson)` 与 `log.metadata` 深度相等、键名符合白名单、值只含必要标识和统计。清理后数据库中的 JSON 也应与响应对象一致。仅在受控环境中核对地址，避免导出整份响应。
+用管理员账号分别访问以下接口，按记录 ID 与数据库比对。全局列表检查用户及管理员确认记录，代理列表检查对应代理的投递记录。清理前后都要验证 `JSON.parse(log.metadataJson)` 与 `log.metadata` 深度相等、键名符合白名单、值只含必要标识和统计。清理后数据库中的 JSON 也应与响应对象一致。另准备一条仅在错误摘要含模拟密送地址的旧投递记录，确认清理前两个接口都已隐藏原文，清理后存储值也只含固定摘要。仅在受控环境中核对地址，避免导出整份响应。
 
 - `GET /api/admin/audit` 可用 `action`、`targetType`、`accountId` 过滤，按 `nextCursor` 翻页。
 - `GET /api/admin/agents/:id/audit` 使用代理应用 ID，必要时加 `?limit=100`。

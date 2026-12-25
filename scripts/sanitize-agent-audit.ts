@@ -7,10 +7,10 @@
  *
  * On a test copy, include a historical confirmSend with payload.to, text and a
  * base64/Buffer attachment, malformed JSON and an unrelated log. Verify only the
- * targeted metadata changes, with recipient and attachment totals retained, malformed
+ * targeted metadata and error summaries change, with recipient and attachment totals retained, malformed
  * metadata replaced by {}, and the AgentOperation payload still available for retry.
  */
-import { AGENT_AUDIT_ACTIONS, sanitizeAgentAuditMetadata } from '../apps/api/src/shared/agent-audit-metadata.js'
+import { AGENT_AUDIT_ACTIONS, sanitizeAgentAuditError, sanitizeAgentAuditMetadata } from '../apps/api/src/shared/agent-audit-metadata.js'
 import { prisma } from '../server/utils/prisma.js'
 
 // A single old row can include both base64 and a serialized Buffer for each attachment.
@@ -27,7 +27,7 @@ function parseMetadata(json: string): Record<string, unknown> | null {
 }
 
 async function sanitizeHistory(apply: boolean) {
-  const stats = { mode: apply ? 'apply' : 'dry-run', scanned: 0, changed: 0, invalid: 0, beforeBytes: 0, afterBytes: 0 }
+  const stats = { mode: apply ? 'apply' : 'dry-run', scanned: 0, changed: 0, sanitizedErrors: 0, invalid: 0, beforeBytes: 0, afterBytes: 0 }
   let lastId: string | undefined
 
   while (true) {
@@ -38,11 +38,11 @@ async function sanitizeHistory(apply: boolean) {
       },
       orderBy: { id: 'asc' },
       take: batchSize,
-      select: { id: true, action: true, metadataJson: true },
+      select: { id: true, action: true, metadataJson: true, errorSummary: true },
     })
     if (!rows.length) break
 
-    const changes: { row: (typeof rows)[number], clean: string }[] = []
+    const changes: { row: (typeof rows)[number], clean: string, errorSummary: string | null }[] = []
     for (const row of rows) {
       const metadata = parseMetadata(row.metadataJson)
       const clean = JSON.stringify(sanitizeAgentAuditMetadata(row.action, metadata) ?? {})
@@ -50,16 +50,18 @@ async function sanitizeHistory(apply: boolean) {
       if (metadata === null) stats.invalid++
       stats.beforeBytes += Buffer.byteLength(row.metadataJson, 'utf8')
       stats.afterBytes += Buffer.byteLength(clean, 'utf8')
-      if (clean !== row.metadataJson) changes.push({ row, clean })
+      const errorSummary = sanitizeAgentAuditError(row.action, row.errorSummary)
+      if (errorSummary !== row.errorSummary) stats.sanitizedErrors++
+      if (clean !== row.metadataJson || errorSummary !== row.errorSummary) changes.push({ row, clean, errorSummary })
     }
 
     if (apply && changes.length) {
       await prisma.$transaction(async tx => {
-        for (const { row, clean } of changes) {
+        for (const { row, clean, errorSummary } of changes) {
           // Roll back this batch if a row changed since it was read.
           await tx.auditLog.update({
-            where: { id: row.id, action: row.action, metadataJson: row.metadataJson },
-            data: { metadataJson: clean },
+            where: { id: row.id, action: row.action, metadataJson: row.metadataJson, errorSummary: row.errorSummary },
+            data: { metadataJson: clean, errorSummary },
             select: { id: true },
           })
         }

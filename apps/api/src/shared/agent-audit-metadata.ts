@@ -70,14 +70,24 @@ export function sanitizeAgentAuditMetadata(action: string, metadata: unknown) {
   return pickAgentAuditMetadata(action, metadata)
 }
 
-export function serializeAuditLog<T extends { action: string, metadataJson: string }>(log: T) {
+// Older SMTP diagnostics can contain individual rejected addresses (including Bcc).
+// Match complete event names and emit fixed summaries, regardless of the diagnostic text.
+export function sanitizeAgentAuditError(action: string, summary?: string | null) {
+  if (!AGENT_AUDIT_ACTIONS.includes(action) || !summary) return summary ?? null
+  if (action.endsWith('.partial')) return '邮件发送部分成功'
+  if (action.endsWith('.failure')) return summary === '邮件发送后处理失败' ? summary : '邮件发送失败'
+  return '代理操作异常'
+}
+
+export function serializeAuditLog<T extends { action: string, metadataJson: string, errorSummary?: string | null }>(log: T) {
   const { metadataJson, ...fields } = log
   const parsed = parseJsonObject(metadataJson)
   if (!AGENT_AUDIT_ACTIONS.includes(log.action)) return { ...fields, metadataJson, metadata: parsed }
 
   // Historical rows may still contain the full payload. Rebuild both fields from the same projection.
   const metadata = pickAgentAuditMetadata(log.action, parsed)
-  return { ...fields, metadataJson: JSON.stringify(metadata), metadata }
+  const summary = 'errorSummary' in log ? { errorSummary: sanitizeAgentAuditError(log.action, log.errorSummary) } : {}
+  return { ...fields, ...summary, metadataJson: JSON.stringify(metadata), metadata }
 }
 
 function pickAgentAuditMetadata(action: string, metadata: unknown) {

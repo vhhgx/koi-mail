@@ -296,9 +296,10 @@ it('filters a full legacy payload at the shared audit writer before persistence'
   const ctx = { get: () => '', ip: '127.0.0.1' } as unknown as Koa.Context
   await writeAuditLog(ctx, {
     actorType: 'user', actorId: 'admin', action: 'admin.agentOperation.confirmSend',
-    accountId: account.id, metadata: raw,
+    accountId: account.id, metadata: raw, errorSummary: 'Bcc rejected: AUDIT_PRIVATE_BCC@example.test',
   })
   const row = await sql.auditLog.findFirstOrThrow()
+  expect(row.errorSummary).toBe('代理操作异常')
   expect(JSON.parse(row.metadataJson)).toStrictEqual(metadata)
   expectNoSecrets(row)
 })
@@ -314,7 +315,9 @@ async function seedHistory() {
   await sql.auditLog.createMany({ data: [
     ...rows,
     { ...base, id: 'invalid', action: 'agent.send.pending', metadataJson: '{AUDIT_PRIVATE_BROKEN' },
-    { ...base, id: 'other', action: 'agent.send.success.extra', metadataJson: '{ "custom": true }' },
+    { ...base, id: 'partial', action: 'mcp.reply_message.partial', metadataJson: '{}',
+      errorSummary: 'Rejected Bcc AUDIT_PRIVATE_BCC@example.test' },
+    { ...base, id: 'other', action: 'agent.send.success.extra', metadataJson: '{ "custom": true }', errorSummary: 'unrelated' },
   ] })
   return { rows, metadata }
 }
@@ -324,7 +327,9 @@ it('redacts both historical response fields before cleanup without rewriting the
   await checkAuditResponses([
     ...rows.map(({ id }) => ({ id, metadata })),
     { id: 'invalid', metadata: {} },
+    { id: 'partial', metadata: {} },
   ])
+  expect((await sql.auditLog.findUniqueOrThrow({ where: { id: 'partial' } })).errorSummary).toContain('AUDIT_PRIVATE_BCC')
   expect(await sql.auditLog.count({ where: { metadataJson: rows[0].metadataJson } })).toBe(rows.length)
 })
 
@@ -349,10 +354,11 @@ it('previews without writes, cleans only matching history and performs no update
 
   await cleanup('--apply')
   const after = await snapshot()
-  const changed = [...rows.map(({ id }) => ({ id })), { id: 'invalid' }]
+  const changed = [...rows.map(({ id }) => ({ id })), { id: 'invalid' }, { id: 'partial' }]
   expect(await updates()).toEqual(changed)
   expect(after).toEqual(before.map(row => {
     if (row.id === 'other') return row
+    if (row.id === 'partial') return { ...row, errorSummary: '邮件发送部分成功' }
     return { ...row, metadataJson: JSON.stringify(row.id === 'invalid' ? {} : metadata) }
   }))
   const bytes = (logs: typeof before) => logs.reduce((sum, log) => sum + Buffer.byteLength(log.metadataJson), 0)
@@ -362,3 +368,20 @@ it('previews without writes, cleans only matching history and performs no update
   expect(await updates()).toEqual(changed)
   expect(await snapshot()).toEqual(after)
 }, 30_000)
+
+it.each([1, 3, 7])('paginates tied audit timestamps exactly once at limit %i', async limit => {
+  const ids = ['g', 'f', 'e', 'd', 'c', 'b', 'a']
+  const action = 'admin.audit.pageFixture'
+  const createdAt = new Date('2026-01-01T00:00:00Z')
+  await sql.auditLog.createMany({ data: [...ids].reverse().map(id => ({ id, createdAt, action })) })
+  await sql.auditLog.create({ data: { action: 'admin.unrelated', createdAt } })
+  let cursor: string | null = null
+  for (let offset = 0; offset < ids.length; offset += limit) {
+    const url = `/api/admin/audit?action=${action}&limit=${limit}${cursor ? '&cursor=' + cursor : ''}`
+    const page = await request(url, 'admin')
+    const expected = ids.slice(offset, offset + limit)
+    expect(page.logs.map((log: { id: string }) => log.id)).toEqual(expected)
+    expect(page.nextCursor).toBe(offset + limit < ids.length ? expected.at(-1) : null)
+    cursor = page.nextCursor
+  }
+})
