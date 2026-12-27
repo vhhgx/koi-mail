@@ -211,8 +211,6 @@ function isInternalMutatingApi(url: string, method: string) {
   return ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
     && url.startsWith('/api/')
     && !url.startsWith('/api/auth/login')
-    && url !== '/api/setup'
-    && url !== '/api/setup/'
 }
 
 function createFetchError(response: Response, payload: unknown) {

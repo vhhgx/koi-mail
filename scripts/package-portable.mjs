@@ -28,6 +28,10 @@ const OUT_DIR = path.resolve(process.env.PORTABLE_OUT_DIR || path.join(SRC, 'rel
 const platformLabel = TARGET_PLATFORM === 'win32' ? 'Windows' : TARGET_PLATFORM === 'darwin' ? 'macOS' : 'Linux'
 const slug = `${platformLabel}-${TARGET_ARCH}`
 const zipName = `KoiMail-${slug}.zip`
+// The packaging process also supplies the runtime shipped to users.
+if (typeof process.getBuiltinModule?.('node:sqlite')?.backup !== 'function') {
+  throw new Error('便携版数据库备份需要内置 node:sqlite.backup，请使用 Node 22.16+ 或 Node 24+ 打包')
+}
 const BUILD_DIR = fs.mkdtempSync(path.join(os.tmpdir(), `koi-portable-${slug}-`))
 const STAGE = path.join(BUILD_DIR, 'KoiMail')
 const APP = path.join(STAGE, 'app')
@@ -53,16 +57,9 @@ fs.rmSync(path.join(OUT_DIR, zipName), { force: true })
 // ---------- 1. Dependency closure from package-lock.json ----------
 const lock = JSON.parse(fs.readFileSync(path.join(SRC, 'package-lock.json'), 'utf8')).packages
 
-const FRONT_ONLY = new Set([
-  'vue', 'vue-router', 'reka-ui', '@radix-icons/vue',
-  '@tiptap/extension-link', '@tiptap/extension-text-align', '@tiptap/extension-text-style',
-  '@tiptap/extension-underline', '@tiptap/starter-kit', '@tiptap/vue-3',
-  '@vueuse/core', 'class-variance-authority', 'tailwindcss-animate', 'dompurify',
-])
-const rootDeps = Object.fromEntries(Object.entries(pkgJson.dependencies || {}).filter(([k]) => !FRONT_ONLY.has(k)))
-// Bridge TS scripts run through tsx at runtime, which transpiles via esbuild.
-rootDeps.tsx = pkgJson.devDependencies?.tsx || '*'
-rootDeps.esbuild = lock['node_modules/esbuild']?.version || pkgJson.devDependencies?.esbuild || '*'
+// Prisma CLI builds the template DB here. The portable launcher applies SQL itself.
+// Following tsx's dependencies and optional dependencies includes the native esbuild package.
+const rootDeps = Object.keys(pkgJson.dependencies).filter((name) => name !== 'prisma')
 
 function resolvePkg(fromPkg, name) {
   let cur = fromPkg
@@ -78,7 +75,7 @@ function resolvePkg(fromPkg, name) {
 }
 
 const seen = new Set()
-const stack = Object.keys(rootDeps).map((k) => 'node_modules/' + k)
+const stack = rootDeps.map((name) => 'node_modules/' + name)
 while (stack.length) {
   const p = stack.pop()
   if (seen.has(p) || !lock[p]) continue
@@ -170,6 +167,7 @@ for (const f of fs.readdirSync(path.join(SRC, 'scripts'))) {
 }
 fs.mkdirSync(path.join(APP, 'prisma'), { recursive: true })
 fs.copyFileSync(path.join(SRC, 'prisma/schema.prisma'), path.join(APP, 'prisma/schema.prisma'))
+fs.cpSync(path.join(SRC, 'prisma/migrations'), path.join(APP, 'prisma/migrations'), { recursive: true })
 
 fs.writeFileSync(
   path.join(APP, 'package.json'),
@@ -213,6 +211,104 @@ fs.copyFileSync(fs.realpathSync(process.execPath), nodeBinaryDst)
 if (TARGET_PLATFORM !== 'win32') fs.chmodSync(nodeBinaryDst, 0o755)
 
 // ---------- 5. Launcher & startup scripts ----------
+// Embedded verbatim in launcher.mjs. Only built-ins and the packaged Prisma files are available there.
+async function upgradePortableDatabase(appDir, dbPath) {
+  const { DatabaseSync, backup } = await import('node:sqlite')
+  const { createHash, randomUUID } = await import('node:crypto')
+  const template = new DatabaseSync(path.join(appDir, 'prisma-template/koi.db'), { readOnly: true })
+  const db = new DatabaseSync(dbPath)
+  let backupPath
+  let phase = '检查迁移记录'
+
+  async function snapshot() {
+    // The writer lock excludes concurrent changes. A separate reader includes committed WAL pages.
+    const destination = dbPath + '.before-upgrade-' + randomUUID() + '.db'
+    const partial = destination + '.partial'
+    const reader = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      fs.writeFileSync(partial, '', { flag: 'wx', mode: 0o600 })
+      try {
+        await backup(reader, partial)
+        fs.renameSync(partial, destination)
+      } catch (error) {
+        fs.rmSync(partial, { force: true })
+        throw error
+      }
+      backupPath = destination
+      console.log('[upgrade] 升级前数据库备份：' + backupPath)
+    } finally {
+      reader.close()
+    }
+  }
+
+  function checkSchema() {
+    const objects = "SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'"
+    const actual = new Map(db.prepare(objects).all().map(row => [row.name, row.sql.replaceAll('\r\n', '\n')]))
+    for (const row of template.prepare(objects).all()) {
+      if (actual.get(row.name) !== row.sql.replaceAll('\r\n', '\n')) {
+        throw new Error('数据库结构与模板不一致：' + row.type + ' ' + row.name)
+      }
+    }
+  }
+
+  try {
+    // Table rebuilds require foreign_keys=OFF before BEGIN. Validate all references before COMMIT.
+    db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE')
+    const history = 'SELECT migration_name, checksum, finished_at FROM _prisma_migrations WHERE rolled_back_at IS NULL ORDER BY migration_name'
+    const target = template.prepare(history).all()
+    const applied = db.prepare(history).all()
+    if (!target.length || !applied.length) throw new Error('缺少有效的 Prisma 迁移记录')
+    if (applied.length > target.length) throw new Error('数据库版本高于便携包，请使用更新的版本')
+    const pending = []
+    for (const [index, migration] of target.entries()) {
+      const name = migration.migration_name
+      const sql = fs.readFileSync(path.join(appDir, 'prisma/migrations', name, 'migration.sql'), 'utf8')
+      const lf = sql.replaceAll('\r\n', '\n')
+      const hashes = [lf, lf.replaceAll('\n', '\r\n')].map(text => createHash('sha256').update(text).digest('hex'))
+      if (!migration.finished_at || !hashes.includes(migration.checksum)) throw new Error('迁移文件校验失败：' + name)
+      if (index >= applied.length) {
+        pending.push({ name, sql, checksum: migration.checksum })
+        continue
+      }
+      const row = applied[index]
+      if (!row.finished_at || row.migration_name !== name || !hashes.includes(row.checksum)) {
+        throw new Error('迁移记录缺失、未完成或已修改：' + name)
+      }
+    }
+
+    if (pending.length) {
+      phase = '备份数据库'
+      await snapshot()
+      const record = db.prepare(`INSERT INTO _prisma_migrations
+        (id, checksum, migration_name, started_at, finished_at, applied_steps_count)
+        VALUES (?, ?, ?, ?, ?, 1)`)
+      for (const { name, sql, checksum } of pending) {
+        phase = name
+        const started = Date.now()
+        db.exec(sql)
+        record.run(randomUUID(), checksum, name, started, Date.now())
+      }
+      phase = '校验升级结果'
+      if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('外键校验失败')
+      if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') throw new Error('SQLite 完整性校验失败')
+    }
+    checkSchema()
+    db.exec('COMMIT')
+    if (pending.length) console.log('[upgrade] 已完成 ' + pending.length + ' 项数据库迁移')
+  } catch (error) {
+    if (db.isTransaction) {
+      if (!backupPath && phase === '检查迁移记录') {
+        await snapshot().catch(err => console.error('[upgrade] 无法备份：' + err.message))
+      }
+      db.exec('ROLLBACK')
+    }
+    throw new Error(phase + '失败：' + error.message + (backupPath ? '。可恢复备份：' + backupPath : '。未完成备份，请保留原库'))
+  } finally {
+    db.close()
+    template.close()
+  }
+}
+
 const launcherMjs = `import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -287,12 +383,21 @@ const port = await pickPort()
 const candidates = collectLanIps()
 const overrideIp = process.env.KOI_LAN_IP || saved.lanIp || ''
 const lanIp = overrideIp || candidates[0]?.ip || '127.0.0.1'
+const LOCAL_URL = \`http://127.0.0.1:\${port}\`
 const LAN_URL = \`http://\${lanIp}:\${port}\`
 
 const dbPath = path.join(DATA_DIR, 'koi.db')
-if (!fs.existsSync(dbPath)) {
-  fs.writeFileSync(dbPath, fs.readFileSync(path.join(APP_DIR, 'prisma-template', 'koi.db')))
-  console.log('[init] 已初始化数据库文件')
+${upgradePortableDatabase.toString()}
+try {
+  if (!fs.existsSync(dbPath)) {
+    fs.copyFileSync(path.join(APP_DIR, 'prisma-template', 'koi.db'), dbPath, fs.constants.COPYFILE_EXCL)
+    console.log('[init] 已初始化数据库文件')
+  }
+  await upgradePortableDatabase(APP_DIR, dbPath)
+} catch (error) {
+  console.error('[upgrade] 数据库检查或升级失败，未启动服务：' + error.message)
+  console.error('[upgrade] 请停止其他实例，保留整个数据目录并检查磁盘空间和版本。恢复步骤见 README-使用说明.txt。')
+  process.exit(1)
 }
 
 const attachmentsDir = path.join(DATA_DIR, 'attachments')
@@ -305,6 +410,7 @@ fs.writeFileSync(
 )
 
 process.env.NODE_ENV = 'production'
+process.env.KOI_PORTABLE = '1'
 process.env.HOST = '0.0.0.0'
 process.env.PORT = String(port)
 process.env.DATABASE_URL = 'file:' + dbPath.replace(/\\\\/g, '/')
@@ -314,7 +420,7 @@ process.env.MAIL_SECRET = secret
 process.env.APP_BASE_URL = LAN_URL
 process.env.CORS_ALLOWED_ORIGINS = [
   \`http://localhost:\${port}\`,
-  \`http://127.0.0.1:\${port}\`,
+  LOCAL_URL,
   LAN_URL,
 ].join(',')
 
@@ -322,7 +428,7 @@ console.log('')
 console.log('======================================================')
 console.log('  Koi Mail 已启动（绿色免安装版）')
 console.log('======================================================')
-console.log(\`  电脑本机访问：  http://localhost:\${port}\`)
+console.log(\`  电脑本机访问：  \${LOCAL_URL}（请在本机完成首次初始化）\`)
 console.log(\`  局域网访问地址：\${LAN_URL}   <-- 手机/其他电脑用这个\`)
 console.log('  提示：手机和电脑需连接同一个 Wi-Fi')
 if (process.platform === 'win32') {
@@ -342,16 +448,18 @@ async function waitForReadyAndOpenBrowser() {
   const deadline = Date.now() + 45000
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(\`http://127.0.0.1:\${port}/\`)
+      const res = await fetch(LOCAL_URL + '/')
       if (res.status < 500) {
         if (process.env.KOI_NO_OPEN === '1') return
         try {
+          const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'KOI_SETUP_TOKEN'))
+          const options = { detached: true, stdio: 'ignore', env }
           if (process.platform === 'win32') {
-            spawn('cmd.exe', ['/c', 'start', '""', LAN_URL], { detached: true, stdio: 'ignore' }).unref()
+            spawn('cmd.exe', ['/c', 'start', '""', LOCAL_URL], options).unref()
           } else if (process.platform === 'darwin') {
-            spawn('open', [LAN_URL], { detached: true, stdio: 'ignore' }).unref()
+            spawn('open', [LOCAL_URL], options).unref()
           } else {
-            spawn('xdg-open', [LAN_URL], { detached: true, stdio: 'ignore' }).unref()
+            spawn('xdg-open', [LOCAL_URL], options).unref()
           }
         } catch {
           // manual URL open is enough
@@ -410,8 +518,16 @@ ${
       ? '   双击 Start-KoiMail.command。\n   首次若提示「无法验证开发者」，请在访达中右键该文件 → 选择「打开」，再在弹窗里点「打开」。\n   若系统仍阻止运行，可打开「终端」，输入 cd 后把 KoiMail 文件夹拖进终端窗口，回车后执行：xattr -dr com.apple.quarantine .'
       : '   在终端进入 KoiMail 目录执行 ./Start-KoiMail.command。'
 }
-3. 稍等几秒会自动打开浏览器（地址形如 http://192.168.x.x:3000）。若没有自动打开，手动在浏览器输入窗口里显示的地址即可。
-4. 按页面提示创建管理员账号，然后在「设置 → 邮箱账号」添加邮箱（QQ/163 等需要填「授权码」，不是登录密码）。
+3. 稍等几秒会自动打开本机地址（如 http://127.0.0.1:3000）。若没有自动打开，请在本机浏览器输入窗口里显示的「电脑本机访问」地址。
+4. 首次使用时，在这台电脑的 /setup 页面填写管理员邮箱、登录密码和初始化凭证。请使用「电脑本机访问」地址，勿通过局域网明文 HTTP 提交。
+5. 创建管理员后，在「设置 → 邮箱账号」添加邮箱（QQ/163 等需要填「授权码」，不是登录密码）。
+
+初始化凭证的获取与清理
+----------------------
+- 本机交互终端会在未配置外部凭证且尚未初始化时生成 32 字节随机凭证，显示在启动窗口。若丢失或泄露，关闭服务再启动即可换新。成功后临时凭证失效，请清除终端历史输出和剪贴板。
+- 通过 SSH 或非交互方式启动时，需先用密码管理器生成独立的 32 字节随机数（64 位十六进制），通过启动环境变量 KOI_SETUP_TOKEN 注入。设置后从密码管理器取值，窗口不会显示凭证。无可用凭证时无法初始化。
+- 外部凭证在初始化前需轮换时，停服后替换环境变量并重新启动。成功后移除该变量，重启服务，删除临时记录并清空剪贴板。勿复用登录密码或 MAIL_SECRET，勿将凭证写入网址、启动脚本、日志或 data/config.json。
+- 已有管理员的旧库直接登录，启动时自动补写完成标记。每个数据库只能初始化一次，并发提交仅一个能成功。重启、换凭证或删除管理员都不能重新初始化。
 
 手机 / 平板访问
 --------------
@@ -422,6 +538,8 @@ ${
 ----------------
 - 所有数据（数据库、附件、加密密钥配置）都在解压目录的 data 文件夹里。
 - 备份：停止服务后复制整个 data 文件夹即可。
+- 升级：先停止旧版并备份整个 data，再将该目录复制到新版目录。启动器会在迁移前保存含已提交 WAL 数据的 koi.db.before-upgrade-*.db，需预留足够磁盘空间。
+- 升级失败时服务不会启动。请先保留整个目录，排查窗口中的错误。若需恢复，停止所有实例，在 data 副本中移走 koi.db 及其 -wal、-shm、-journal 文件，将窗口提示的成功备份复制为 koi.db，保留对应的 config.json 和 attachments，再用原版本启动。
 - 卸载：关闭运行窗口后删除整个解压文件夹即可，不会在系统目录留下服务。
 - 注意：MAIL_SECRET 保存在 data/config.json，丢失后已加密的邮箱密码无法恢复，请随 data 一起备份。
 

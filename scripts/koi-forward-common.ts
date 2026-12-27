@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { simpleParser } from 'mailparser'
+import { validateForwardWebhookSecret } from '../server/utils/forward-webhook-secret.js'
 
 export type ForwardOptions = {
   url: string
@@ -17,15 +18,20 @@ export type ForwardResult = {
   text: string
 }
 
+function requireForwardSecret(value: string | undefined) {
+  const config = validateForwardWebhookSecret(value)
+  if (!config.ok) throw new Error(`${config.message}，请检查 --secret 或 KOI_FORWARD_WEBHOOK_SECRET`)
+  return config.secret
+}
+
 export function readForwardOptions(values: Map<string, string>, env: NodeJS.ProcessEnv): ForwardOptions {
   const url = values.get('url') ?? env.KOI_FORWARD_WEBHOOK_URL ?? ''
   const targetAccountId = values.get('target-account-id') ?? env.KOI_FORWARD_TARGET_ACCOUNT_ID ?? ''
-  const secret = values.get('secret') ?? env.KOI_FORWARD_WEBHOOK_SECRET ?? ''
   const timeoutMs = Number(values.get('timeout-ms') ?? env.KOI_FORWARD_TIMEOUT_MS ?? 15_000)
 
   if (!url) throw new Error('缺少 --url 或 KOI_FORWARD_WEBHOOK_URL')
   if (!targetAccountId) throw new Error('缺少 --target-account-id 或 KOI_FORWARD_TARGET_ACCOUNT_ID')
-  if (!secret || secret.length < 24) throw new Error('缺少足够长的 --secret 或 KOI_FORWARD_WEBHOOK_SECRET')
+  const secret = requireForwardSecret(values.get('secret') ?? env.KOI_FORWARD_WEBHOOK_SECRET)
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120_000) {
     throw new Error('--timeout-ms 必须在 1000 到 120000 之间')
   }
@@ -77,7 +83,7 @@ export async function rawEmailToForwardWebhookBody(raw: Buffer, options: Forward
 
 export async function submitForwardWebhookBody(body: string, options: ForwardOptions): Promise<ForwardResult> {
   const timestamp = String(Date.now())
-  const signature = createHmac('sha256', options.secret)
+  const signature = createHmac('sha256', requireForwardSecret(options.secret))
     .update(`${timestamp}.${body}`)
     .digest('hex')
   const controller = new AbortController()

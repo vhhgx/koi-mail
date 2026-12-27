@@ -1,4 +1,5 @@
 import { retrySentMessage } from '../server/utils/real-mail'
+import { ApiRouteError } from '../server/utils/route-errors'
 
 const chunks: Buffer[] = []
 
@@ -15,6 +16,10 @@ try {
 
   console.log(JSON.stringify(await retrySentMessage(payload.id.trim(), { scheduled: payload.scheduled === true })))
 } catch (error) {
-  console.error(error instanceof Error ? error.message : error)
+  if (error instanceof ApiRouteError) {
+    console.error(JSON.stringify({ koiBridgeError: true, status: error.status, ...error.data }))
+  } else {
+    console.error(error instanceof Error ? error.message : error)
+  }
   process.exit(1)
 }

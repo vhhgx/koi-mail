@@ -15,17 +15,44 @@ export async function getConfirmedOutgoingMessageOperationLocal(operationId: str
   if ((options.accountId && operation.accountId !== options.accountId) || (options.targetId && operation.targetId !== options.targetId) || operation.accountId !== payload.accountId) {
     throw createHttpError(403, '发信确认操作不匹配', 'AGENT_SEND_CONFIRMATION_MISMATCH')
   }
-  if (operation.status === 'cancelled' || operation.status === 'expired') throw createOutgoingConfirmationStatusErrorLocal(operation.status)
-  if (operation.status !== 'confirmed' && operation.expiresAt && operation.expiresAt <= new Date()) {
-    await prisma.agentOperation.update({ where: { id: operation.id }, data: { status: 'expired' } })
+  if (operation.executedAt || ['executing', 'executed', 'failed'].includes(operation.status)) {
+    throw outgoingOperationConsumed(operation.status)
+  }
+  if (operation.status !== 'pending' && operation.status !== 'confirmed') throw createOutgoingConfirmationStatusErrorLocal(operation.status)
+  const now = new Date()
+  if (operation.expiresAt && operation.expiresAt <= now) {
+    const expired = await prisma.agentOperation.updateMany({
+      where: { id: operation.id, status: operation.status, executedAt: null, expiresAt: { lte: now } },
+      data: { status: 'expired' },
+    })
+    if (!expired.count) throw outgoingOperationConsumed()
     throw createOutgoingConfirmationStatusErrorLocal('expired')
   }
   if (operation.status !== 'confirmed') throw createOutgoingConfirmationStatusErrorLocal(operation.status)
-  if (operation.expiresAt && operation.expiresAt <= new Date()) {
-    await prisma.agentOperation.update({ where: { id: operation.id }, data: { status: 'expired' } })
-    throw createOutgoingConfirmationStatusErrorLocal('expired')
-  }
   return { operation, payload }
+}
+
+type OutgoingOperation = Awaited<ReturnType<typeof getConfirmedOutgoingMessageOperationLocal>>['operation']
+
+export async function claimOutgoingMessageOperationLocal(operation: OutgoingOperation) {
+  const now = new Date()
+  // Keep executedAt set even if a stale confirmation writes 'confirmed' again.
+  const { count } = await prisma.agentOperation.updateMany({
+    where: {
+      id: operation.id, agentAppId: operation.agentAppId, type: operation.type,
+      accountId: operation.accountId, targetId: operation.targetId, payloadJson: operation.payloadJson,
+      status: 'confirmed', executedAt: null,
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+    },
+    data: { status: 'executing', executedAt: now },
+  })
+  if (count !== 1) throw outgoingOperationConsumed()
+}
+
+function outgoingOperationConsumed(operationStatus?: string) {
+  return createHttpError(409, '发信确认单已使用或状态已变更，请核对投递结果，勿自动重发', 'AGENT_SEND_CONFIRMATION_CONFLICT', {
+    operationStatus, reason: 'confirmation_conflict', retryable: false,
+  })
 }
 
 function createOutgoingConfirmationStatusErrorLocal(status: string) {
@@ -40,8 +67,8 @@ function createOutgoingConfirmationStatusErrorLocal(status: string) {
 
 export async function markOutgoingMessageOperationFailedLocal(operationId: string | null | undefined, errorSummary: string) {
   if (!operationId) return
-  await prisma.agentOperation.update({
-    where: { id: operationId },
+  await prisma.agentOperation.updateMany({
+    where: { id: operationId, status: 'executing' },
     data: { status: 'failed', errorSummary },
   }).catch(() => undefined)
 }

@@ -2,16 +2,15 @@ import type Router from '@koa/router'
 import {
   buildContentDisposition,
   buildInlineContentDisposition,
-  formatBytes,
   isPreviewSafeContentType,
 } from './files.js'
-import { MAX_ATTACHMENT_DOWNLOAD_BYTES } from './limits.js'
-import { assertAttachmentDownloadAllowed, buildAttachmentAuditMetadata } from './serializer.js'
+import { readDownloadableAttachment } from './content.js'
+import { buildAttachmentAuditMetadata } from './serializer.js'
 import { buildDownloadAllAttachmentsPackage } from './archive.js'
 import { buildStoredZip } from '../../../../../server/utils/zip.js'
 import { createHttpError } from '../../shared/errors.js'
 import { prisma } from '../../../../../server/utils/prisma.js'
-import { readStoredAttachmentContent } from '../../../../../server/utils/attachments.js'
+import { getSystemSettingsLocal } from '../../shared/settings.js'
 import { requireAccountPermission } from '../../shared/permissions.js'
 import { writeAuditLog } from '../../shared/audit.js'
 
@@ -33,14 +32,9 @@ export function registerAttachmentsDownload(router: Router) {
         filename: true,
         contentType: true,
         size: true,
-        content: true,
-        contentPath: true,
         scanStatus: true,
         scanVerdict: true,
         scanDetail: true,
-        pdfPageCount: true,
-        previewStatus: true,
-        previewError: true,
       },
     })
 
@@ -51,16 +45,8 @@ export function registerAttachmentsDownload(router: Router) {
     const user = await requireAccountPermission(ctx, attachment.accountId, attachment.emailId ? 'canRead' : 'canSend')
 
     try {
-      const content = await readStoredAttachmentContent(attachment)
-      if (!content) {
-        throw createHttpError(404, '附件内容不可下载', 'ATTACHMENT_CONTENT_UNAVAILABLE')
-      }
-      assertAttachmentDownloadAllowed(attachment)
-      if (attachment.size > MAX_ATTACHMENT_DOWNLOAD_BYTES) {
-        throw createHttpError(413, `附件超过系统下载上限 ${formatBytes(MAX_ATTACHMENT_DOWNLOAD_BYTES)}`, 'ATTACHMENT_DOWNLOAD_TOO_LARGE', {
-          maxBytes: MAX_ATTACHMENT_DOWNLOAD_BYTES,
-        })
-      }
+      const { maxAttachmentDownloadBytes } = await getSystemSettingsLocal()
+      const content = await readDownloadableAttachment(attachment, maxAttachmentDownloadBytes)
 
       const contentType = attachment.contentType || 'application/octet-stream'
       const wantsPreview = ctx.query.preview === '1' || ctx.query.preview === 'true'
@@ -139,7 +125,8 @@ export function registerAttachmentsDownload(router: Router) {
     const user = await requireAccountPermission(ctx, email.accountId, 'canRead')
 
     try {
-      const packaged = await buildDownloadAllAttachmentsPackage(email.attachments, MAX_ATTACHMENT_DOWNLOAD_BYTES)
+      const { maxAttachmentDownloadBytes } = await getSystemSettingsLocal()
+      const packaged = await buildDownloadAllAttachmentsPackage(email.attachments, maxAttachmentDownloadBytes)
       const zip = buildStoredZip(packaged.entries)
       const filename = `attachments-${email.id}.zip`
 

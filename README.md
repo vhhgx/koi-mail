@@ -208,6 +208,25 @@ flowchart LR
 
 ## 🚀 快速开始
 
+### 首次创建管理员
+
+**先准备一次性初始化凭证。** 只有数据库中既没有管理员也没有初始化完成标记时，才需要以下操作。升级时，服务会为已有管理员的旧库补写完成标记，直接用原账号登录即可。
+
+| 部署方式 | 启动前准备与凭证获取 |
+| --- | --- |
+| 源码、Docker Compose | 用密码管理器为本实例生成 32 字节随机数（64 个十六进制字符）。复制 `.env.example` 为 `.env` 后填入 `KOI_SETUP_TOKEN`，限制文件仅部署者可读。也可通过部署环境注入同名变量。提交时从密码管理器取值。 |
+| 便携版 | 在本机交互终端启动，从启动窗口获取随机临时凭证。通过 SSH 或非交互方式启动时，按上行方法生成凭证并通过环境变量 `KOI_SETUP_TOKEN` 注入。外部凭证优先，窗口不会显示它。 |
+
+1. 启动后在服务所在电脑打开下方对应的本机地址，进入 `/setup`。远程部署请使用可信 HTTPS 或通过 SSH 隧道访问本机回环地址。不要通过局域网明文 HTTP 提交。
+2. 填写管理员邮箱、登录密码和初始化凭证。凭证不可复用 `MAIL_SECRET` 或登录密码，也不要放入网址、命令行参数、日志或版本库。
+3. 创建成功后清空剪贴板。便携版自动生成的凭证已失效，请清除终端历史输出。使用外部凭证时，删除密码管理器中的临时记录，从 `.env` 和启动环境中移除 `KOI_SETUP_TOKEN`，再重启服务。Compose 部署执行 `docker compose up -d --force-recreate app` 更新容器环境。保留原有 `MAIL_SECRET` 和数据卷。
+
+直接调用 `POST /api/setup` 时，须带上 `X-Koi-Action: true` 和 `Content-Type: application/json`，将 `setupToken` 与 `email`、`password` 放在请求体中。
+
+**初始化前需要轮换时**，先停止服务。自动生成临时凭证的便携版重新启动即可。外部配置的凭证需重新随机生成，替换原值后按第 3 步重启服务或重建容器。未配置有效凭证且没有临时凭证时，服务拒绝初始化。
+
+**同一数据库只能初始化一次。** 完成标记和管理员在同一事务中写入，即使用不同邮箱并发提交，也只有一个请求能成功。提示已完成时请直接登录。重启、更换凭证或删除管理员都不会清除完成标记。
+
 ### 方式一：Docker Compose 一键部署（推荐）
 
 ```bash
@@ -216,7 +235,7 @@ cd koi-mail
 cp .env.example .env
 ```
 
-编辑 `.env`，至少修改以下 3 项（生产环境务必替换为强随机密钥与真实域名）：
+编辑 `.env`，新库先按上文设置 `KOI_SETUP_TOKEN`，再配置以下 3 项（生产环境务必替换为强随机密钥与真实域名）：
 
 ```env
 MAIL_SECRET="请替换为至少32字节随机字符串，例如用 openssl rand -hex 32 生成"
@@ -230,7 +249,7 @@ CORS_ALLOWED_ORIGINS="http://localhost:3000"
 docker compose up -d --build
 ```
 
-浏览器访问 `http://localhost:3000`，首次启动会自动进入 `/setup` 页面创建管理员账号。
+在本机访问 `http://localhost:3000`，按[首次创建管理员](#首次创建管理员)完成初始化并清理凭证。
 
 ### 方式二：本地源码开发（Windows / macOS / Linux）
 
@@ -241,6 +260,11 @@ git clone https://github.com/vhhgx/koi-mail.git koi-mail
 cd koi-mail
 npm install
 cp .env.example .env
+```
+
+编辑 `.env`，设置独立的 `MAIL_SECRET`。新库还需按[首次创建管理员](#首次创建管理员)设置 `KOI_SETUP_TOKEN`，然后启动服务。
+
+```bash
 npm run db:generate
 npm run db:migrate:deploy
 npm run dev
@@ -248,7 +272,7 @@ npm run dev
 
 - 前端开发地址：`http://localhost:5173`（已绑定 `0.0.0.0`，支持局域网手机直接访问）
 - 后端 API 地址：`http://localhost:4000`
-- 如需写入演示账号与示例邮件，可执行 `npm run db:seed`。
+- 在本机打开前端地址，完成初始化后清理凭证。仅在隔离的演示库中使用 `npm run db:seed` 写入演示账号与示例邮件。
 
 <details>
 <summary><strong>展开查看完整环境变量说明（.env.example）</strong></summary>
@@ -258,6 +282,7 @@ npm run dev
 | 变量名 | 说明 |
 | --- | --- |
 | `MAIL_SECRET` | 用于 AES-256-GCM 加密邮箱密码、OAuth Token、AI API Key。**生产环境必须设置强随机值并妥善备份**，丢失后已加密凭据无法恢复。 |
+| `KOI_SETUP_TOKEN` | 仅首次创建管理员时需要。按[初始化说明](#首次创建管理员)生成、提交并移除。 |
 | `APP_BASE_URL` | 服务对外访问基地址（如 `https://mail.your-domain.com`），用于 OAuth 回调与设备码授权链接。 |
 | `CORS_ALLOWED_ORIGINS` | 允许携带 Cookie 访问 API 的前端来源，多个地址用逗号分隔。 |
 
@@ -448,6 +473,34 @@ your-mail-agent mcp-config --format claude       # 导出 MCP 配置
 | **网络与出站防护** | 全站安全响应头（CSP / HSTS / X-Frame-Options / nosniff）、统一 DNS Pinning 出站 SSRF 防护（图片代理 / AI / 退订共用） |
 | **内容与附件安全** | 前后端双重 HTML 消毒、Shadow DOM 隔离渲染、IMAP 两阶段大小预检、附件扫描（本地规则 + 可选 ClamAV） |
 | **Agent 权限护栏** | 最小权限显式授权、写操作人工确认队列、不可信邮件正文安全提示与完整操作审计日志 |
+
+### 生产镜像与依赖验收
+
+[`Dockerfile`](Dockerfile) 的 `build` 阶段安装完整依赖，编译 API 和 Web。Vue、Tiptap 等前端库随 Web 静态产物交付。`production-deps` 阶段独立执行 `npm ci --omit=dev --ignore-scripts`，再显式生成 Prisma Client 并准备原生引擎。`runner` 只从这个阶段复制 `node_modules`。
+
+运行时需保留 `tsx`，API 会用它执行 `scripts/koa-*-bridge.ts`。数据库访问依赖 `@prisma/client` 和生成的客户端。容器启动时以 `node` 用户先执行 `npm run db:migrate:deploy`，成功后才执行 `npm run start`，因此镜像还需包含本地 `prisma` CLI、迁移引擎、Schema 和迁移目录。运行时 npm 使用离线模式。
+
+依赖在生产和开发分组间移动后，先用 `npm install --package-lock-only --offline --ignore-scripts --no-audit --no-fund` 同步锁文件，复核根依赖分组和传递依赖的 `dev` 标记，排除无关版本变动。然后在仓库根目录用 Node.js 22 和支持 BuildKit 的 Docker 复现 [CI](.github/workflows/ci.yml) 检查。
+
+```sh
+npm ci
+npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org
+npm audit --include=dev --package-lock-only --audit-level=high --registry=https://registry.npmjs.org
+
+RUNNER_IMAGE=koi-mail:verify
+docker build --target runner --tag "$RUNNER_IMAGE" .
+bash scripts/verify-docker-production-deps.sh "$RUNNER_IMAGE"
+bash scripts/verify-docker-production-runtime.sh "$RUNNER_IMAGE"
+bash scripts/verify-docker-attachments.sh
+```
+
+两次审计分别覆盖生产依赖和完整锁文件，后者包括打入浏览器产物的前端库。任一审计发现 high 或 critical 漏洞都会阻断 CI。另见 [keygrip 维护与替换计划](SECURITY.md#keygrip)。
+
+验收时记录镜像 ID 和各项退出状态。对同一镜像核对已安装的生产依赖，确认构建和测试工具未混入。用隔离的测试数据验证迁移成功、服务就绪、收发信成功，以及发送失败后重试成功。另核对各构建阶段的附件隔离。
+
+**本地验证记录（Linux x64）** 生产依赖和完整锁文件分别执行 npm audit，均返回 0。类型检查与 291 项单元测试通过。镜像使用临时卷和内部网络验证启动、数据库迁移、重启、IMAP 收信、SMTP 发送及失败后重试，无需真实邮箱。升级依赖时要重新执行上面的命令，审计结果随锁文件和公告库变化。
+
+运行时使用 Nodemailer 10。锁文件保留 Prisma CLI 与 Client 的同一版本，使用 overrides 固定兼容的 effect 和 gaxios 版本，避免把已知问题重新带入生产镜像。升级上游依赖时应复查这些覆盖是否仍有必要。
 
 ### Nginx 反向代理与数据备份
 

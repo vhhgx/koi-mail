@@ -4,11 +4,14 @@ import { assertMailSecretConsistency } from '../../../server/utils/mail-secret-c
 import { assertRuntimeConfiguration, host, port } from './config.js'
 import { createApp } from './app.js'
 import { startBackgroundJobs } from './jobs/lifecycle.js'
+import { backfillSetupCompletion, preparePortableSetup } from './modules/auth/setup.js'
 
 assertRuntimeConfiguration()
 await initializeDatabase()
+await backfillSetupCompletion()
 await refreshSystemSettingsCache()
 await assertMailSecretConsistency()
+if (process.env.KOI_PORTABLE === '1') await preparePortableSetup()
 const app = createApp()
 const stopJobs = startBackgroundJobs()
 

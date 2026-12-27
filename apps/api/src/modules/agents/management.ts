@@ -4,8 +4,8 @@ import {
   asRecord,
   normalizeOptionalPlainText,
   normalizeQueryLimit,
-  parseJsonObject,
 } from '../../shared/request.js'
+import { serializeAuditLog } from '../../shared/agent-audit-metadata.js'
 import {
   normalizeAgentCreatePayload,
   normalizeAgentDefaultSenderLocal,
@@ -169,10 +169,7 @@ export function registerAgentsManagement(router: Router) {
     })
 
     ctx.body = {
-      logs: logs.map((log) => ({
-        ...log,
-        metadata: parseJsonObject(log.metadataJson),
-      })),
+      logs: logs.map(serializeAuditLog),
     }
   })
 

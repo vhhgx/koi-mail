@@ -1,10 +1,10 @@
 import type Koa from 'koa'
-import { assertOutgoingAttachmentLimits, normalizeAttachmentIds, summarizeOutgoingAttachments } from '../../../../../server/utils/attachments.js'
+import { assertOutgoingAttachmentLimits, normalizeAttachmentIds } from '../../../../../server/utils/attachments.js'
 import { prisma } from '../../../../../server/utils/prisma.js'
 import { findNewRecipientDomains } from '../../../../../server/utils/recipient-risk.js'
 import { runSendBridge } from '../../bridges/send.js'
 import { writeAuditLog } from '../../shared/audit.js'
-import { createHttpError, getUnknownErrorMessage } from '../../shared/errors.js'
+import { createHttpError, getErrorCode, getErrorDetails, getErrorStatus, getUnknownErrorMessage } from '../../shared/errors.js'
 import { getSystemSettingsLocal } from '../../shared/settings.js'
 import { getOutgoingAttachmentsByIdsLocal } from '../attachments/drafts.js'
 import { assertWritableAccount } from '../compose/validation.js'
@@ -16,12 +16,12 @@ import {
   buildAgentReplySummary,
   buildAgentSendSummary,
   buildReplySubjectLocal,
+  claimOutgoingMessageOperationLocal,
   deserializeMessageReferencesLocal,
-  getAgentSendBodyType,
   getConfirmedOutgoingMessageOperationLocal,
   markOutgoingMessageOperationFailedLocal,
 } from './outgoing.js'
-import { resolveAgentAccountForActionLocal } from './permissions.js'
+import { assertAgentAccountPermissionLocal, resolveAgentAccountForActionLocal } from './permissions.js'
 import type { AgentIdentity } from './types.js'
 
 type Payload = ReturnType<typeof normalizeAgentExecutableSendPayload>
@@ -51,14 +51,12 @@ function auditAction({ channel, source }: Delivery) {
   return source ? 'agent.reply' : 'agent.send'
 }
 
-function messageMetadata(payload: Payload, source?: ReplySource) {
+function messageAuditMetadata(payload: Payload, source?: ReplySource) {
   return {
     ...(source ? { sourceEmailId: source.id, sourceAccountId: source.accountId } : {}),
     to: payload.to,
-    subject: payload.subject,
-    fromName: payload.fromName ?? null,
-    bodyType: getAgentSendBodyType(payload),
-    ...summarizeOutgoingAttachments(payload.attachments),
+    attachmentCount: payload.attachments.length,
+    attachmentTotalBytes: payload.attachments.reduce((total, attachment) => total + attachment.size, 0),
   }
 }
 
@@ -130,7 +128,7 @@ async function submitMessage(delivery: Delivery, payload: Payload, accountResolu
     targetType: 'agentOperation',
     targetId: operation.id,
     accountId: payload.accountId,
-    metadata: { confirmationStatus: 'pending', ...messageMetadata(payload, source), newRecipientDomains },
+    metadata: { confirmationStatus: 'pending', ...messageAuditMetadata(payload, source) },
   })
   return { ok: false as const, requiresConfirmation: true, operation: serializeAgentOperation(operation), accountResolution }
 }
@@ -138,10 +136,14 @@ async function submitMessage(delivery: Delivery, payload: Payload, accountResolu
 export async function executeConfirmedMessage(delivery: Delivery, operationId: string) {
   const { agent, source } = delivery
   // Only the stored, confirmed payload may be sent on a retry.
-  const { payload } = await getConfirmedOutgoingMessageOperationLocal(
+  const { operation, payload } = await getConfirmedOutgoingMessageOperationLocal(
     operationId, agent, source ? 'reply_message' : 'send_message', { targetId: source?.id },
   )
   await assertWritableAccount(payload.accountId)
+  const app = await prisma.agentApp.findUnique({ where: { id: agent.id }, select: { status: true } })
+  if (app?.status !== 'active') throw createHttpError(401, 'Agent 应用已停用', 'AGENT_DISABLED')
+  await assertAgentAccountPermissionLocal(delivery.ctx, agent, payload.accountId, 'canSend')
+  await claimOutgoingMessageOperationLocal(operation)
   return executeDelivery(delivery, payload, { accountId: payload.accountId, inferred: true, reason: 'confirmed_operation' }, operationId)
 }
 
@@ -150,26 +152,49 @@ async function executeDelivery(delivery: Delivery, payload: Payload, accountReso
   const targetType = operationId ? 'agentOperation' : source ? 'email' : 'sentMessage'
   const metadata = {
     confirmationStatus: operationId ? 'confirmed' : 'not_required',
-    ...messageMetadata(payload, source),
+    ...messageAuditMetadata(payload, source),
   }
+  let bridgeCompleted = false
   try {
     const result = await runSendBridge({ ...payload, senderUserId: agent.createdByUserId, senderAgentAppId: agent.id })
+    bridgeCompleted = true
     if (operationId) await markAgentOperationExecutedLocal(operationId)
-    const messageId = typeof result === 'object' && result && 'messageId' in result ? String(result.messageId) : undefined
+    const messageId = result.messageId
+    if (result.partial) {
+      // The operation is consumed. Replaying its confirmed payload would duplicate delivery.
+      await writeAuditLog(ctx, {
+        actorType: 'agent', actorId: agent.id, actorEmail: agent.name,
+        action: auditAction(delivery) + '.partial', status: 'partial',
+        targetType, targetId: operationId ?? source?.id ?? result.sentMessageId,
+        accountId: payload.accountId, errorSummary: '邮件发送部分成功',
+        metadata: { ...metadata, agentAppId: agent.id, credentialId: agent.credentialId, sentMessageId: result.sentMessageId },
+      })
+      return {
+        ok: false as const, partial: true as const, retryable: false, warning: result.warning,
+        result, ...(operationId ? { operationId } : {}), accountResolution,
+      }
+    }
     await auditAgentSuccessLocal(ctx, agent, {
       action: auditAction(delivery) + '.success',
       targetType,
       targetId: operationId ?? (channel === 'agent' && source ? source.id : messageId),
       accountId: payload.accountId,
-      metadata: { ...metadata, sendResult: result },
+      metadata,
     })
     return { ok: true as const, result, ...(operationId ? { operationId } : {}), accountResolution }
   } catch (error) {
     const errorSummary = getUnknownErrorMessage(error)
+    let failure = error
     if (operationId) {
-      await markOutgoingMessageOperationFailedLocal(operationId, errorSummary)
+      // A persistence or audit failure after SMTP acceptance must not undo delivery.
+      if (!bridgeCompleted) await markOutgoingMessageOperationFailedLocal(operationId, errorSummary)
+      const details = getErrorDetails(error)
+      failure = createHttpError(getErrorStatus(error), errorSummary, getErrorCode(error), {
+        ...(details && typeof details === 'object' ? details : {}),
+        operationId, retryable: false,
+      })
       // MCP reports confirmed-operation failures through its tool error handler.
-      if (channel === 'mcp') throw error
+      if (channel === 'mcp') throw failure
     }
     await writeAuditLog(ctx, {
       actorType: 'agent',
@@ -180,9 +205,9 @@ async function executeDelivery(delivery: Delivery, payload: Payload, accountReso
       targetId: operationId ?? source?.id,
       accountId: payload.accountId,
       status: 'failure',
-      errorSummary,
+      errorSummary: bridgeCompleted ? '邮件发送后处理失败' : '邮件发送失败',
       metadata: { agentAppId: agent.id, credentialId: agent.credentialId, ...metadata },
     })
-    throw error
+    throw failure
   }
 }

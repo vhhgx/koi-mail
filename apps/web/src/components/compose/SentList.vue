@@ -22,6 +22,7 @@ const copiedNotice = ref('')
 const statusOptions = [
   { value: 'all', label: '全部' },
   { value: 'sent', label: '成功' },
+  { value: 'partial', label: '部分发送失败' },
   { value: 'sent-local', label: '本地副本待同步' },
   { value: 'error', label: '失败' },
 ] as const
@@ -47,6 +48,7 @@ function sentStatusText(message: SentMessageItem) {
 function retryButtonText(message: SentMessageItem) {
   if (props.retryingSentMessageId === message.id) return '重试中'
   if (message.status === 'sent-local') return '重试保存副本'
+  if (message.status === 'partial') return '仅重试被拒绝的收件人'
   return '立即重试'
 }
 
@@ -171,16 +173,18 @@ function attemptLabel(attempt: NonNullable<SentMessageItem['attempts']>[number])
               </div>
               <div v-if="attempt.error" class="mt-0.5 text-destructive">{{ formatBackendMessage(attempt.error) }}</div>
               <div v-else-if="attempt.smtpResponse" class="mt-0.5 text-muted-foreground">{{ attempt.smtpResponse }}</div>
+              <div v-if="attempt.recipients?.accepted.length" class="mt-0.5 break-all">SMTP 已接受 {{ attempt.recipients.accepted.join('、') }}</div>
+              <div v-if="attempt.recipients?.rejected.length" class="mt-0.5 break-all text-destructive">SMTP 已拒绝 {{ attempt.recipients.rejected.join('、') }}</div>
             </div>
           </div>
         </div>
-        <div v-if="message.status === 'error' || message.status === 'sent-local'" class="mt-2 flex flex-wrap gap-2">
+        <div v-if="message.status === 'error' || message.status === 'sent-local' || message.status === 'partial'" class="mt-2 flex flex-wrap gap-2">
           <Button variant="outline" class="h-8 rounded-xl text-xs" :disabled="props.retryingSentMessageId === message.id" @click="emit('retry', message)">
             <RotateCcw v-if="message.status === 'sent-local'" class="h-3.5 w-3.5" />
             <Send v-else class="h-3.5 w-3.5" />
             <span>{{ retryButtonText(message) }}</span>
           </Button>
-          <Button variant="ghost" class="h-8 rounded-xl text-xs" @click="emit('edit', message)">
+          <Button v-if="message.status !== 'partial'" variant="ghost" class="h-8 rounded-xl text-xs" @click="emit('edit', message)">
             <FilePenLine class="h-3.5 w-3.5" />
             <span>重新编辑</span>
           </Button>

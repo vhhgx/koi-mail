@@ -8,14 +8,15 @@ import {
   destroySession,
   getCurrentSession,
   getCurrentUser,
-  hasAdminUser,
+  isSetupComplete,
   requireUser,
   serializeUser,
 } from '../../shared/session.js'
 import { asRecord, getRequestIp } from '../../shared/request.js'
 import { createHttpError } from '../../shared/errors.js'
 import { hashPassword, verifyPassword } from './password.js'
-import { normalizeLoginPayload, normalizePassword, normalizeSetupPayload } from './validation.js'
+import { normalizeLoginPayload, normalizePassword } from './validation.js'
+import { createInitialAdmin } from './setup.js'
 import { prisma } from '../../../../../server/utils/prisma.js'
 import { writeAuditLog } from '../../shared/audit.js'
 
@@ -24,7 +25,7 @@ export function registerAuthRoutes(router: Router) {
     const user = await getCurrentUser(ctx)
     ctx.body = {
       user: user ? serializeUser(user) : null,
-      setupRequired: !(await hasAdminUser()),
+      setupRequired: !(await isSetupComplete()),
     }
   })
 
@@ -146,20 +147,7 @@ export function registerAuthRoutes(router: Router) {
   })
 
   router.post('/api/setup', async (ctx) => {
-    if (await hasAdminUser()) {
-      ctx.throw(403, 'Setup is already complete')
-    }
-
-    const payload = normalizeSetupPayload(ctx.request.body)
-    const user = await prisma.user.create({
-      data: {
-        email: payload.email,
-        displayName: payload.displayName,
-        passwordHash: await hashPassword(payload.password),
-        role: 'admin',
-        status: 'active',
-      },
-    })
+    const user = await createInitialAdmin(ctx.request.body)
 
     await createSession(ctx, user.id)
     await writeAuditLog(ctx, {

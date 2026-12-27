@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { getRequestIp } from './request.js'
 import { isSecureRequest } from '../middleware/security.js'
 import { prisma } from '../../../../server/utils/prisma.js'
+import { SETUP_COMPLETED_KEY } from '../../../../server/utils/system-settings.js'
 
 export const SESSION_COOKIE = 'koi_session'
 
@@ -113,9 +114,17 @@ export async function destroySession(ctx: Koa.Context) {
   ctx.cookies.set(SESSION_COOKIE, '', { path: '/', maxAge: 0 })
 }
 
-export async function hasAdminUser() {
-  return await prisma.user.count({ where: { role: 'admin' } }) > 0
+export async function isSetupComplete() {
+  const marker = await prisma.systemSetting.findUnique({
+    where: { key: SETUP_COMPLETED_KEY },
+    select: { key: true },
+  })
+  if (marker) return true
+  return !!(await prisma.user.findFirst({ where: { role: 'admin' }, select: { id: true } }))
 }
+
+// 兼容现有初始化路由的调用名。此状态不能用于判断用户权限。
+export { isSetupComplete as hasAdminUser }
 
 export function serializeUser(user: AuthUser) {
   return {

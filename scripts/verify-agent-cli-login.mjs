@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -97,8 +97,10 @@ const port = 4300 + Math.floor(Math.random() * 1000)
 const baseUrl = `http://127.0.0.1:${port}`
 const configPath = join(dir, 'agent-config.json')
 const noKeychainPath = join(dir, 'no-keychain-bin')
+const setupToken = randomBytes(32).toString('base64url')
 const env = {
   ...process.env,
+  KOI_SETUP_TOKEN: setupToken,
   DATABASE_URL: databaseUrl,
   PORT: String(port),
   HOST: '127.0.0.1',
@@ -159,7 +161,9 @@ try {
 
   const setup = await requestJson(`${baseUrl}/api/setup`, {
     method: 'POST',
+    headers: { 'x-koi-action': 'true' },
     body: JSON.stringify({
+      setupToken,
       email: 'admin@example.com',
       displayName: 'Verifier Admin',
       password: 'Correct-Horse-Battery-Staple-2026',
@@ -276,9 +280,10 @@ try {
   console.log('verify-agent-cli-login: ok')
 } finally {
   if (prisma) await prisma.$disconnect().catch(() => undefined)
-  if (child) {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise((resolve) => child.once('exit', resolve))
     child.kill('SIGTERM')
-    await new Promise((resolve) => child.once('exit', resolve))
+    await exited
   }
   rmSync(dir, { recursive: true, force: true })
 }

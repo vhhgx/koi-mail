@@ -6,6 +6,7 @@ import {
 } from '../compose/fields.js'
 import { asRecord } from '../../shared/request.js'
 import { createHttpError } from '../../shared/errors.js'
+import { normalizeAttachmentIds } from '../../../../../server/utils/attachments.js'
 import { normalizeMessageIdHeaderLocal, normalizeMessageReferencesLocal } from '../compose/headers.js'
 import { normalizeOutgoingAttachmentsLocal } from '../attachments/validation.js'
 
@@ -30,7 +31,9 @@ export function normalizeAgentExecutableSendPayload(input: unknown) {
   const attachments = normalizeOutgoingAttachmentsLocal(body.attachments)
 
   if (!subject) throw createHttpError(400, '邮件主题不能为空', 'MESSAGE_SUBJECT_REQUIRED')
-  if (!bodyText && !bodyHtml && !attachments.length) throw createHttpError(400, '邮件正文或附件不能为空', 'MESSAGE_BODY_REQUIRED')
+  if (!bodyText && !bodyHtml && !attachments.length && !normalizeAttachmentIds(body.draftAttachmentIds ?? []).length) {
+    throw createHttpError(400, '邮件正文或附件不能为空', 'MESSAGE_BODY_REQUIRED')
+  }
 
   return {
     accountId,

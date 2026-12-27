@@ -362,6 +362,7 @@ export async function prepareSentAttachmentRecords(accountId: string, attachment
   const records: Prisma.MailAttachmentCreateManyInput[] = []
   for (const attachment of attachments) {
     const scan = await scanAttachmentContent(attachment.filename, attachment.contentType, attachment.content)
+    assertAttachmentScanAllowsUse({ filename: attachment.filename, ...scan })
     const preview = inspectAttachmentPreview(attachment.filename, attachment.contentType, attachment.content)
     records.push({
       accountId,

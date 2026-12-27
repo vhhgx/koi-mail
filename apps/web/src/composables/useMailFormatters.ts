@@ -203,6 +203,7 @@ export function formatSyncMode(mode?: string | null) {
 export function formatSentStatus(status?: string | null) {
   const statusMap: Record<string, string> = {
     sent: '已发送',
+    partial: '部分发送失败',
     failed: '发送失败',
     pending: '待发送',
     scheduled: '已排期',

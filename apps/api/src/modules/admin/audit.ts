@@ -1,6 +1,7 @@
 import type Router from '@koa/router'
 import { buildAuditActionFilter, visibleAuditScope } from '../../shared/audit-scope.js'
-import { normalizeQueryLimit, normalizeQueryString, parseJsonObject } from '../../shared/request.js'
+import { normalizeQueryLimit, normalizeQueryString } from '../../shared/request.js'
+import { serializeAuditLog } from '../../shared/agent-audit-metadata.js'
 import { prisma } from '../../../../../server/utils/prisma.js'
 import { requireAdmin } from '../../shared/session.js'
 import { writeAuditLog } from '../../shared/audit.js'
@@ -25,7 +26,7 @@ export function registerAdminAudit(router: Router) {
         ...(targetType ? { targetType } : {}),
         ...(status === 'success' || status === 'failure' ? { status } : {}),
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit + 1,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     })
@@ -41,11 +42,8 @@ export function registerAdminAudit(router: Router) {
     })
 
     ctx.body = {
-      logs: page.map((log) => ({
-        ...log,
-        metadata: parseJsonObject(log.metadataJson),
-      })),
-      nextCursor: logs.length > limit ? logs[limit].id : null,
+      logs: page.map(serializeAuditLog),
+      nextCursor: logs.length > limit ? page[page.length - 1].id : null,
     }
   })
 }

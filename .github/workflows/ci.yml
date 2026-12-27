@@ -43,3 +43,36 @@ jobs:
 
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org
+
+      - name: Audit full lockfile including web build dependencies
+        run: npm audit --include=dev --package-lock-only --audit-level=high --registry=https://registry.npmjs.org
+
+      - name: Package portable zip
+        id: portable
+        run: node scripts/package-portable.mjs
+
+      - name: Verify packaged portable zip
+        env:
+          ZIP_FILE: ${{ steps.portable.outputs.zip }}
+        run: node scripts/verify-portable.mjs "${ZIP_FILE:?Missing portable zip output}"
+
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      RUNNER_IMAGE: koi-mail:ci-${{ github.sha }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build production runner image
+        run: docker build --target runner --tag "$RUNNER_IMAGE" .
+
+      - name: Verify installed production dependencies
+        run: bash scripts/verify-docker-production-deps.sh "$RUNNER_IMAGE"
+
+      - name: Verify startup, migrations, mail delivery, and retries
+        run: bash scripts/verify-docker-production-runtime.sh "$RUNNER_IMAGE"
+
+      - name: Verify attachment isolation across Docker stages
+        run: bash scripts/verify-docker-attachments.sh

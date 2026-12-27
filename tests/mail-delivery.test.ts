@@ -1,6 +1,7 @@
 import { vi, it, expect, afterAll } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { prisma as p } from '../server/utils/prisma'
+import { deleteConfirmedAgentMessage, updateAgentMessageState } from '../apps/api/src/modules/agents/messages'
 import {
   recoverInterruptedDeliveries,
   sendMail,
@@ -10,6 +11,7 @@ import {
 } from '../server/utils/real-mail'
 import { runRetryJob } from '../server/utils/retry-runner'
 import { enqueueRetryJob } from '../server/utils/retry-queue'
+import { sentMessageInclude, serializeSentMessage } from '../server/utils/sent-messages'
 import { replaceEmailAttachments, readStoredAttachmentContent } from '../server/utils/attachments'
 import { runAttachmentRetentionCleanup } from '../server/utils/attachment-retention'
 import { getCachedSystemSettings } from '../server/utils/system-settings'
@@ -37,6 +39,8 @@ afterAll(async () => {
 const fake = vi.hoisted(() => ({
   deliver: vi.fn(),
   flag: vi.fn(),
+  removeFlag: vi.fn(),
+  fetchHeaders: vi.fn(() => ({ uid: 7, flags: [] as string[], size: 110 })),
   move: vi.fn(),
   search: vi.fn(() => [7]),
   fetchBody: vi.fn(),
@@ -63,7 +67,7 @@ vi.mock('imapflow', () => ({
       return { uidValidity: 2, uidNext: 8 }
     }
     async *fetch() {
-      yield { uid: 7, flags: [], size: 110 }
+      yield fake.fetchHeaders()
     }
     async search() {
       return fake.search()
@@ -78,7 +82,10 @@ vi.mock('imapflow', () => ({
       return fake.move(...args)
     }
     async messageFlagsAdd(uid: string, flags: string[]) {
-      fake.flag(this.folder, uid, flags)
+      return fake.flag(this.folder, uid, flags)
+    }
+    async messageFlagsRemove(uid: string, flags: string[]) {
+      return fake.removeFlag(this.folder, uid, flags)
     }
   },
 }))
@@ -123,6 +130,83 @@ const oldMessage = (accountId: string, folder = 'INBOX') => ({
   bodyText: 'old body',
 })
 fake.deliver.mockImplementation(async () => ({ messageId: '<' + randomUUID() + '@example.invalid>' }))
+it('persists mixed RCPT replies and narrows the envelope after each partial submission', async () => {
+  const accountId = await account()
+  const input = { ...message(accountId), cc: 'copy@example.invalid', bcc: 'hidden@example.invalid' }
+  const id = '<partial@example.invalid>'
+  fake.deliver.mockClear()
+  fake.deliver.mockResolvedValueOnce({
+    messageId: id, accepted: [input.to], rejected: [input.cc, input.bcc],
+    rejectedErrors: [{ recipient: input.cc, responseCode: 450, response: '450 try later' }],
+  }).mockResolvedValueOnce({
+    messageId: id, accepted: [input.cc],
+    rejectedErrors: [{ recipient: input.bcc, responseCode: 550, message: 'no mailbox' }],
+  }).mockResolvedValueOnce({ messageId: id, accepted: [input.bcc], rejected: [] })
+
+  const first = await sendMail(input)
+  expect(first).toMatchObject({ ok: false, partial: true, warning: expect.stringContaining(input.cc) })
+  const where = { id: first.sentMessageId }
+  const read = async () => serializeSentMessage(await p.sentMessage.findUniqueOrThrow({ where, include: sentMessageInclude }))
+  expect(await read()).toMatchObject({
+    status: 'partial', pendingRecipients: [input.cc, input.bcc],
+    attempts: [{ status: 'partial', recipients: {
+      accepted: [input.to], rejected: [input.cc, input.bcc],
+      rejectedErrors: [{ recipient: input.cc, responseCode: 450, message: '450 try later' }],
+    } }],
+  })
+  expect(await p.syncLog.count({ where: { accountId, mode: 'send', status: 'partial' } })).toBe(1)
+  expect(await retrySentMessage(where.id)).toMatchObject({ ok: false, partial: true })
+  expect(fake.deliver.mock.calls[1][0]).toMatchObject({
+    to: input.to, cc: input.cc, bcc: input.bcc, envelope: { to: [input.cc, input.bcc] },
+  })
+  expect(await retrySentMessage(where.id)).toMatchObject({ ok: true, partial: false })
+  expect(fake.deliver.mock.calls[2][0].envelope.to).toEqual([input.bcc])
+  const final = await read()
+  expect(final).toMatchObject({ status: 'sent', pendingRecipients: [] })
+  expect(final.attempts).toHaveLength(3)
+  expect(final.attempts).toContainEqual(expect.objectContaining({
+    status: 'success', recipients: { accepted: [input.bcc], rejected: [], rejectedErrors: [] },
+  }))
+  await expect(retrySentMessage(where.id)).rejects.toThrow()
+  expect(fake.deliver).toHaveBeenCalledTimes(3)
+})
+
+it.each(['resolve', 'reject'])('records all recipients rejected on SMTP %s without appending', async (kind) => {
+  const accountId = await account()
+  const input = message(accountId)
+  const replies = { accepted: [], rejected: [input.to], rejectedErrors: [{ recipient: input.to, responseCode: 550 }] }
+  if (kind === 'resolve') fake.deliver.mockResolvedValueOnce(replies)
+  else fake.deliver.mockRejectedValueOnce(Object.assign(new Error('all rejected'), replies))
+  await expect(sendMail(input)).rejects.toMatchObject({
+    data: { code: 'SMTP_RECIPIENTS_REJECTED', details: { recipients: { accepted: [], rejected: [input.to] } } },
+  })
+  const saved = await p.sentMessage.findFirstOrThrow({ where: { accountId }, include: { attempts: true } })
+  expect(saved).toMatchObject({ status: 'error', messageId: null, attempts: [{ status: 'error' }] })
+  expect(JSON.parse(saved.attempts[0].recipientResultJson!)).toMatchObject(replies)
+  expect(await p.retryJob.count({ where: { accountId, type: 'mail.appendSent' } })).toBe(0)
+})
+
+it('keeps earlier acceptances out of queued retries after a rejected retry and failed IMAP append', async () => {
+  const accountId = await account()
+  await p.account.update({ where: { id: accountId }, data: { host: null } })
+  const input = { ...message(accountId), senderUserId: await adminId(), cc: 'later@example.invalid' }
+  fake.deliver.mockClear()
+  fake.deliver.mockResolvedValueOnce({
+    messageId: '<mixed@example.invalid>', accepted: [input.to], rejected: [input.cc],
+  }).mockRejectedValueOnce(Object.assign(new Error('all rejected'), { rejected: [input.cc] }))
+  const first = await sendMail(input)
+  const appendJob = await p.retryJob.findFirstOrThrow({ where: { accountId, type: 'mail.appendSent' } })
+  await expect(runRetryJob(appendJob.id)).rejects.toThrow()
+  expect(fake.deliver).toHaveBeenCalledTimes(1)
+  await expect(retrySentMessage(first.sentMessageId)).rejects.toThrow()
+  expect(await p.sentMessage.findUniqueOrThrow({ where: { id: first.sentMessageId } })).toMatchObject({
+    status: 'partial', pendingRecipientsJson: JSON.stringify([input.cc]),
+  })
+  const job = await p.retryJob.findFirstOrThrow({ where: { accountId, type: 'mail.send' } })
+  await runRetryJob(job.id)
+  expect(fake.deliver.mock.calls.slice(1).map(([mail]) => mail.envelope.to)).toEqual([[input.cc], [input.cc]])
+})
+
 it('post-delivery write failure', async () => {
   const accountId = await account()
   fake.deliver.mockClear()
@@ -204,6 +288,46 @@ it('move then flag', async () => {
   await syncRemoteEmailState(m.id, { isFlagged: true })
   expect(fake.flag.mock.calls[0][1]).toBe('82')
 })
+it('retries a rejected IMAP flag write and preserves the agent changes through an archive sync', async () => {
+  const accountId = await account()
+  const { id } = await p.email.create({ data: { ...oldMessage(accountId), uidValidity: '2', isNew: true } })
+  const flags = { isRead: true, isFlagged: true }
+  fake.flag.mockClear().mockReturnValueOnce(false)
+  expect(await updateAgentMessageState(id, accountId, flags)).toMatchObject({
+    ok: false, error: expect.stringContaining('\\Seen'),
+  })
+  const job = await p.retryJob.findFirstOrThrow({ where: { type: 'mail.remoteState', targetId: id } })
+  expect(job.status).toBe('pending')
+  expect(JSON.parse(job.payloadJson!)).toEqual(flags)
+  fake.flag.mockClear()
+  expect(await runRetryJob(job.id)).toMatchObject({ job: { status: 'success' } })
+
+  expect(await updateAgentMessageState(id, accountId, { folder: 'Archive' })).toMatchObject({ ok: true, folder: 'Archive' })
+  expect(await deleteConfirmedAgentMessage(id, accountId, 'Archive')).toMatchObject({ ok: true })
+  expect(fake.flag.mock.calls).toEqual([
+    ['INBOX', '7', ['\\Seen']],
+    ['INBOX', '7', ['\\Flagged']],
+    ['Archive', '82', ['\\Deleted']],
+  ])
+
+  // MOVE preserves the source flags. Replay only what the IMAP client actually stored.
+  fake.fetchHeaders.mockReturnValueOnce({ uid: 82, flags: fake.flag.mock.calls.flatMap(call => call[2]), size: 110 })
+  fake.fetchBody.mockReturnValueOnce({ source: Buffer.from('Message-ID: <old@example.invalid>\r\n\r\nold body') })
+  expect(await syncAccount(accountId, 'manual', { folder: 'Archive' })).toMatchObject({
+    ok: true, lastUid: 82, newCount: 0,
+  })
+  expect(await p.email.findUniqueOrThrow({ where: { id } })).toMatchObject({
+    ...flags, isDeleted: true, isNew: false, folder: 'Archive', remoteFolder: 'Archive', uid: 82,
+  })
+
+  const reset = { isRead: false, isFlagged: false, isDeleted: false }
+  expect(await updateAgentMessageState(id, accountId, reset)).toMatchObject({ ok: true })
+  expect(fake.removeFlag.mock.calls).toEqual([
+    ['Archive', '82', ['\\Seen']],
+    ['Archive', '82', ['\\Flagged']],
+    ['Archive', '82', ['\\Deleted']],
+  ])
+})
 it('scheduled delivery requires the original actor', async () => {
   const accountId = await account()
   const owner = await p.user.create({ data: { email: randomUUID() + '@example.invalid', passwordHash: 'unused' } })
@@ -250,7 +374,7 @@ it('retry for a scheduled message', async () => {
 it('retry a reply', async () => {
   const accountId = await account()
   fake.deliver.mockClear()
-  fake.deliver.mockRejectedValueOnce(new Error('temporary smtp failure'))
+  fake.deliver.mockRejectedValueOnce(Object.assign(new Error('temporary smtp failure'), { command: 'DATA', responseCode: 451 }))
   await expect(
     sendMail({
       ...message(accountId),
@@ -321,10 +445,13 @@ it('retries a rejected scheduled submission and preserves one attempt per delive
   expect(delivered.followUpAt!.getTime() - delivered.sentAt.getTime()).toBe(60000)
   expect(fake.deliver.mock.calls[2][0].inReplyTo).toBe('<ref@example.invalid>')
 })
-it('does not resend after an ambiguous SMTP timeout or a worker crash', async () => {
+it.each([
+  Object.assign(new Error('timeout'), { code: 'ETIMEDOUT', command: 'DATA' }),
+  new Error('no SMTP result'),
+])('does not resend after ambiguous delivery or a worker crash: %s', async (failure) => {
   const accountId = await account()
   fake.deliver.mockClear()
-  fake.deliver.mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT', command: 'DATA' }))
+  fake.deliver.mockRejectedValueOnce(failure)
   await expect(sendMail(message(accountId))).rejects.toThrow()
   const m = await p.sentMessage.findFirstOrThrow({ where: { accountId } })
   expect(m.status).toBe('unknown')
@@ -335,6 +462,22 @@ it('does not resend after an ambiguous SMTP timeout or a worker crash', async ()
   expect(await p.retryJob.count({ where: { accountId } })).toBe(0)
   expect(fake.deliver).toHaveBeenCalledTimes(1)
 })
+it('recovers a partial append and refuses an unrestricted retry if its envelope is lost', async () => {
+  const accountId = await account()
+  const cc = 'retry@example.invalid'
+  const saved = await p.sentMessage.create({ data: {
+    ...message(accountId), cc, status: 'appending', messageId: '<before-crash@example.invalid>',
+    deliveryStartedAt: new Date(0), pendingRecipientsJson: JSON.stringify([cc]),
+  } })
+  fake.deliver.mockClear()
+  await recoverInterruptedDeliveries()
+  const where = { id: saved.id }
+  expect(await p.sentMessage.findUniqueOrThrow({ where })).toMatchObject({ status: 'partial' })
+  await p.sentMessage.update({ where, data: { pendingRecipientsJson: null } })
+  await expect(retrySentMessage(saved.id)).rejects.toMatchObject({ data: { code: 'SENT_RECIPIENTS_UNKNOWN' } })
+  expect(fake.deliver).not.toHaveBeenCalled()
+})
+
 it('pauses automatic submission if the sender or agent grant is missing', async () => {
   const accountId = await account()
   fake.deliver.mockClear()
@@ -423,4 +566,13 @@ it('uses the saved API key only for the configured AI endpoint', async () => {
   expect(request.mock.lastCall?.[1]?.headers).not.toHaveProperty('authorization')
   await fetchAvailableAiModels(other, userId)
   expect(request.mock.lastCall?.[1]?.headers).not.toHaveProperty('authorization')
+})
+
+it('permits a retry after a confirmed pre-delivery connection failure', async () => {
+  const accountId = await account()
+  fake.deliver.mockRejectedValueOnce(Object.assign(new Error('connection failed'), { command: 'CONN' }))
+  await expect(sendMail(message(accountId))).rejects.toThrow('connection failed')
+  const m = await p.sentMessage.findFirstOrThrow({ where: { accountId } })
+  expect(m.status).toBe('error')
+  expect(await p.retryJob.count({ where: { accountId, targetId: m.id, type: 'mail.send' } })).toBe(1)
 })

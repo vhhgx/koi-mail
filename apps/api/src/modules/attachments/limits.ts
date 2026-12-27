@@ -1,3 +1,5 @@
-export const MAX_ATTACHMENT_DOWNLOAD_BYTES = 100 * 1024 * 1024
+import type { SystemSettings } from '../../../../../server/utils/system-settings.js'
 
 export const MAX_DOWNLOAD_ALL_TOTAL_BYTES = 200 * 1024 * 1024
+
+export type AttachmentDownloadSettings = Pick<SystemSettings, 'maxAttachmentDownloadBytes'>

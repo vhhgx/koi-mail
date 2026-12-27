@@ -50,7 +50,7 @@ async function rpcResponse(baseUrl, token, method, params, options = {}) {
       id: options.id ?? Date.now(),
       method,
       params,
-    }),
+    }, null, options.indent),
   })
   const body = await response.json()
   return { response, body }
@@ -273,23 +273,29 @@ try {
     },
   }
   const firstIdempotent = await rpcResponse(baseUrl, token, 'tools/call', idempotentParams, { idempotencyKey, id: 1001 })
-  const secondIdempotent = await rpcResponse(baseUrl, token, 'tools/call', idempotentParams, { idempotencyKey, id: 1002 })
-  assert(firstIdempotent.response.ok && secondIdempotent.response.ok, 'idempotent MCP requests should succeed')
-  assert(secondIdempotent.response.headers.get('x-idempotent-replay') === 'true', 'second MCP response was not replayed')
-  assert(secondIdempotent.body.id === 1002, 'replayed JSON-RPC response did not preserve the current request id')
+  assert(firstIdempotent.response.ok && firstIdempotent.body.id === 1001, 'initial MCP request failed or returned the wrong id')
   const firstDraft = parseToolResult(firstIdempotent.body.result).draft
-  const secondDraft = parseToolResult(secondIdempotent.body.result).draft
-  assert(firstDraft.id === secondDraft.id, 'idempotent replay returned a different draft')
+  assert(firstDraft?.id, 'initial MCP request returned no draft id')
+  for (const retry of [{ id: 1002 }, { id: 7 }, { id: 'retry-0001' }, { id: 1001, indent: 2 }]) {
+    const replay = await rpcResponse(baseUrl, token, 'tools/call', idempotentParams, { idempotencyKey, ...retry })
+    const label = `MCP retry ${JSON.stringify(retry)}`
+    assert(replay.response.ok, `${label} returned HTTP ${replay.response.status}`)
+    assert(replay.response.headers.get('x-idempotent-replay') === 'true', `${label} was not replayed`)
+    assert(replay.body.id === retry.id, `${label} returned the wrong JSON-RPC id`)
+    assert(parseToolResult(replay.body.result).draft.id === firstDraft.id, `${label} returned a different draft`)
+  }
 
+  const conflictingSubject = 'Idempotent runtime edits'
   const conflicting = await rpcResponse(baseUrl, token, 'tools/call', {
     ...idempotentParams,
-    arguments: { ...idempotentParams.arguments, subject: 'Conflicting draft' },
-  }, { idempotencyKey, id: 1003 })
+    arguments: { ...idempotentParams.arguments, subject: conflictingSubject },
+  }, { idempotencyKey, id: 1001 })
   assert(conflicting.response.status === 409, 'reusing an idempotency key for a different request should return 409')
   assert(conflicting.body.error?.code === 'IDEMPOTENCY_KEY_REUSED', 'idempotency conflict error code is wrong')
 
   prisma = new PrismaClient()
-  assert(await prisma.draftMessage.count({ where: { subject: 'Idempotent runtime draft' } }) === 1, 'idempotent request created duplicate drafts')
+  assert(await prisma.draftMessage.count({ where: { subject: idempotentParams.arguments.subject } }) === 1, 'idempotent request created duplicate drafts')
+  assert(await prisma.draftMessage.count({ where: { subject: conflictingSubject } }) === 0, 'conflicting MCP request created a draft')
   await prisma.$disconnect()
   prisma = null
 

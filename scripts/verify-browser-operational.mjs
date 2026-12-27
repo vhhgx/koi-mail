@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -403,8 +403,10 @@ const databaseUrl = `file:${dbPath}`
 const port = 4700 + Math.floor(Math.random() * 1000)
 const chromePort = 9700 + Math.floor(Math.random() * 1000)
 const baseUrl = `http://127.0.0.1:${port}`
+const setupToken = randomBytes(32).toString('base64url')
 const env = {
   ...process.env,
+  KOI_SETUP_TOKEN: setupToken,
   DATABASE_URL: databaseUrl,
   HOST: '127.0.0.1',
   PORT: String(port),
@@ -435,7 +437,9 @@ try {
 
   await requestJson(`${baseUrl}/api/setup`, {
     method: 'POST',
+    headers: { 'x-koi-action': 'true' },
     body: JSON.stringify({
+      setupToken,
       email: 'browseradmin',
       displayName: 'Browser Verifier Admin',
       password: 'Correct-Horse-Battery-Staple-2026!',
@@ -481,8 +485,14 @@ try {
   assert(!mobileListLayout.detailVisible, 'Mail detail should not occupy the initial mobile list view')
 
   await page.evaluate(`document.querySelector('[aria-label="打开邮箱导航"]')?.click()`)
-  await page.waitForText('所有邮箱')
-  await page.evaluate(`document.querySelector('[aria-label="关闭邮箱导航"]')?.click()`)
+  await page.waitForExpression(
+    `document.querySelector('aside [aria-label="关闭导航"]')?.getBoundingClientRect().left > 0 &&
+      document.querySelector('aside')?.innerText.includes('browser-ops@example.com')`,
+    5000,
+    'visible mailbox drawer and test account',
+  )
+  await page.evaluate(`document.querySelector('aside [aria-label="关闭导航"]').click()`)
+  await page.waitForExpression(`document.querySelector('aside').getBoundingClientRect().right <= 0`, 5000, 'closed mailbox drawer')
   await page.clickText('Browser operational verifier')
   await page.waitForExpression(
     `document.querySelector('.email-body')?.shadowRoot?.textContent?.includes('Attachment admin browser verification')`,
@@ -548,7 +558,7 @@ try {
   page = await createPage(chromePort)
   await page.navigate(`${baseUrl}/agent/authorize?userCode=${encodeURIComponent(started.userCode)}`)
   for (const text of [
-    'Koi Mail Agent 授权',
+    'Koi Mail · Agent 授权',
     'Headless Chrome',
     seeded.account.email,
     '读邮件',
@@ -558,6 +568,21 @@ try {
   ]) {
     await page.waitForText(text)
   }
+  // Never rely on granting every mailbox by default. Select the seeded account only.
+  const selected = await page.evaluate(`(() => {
+    const rows = Array.from(document.querySelectorAll('div[role="checkbox"]'))
+    const row = rows.find(item => item.innerText.includes(${JSON.stringify(seeded.account.email)}))
+    if (!row || rows.some(item => item.getAttribute('aria-checked') !== 'false')) return false
+    row.click()
+    return true
+  })()`)
+  assert(selected, 'Test account missing or a mailbox was preselected')
+  await page.waitForExpression(
+    `Array.from(document.querySelectorAll('button[role="checkbox"]')).some(item =>
+      item.innerText.includes('读邮件') && !item.disabled && item.getAttribute('aria-checked') === 'true')`,
+    5000,
+    'read permission for the selected mailbox',
+  )
   await page.clickText('确认授权')
   await page.waitForText('授权已完成', 15000)
 

@@ -62,6 +62,7 @@ export const sentMessageInclude = {
 type SentMessageWithRelations = {
   id: string
   status: string
+  pendingRecipientsJson?: string | null
   sentAt: Date
   attachments: Pick<MailAttachment, keyof typeof sentMessageInclude.attachments.select>[]
   _count: { attempts: number }
@@ -125,10 +126,11 @@ export async function serializeSentMessage<T extends SentMessageWithRelations>(m
     ? await getRetryJobForSentMessage(message.id)
     : retryJob
   const attachmentMetadata = sentAttachmentRecordsToMetadata(message.attachments)
-  const { _count, ...fields } = message
+  const { _count, pendingRecipientsJson, ...fields } = message
   const retryCount = _count.attempts
   return {
     ...fields,
+    pendingRecipients: pendingRecipientsJson ? JSON.parse(pendingRecipientsJson) as string[] : [],
     attachments: attachmentMetadata,
     attachmentCount: attachmentMetadata.length,
     pdfCount: attachmentMetadata.filter((attachment: AttachmentMetadata) => isPdfAttachment(attachment.filename, attachment.contentType)).length,
@@ -205,6 +207,7 @@ function serializeAttempt(attempt: SentMessageAttempt) {
     status: attempt.status,
     error: attempt.error,
     smtpResponse: attempt.smtpResponse,
+    recipients: attempt.recipientResultJson ? JSON.parse(attempt.recipientResultJson) : null,
     startedAt: attempt.startedAt,
     finishedAt: attempt.finishedAt,
     retryJobId: attempt.retryJobId,
@@ -218,7 +221,7 @@ function normalizeOptionalString(value: unknown) {
 function normalizeSentStatus(value: unknown) {
   if (typeof value !== 'string' || !value.trim()) return 'all'
   const normalized = value.trim()
-  return ['all', 'sent', 'sent-local', 'error', 'scheduled', 'failed', 'sending', 'appending', 'unknown'].includes(normalized) ? normalized : 'all'
+  return ['all', 'sent', 'sent-local', 'partial', 'error', 'scheduled', 'failed', 'sending', 'appending', 'unknown'].includes(normalized) ? normalized : 'all'
 }
 
 function normalizeOptionalBoolean(value: unknown) {

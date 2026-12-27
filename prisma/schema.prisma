@@ -710,6 +710,7 @@ model SentMessage {
   senderUserId String?
   senderAgentAppId String?
   deliveryStartedAt DateTime?
+  pendingRecipientsJson String?
   inReplyTo String?
   referencesJson String @default("[]")
   followUpDelayMs Float?
@@ -734,6 +735,7 @@ model SentMessageAttempt {
   status        String
   error         String?
   smtpResponse  String?
+  recipientResultJson String?
   startedAt     DateTime
   finishedAt    DateTime?
   retryJobId    String?

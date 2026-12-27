@@ -56,11 +56,14 @@ export function registerComposeSent(router: Router) {
 
     try {
       const result = await runRetrySentBridge(id)
+      const partial = 'partial' in result && result.partial
       await writeAuditLog(ctx, {
         actorType: 'user',
         actorId: user.id,
         actorEmail: user.email,
-        action: 'mail.retry.success',
+        action: partial ? 'mail.retry.partial' : 'mail.retry.success',
+        status: partial ? 'partial' : 'success',
+        errorSummary: 'warning' in result ? result.warning : null,
         targetType: 'sentMessage',
         targetId: id,
         accountId: message.accountId,

@@ -90,12 +90,12 @@ export function registerComposeSend(router: Router) {
         actorType: 'user',
         actorId: user.id,
         actorEmail: user.email,
-        action: 'mail.send.success',
+        action: result.partial ? 'mail.send.partial' : 'mail.send.success',
+        status: result.partial ? 'partial' : 'success',
+        errorSummary: result.warning,
         accountId: message.accountId,
         targetType: 'sentMessage',
-        targetId: typeof result === 'object' && result && 'messageId' in result && typeof result.messageId === 'string'
-          ? result.messageId
-          : null,
+        targetId: result.messageId,
         metadata: {
           to: message.to,
           cc: message.cc,
